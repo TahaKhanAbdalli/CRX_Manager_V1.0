@@ -95,7 +95,7 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useQueuedJobCompletions } from '../hooks/useQueuedJobCompletions';
 import { getIdempotencyBindingRejection, isDefinitiveRpcRejection } from '../lib/idempotency';
 import { getOfflineStorageErrorMessage, queueAction } from '../lib/offlineQueue';
-import { supabase, assertRpcResult, sanitizeError } from '../lib/db';
+import { supabase, assertRpcResult, hasRpcCode, RpcErrorCodes, sanitizeError } from '../lib/db';
 import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
 import { Sentry } from '../lib/sentry';
 import { localToday, parseLocalDate } from '../lib/dateUtils';
@@ -127,10 +127,6 @@ const PAGE = 1000;
 
 /** Read-only detail for an expanded card (the five fields beyond the header). */
 interface CardDetail {
-  /** jobs.updated_at at the time this detail was fetched — the offline-conflict
-   *  snapshot for a queued Complete (mirrors FieldStop's syncAfterArrive pattern:
-   *  the value must be captured while ONLINE, before a Complete might be queued). */
-  jobUpdatedAt: string | null;
   /** Who to call and where the farm ships to (contact name, phone, shipping address). */
   customer: CrewCustomerContactInfo | null;
   /** Every location on the job — name + crop (Locations + Crops card sections). */
@@ -147,6 +143,8 @@ interface CardDetail {
     phi_days: number | null;
   }[];
 }
+
+type CompletionCard = FieldViewJobCard & { job_updated_at: string };
 
 /** The compact "Complete Job" form — mirrors JobDetail's Complete Job modal fields. */
 interface CompleteForm {
@@ -245,7 +243,7 @@ function FieldMapReadWarning({ jobsFailed, fieldsFailed, mapAssignmentFailed, sa
 
 // Whole-job assignments for FieldView's legacy tail; crew read the price-free view.
 function selectLegacyAssignedJobs(office: boolean) {
-  const columns = (customers: string) => `id, job_number, job_date, status, total_acres, applied_acres, customer_id, customer:${customers}(farm_name)`;
+  const columns = (customers: string) => `id, job_number, job_date, status, total_acres, applied_acres, updated_at, customer_id, customer:${customers}(farm_name)`;
   return office ? supabase.from('jobs').select(columns('customers')) : supabase.from('jobs_crew').select(columns('customers_crew'));
 }
 
@@ -281,12 +279,12 @@ export default function FieldView() {
   const [starting, setStarting] = useState(false);
 
   // Complete Job (queues offline — mirrors FieldStop's Complete step).
-  const [completeFormOpenFor, setCompleteFormOpenFor] = useState<string | null>(null);
+  const [completeFormCard, setCompleteFormCard] = useState<CompletionCard | null>(null);
   // Which job's form is open now, for replies that land after the operator moved to another job.
-  const completeFormOpenForRef = useRef<string | null>(null);
-  completeFormOpenForRef.current = completeFormOpenFor;
+  const completeFormCardRef = useRef<CompletionCard | null>(null);
+  completeFormCardRef.current = completeFormCard;
   const [completeForm, setCompleteForm] = useState<CompleteForm>(emptyCompleteForm());
-  const [completeConfirmFor, setCompleteConfirmFor] = useState<FieldViewJobCard | null>(null);
+  const [completeConfirmFor, setCompleteConfirmFor] = useState<CompletionCard | null>(null);
   const [completing, setCompleting] = useState(false);
   const completionInFlight = useRef(false);
   // Jobs whose completion is saved on this phone and still waiting to send: no second
@@ -357,7 +355,7 @@ export default function FieldView() {
         const covered = new Set(grouped.map((c) => c.job_id));
         const legacyRows = (legacyRes.data || []) as unknown as Array<{
           id: string; job_number: string; job_date: string | null; status: string;
-          total_acres: number | null; applied_acres: number | null;
+          total_acres: number | null; applied_acres: number | null; updated_at: string | null;
           customer_id: string; customer?: { farm_name?: string } | null;
         }>;
         for (const j of legacyRows) {
@@ -370,6 +368,7 @@ export default function FieldView() {
             customer_name: j.customer?.farm_name ?? null,
             job_applied_acres: j.applied_acres,
             job_total_acres: j.total_acres,
+            job_updated_at: j.updated_at ?? null,
             locations: [],
           });
         }
@@ -398,7 +397,7 @@ export default function FieldView() {
         if (fallback.kind === 'saved') {
           // Shown read-only: Start and Complete stay off until a load succeeds (the banner says why), and an open
           // Complete form closes, as it did when a failed load emptied the list.
-          setCompleteFormOpenFor(null);
+          setCompleteFormCard(null);
           setFetchError(false);
           setSavedCopyAt(fallback.saved.savedAt);
           setCards(fallback.saved.data);
@@ -589,12 +588,10 @@ export default function FieldView() {
     inFlightDetail.current.add(cacheKey);
     setDetailLoading(card.job_id);
     try {
-      // updated_at is the offline-conflict snapshot for a queued Complete — must be
-      // captured HERE (while online) so a later offline Complete has a value to send.
       // The customer embed carries who to call and where the farm ships to (crew read it through customers_crew).
       const jobQuery = office
-        ? supabase.from('jobs').select('job_date, updated_at, customer:customers(contact_name, phone, shipping_address)')
-        : supabase.from('jobs_crew').select('job_date, updated_at, customer:customers_crew(contact_name, phone, shipping_address)');
+        ? supabase.from('jobs').select('customer:customers(contact_name, phone, shipping_address)')
+        : supabase.from('jobs_crew').select('customer:customers_crew(contact_name, phone, shipping_address)');
       const jobRes = await jobQuery
         .eq('id', card.job_id)
         .maybeSingle();
@@ -636,9 +633,8 @@ export default function FieldView() {
         .order('sort_order', { ascending: true, nullsFirst: false });
       if (chemRes.error) throw chemRes.error;
 
-      const jobRow = jobRes.data as { updated_at?: string; customer?: CrewCustomerContactInfo | null } | null;
+      const jobRow = jobRes.data as { customer?: CrewCustomerContactInfo | null } | null;
       const detail: CardDetail = {
-        jobUpdatedAt: jobRow?.updated_at ?? null,
         customer: jobRow?.customer ?? null,
         fields: jfRaw.map((jf) => ({
           id: jf.id,
@@ -658,24 +654,6 @@ export default function FieldView() {
         })),
       };
       setDetails((prev) => ({ ...prev, [cacheKey]: detail }));
-
-      // Seed the per-location applied-acres inputs from the card's own dispatched
-      // locations (defaults to the planned acres_to_treat — untouched = no override).
-      // MERGES new keys only (never overwrites an already-seeded/edited key) so
-      // expanding a SECOND job doesn't clobber edits already made on a first one —
-      // fieldAcres accumulates across every job expanded this session; submission
-      // only ever reads the keys belonging to the job being completed.
-      setCompleteForm((prev) => {
-        let changed = false;
-        const merged = { ...prev.fieldAcres };
-        for (const loc of card.locations) {
-          if (!(loc.job_field_id in merged)) {
-            merged[loc.job_field_id] = loc.location_acres != null ? String(loc.location_acres) : '';
-            changed = true;
-          }
-        }
-        return changed ? { ...prev, fieldAcres: merged } : prev;
-      });
     } catch (err) {
       Sentry.captureException(err, { tags: { source: 'fetch', action: 'field_view_card_detail' } });
       toast('error', 'Failed to load job details');
@@ -719,17 +697,7 @@ export default function FieldView() {
       startIdem.resetKey();
       toast('success', `Job ${card.job_number} started`);
       setStartConfirmFor(null);
-      // U12 Codex R4 #1: start_job just bumped jobs.updated_at server-side, so a
-      // detail cached BEFORE the start now carries a stale jobUpdatedAt snapshot.
-      // If a Complete were queued offline with that pre-start value, offlineSync
-      // compares server updated_at > snapshotAt and would treat the caller's OWN
-      // start as a conflict — permanently skipping the completion on reconnect.
-      // Drop every cached detail for this job (any dispatch-set cache key); the
-      // expand effect re-fetches immediately while we're still online (Start is
-      // online-only), caching a fresh post-start snapshot. If the connection
-      // drops mid-refetch, the queued Complete carries NO snapshot (undefined),
-      // which offlineSync treats as "no conflict check" — a blind replay beats a
-      // guaranteed false conflict.
+      // Starting changes the job version. Refresh the card and any expanded detail.
       setDetails((prev) => {
         const next = { ...prev };
         for (const key of Object.keys(next)) {
@@ -748,32 +716,31 @@ export default function FieldView() {
   // --- Complete Job (queues offline) --------------------------------------------------
   const openCompleteForm = (card: FieldViewJobCard) => {
     if (queuedJobIds.has(card.job_id)) return;
+    const version = card.job_updated_at;
+    if (!version) {
+      toast('error', 'Reload this job and check the applied acres before completing.');
+      return;
+    }
     setExpandedId(card.job_id); // Complete lives in the expanded panel (needs detail loaded)
-    // U12 Codex R4 #2: completeForm is ONE shared state — without a reset, values
-    // typed for job A (wind/notes/gallons) silently submit for job B after
-    // cancel→reopen. Reset on EVERY open and seed this card's own per-location
-    // acres defaults (same source loadDetail seeds from; loadDetail's later
-    // merge-only seeding fills identical values, so no clobber either way).
-    // Deliberate side effect: Cancel→reopen of the SAME job also starts clean —
-    // Cancel means discard.
+    // Freeze the acres and their version together so a refresh cannot update an open form's version.
     const seeded = emptyCompleteForm();
     for (const loc of card.locations) {
       seeded.fieldAcres[loc.job_field_id] = loc.location_acres != null ? String(loc.location_acres) : '';
     }
     setCompleteForm(seeded);
-    setCompleteFormOpenFor(card.job_id);
+    setCompleteFormCard({ ...card, job_updated_at: version });
   };
 
-  const requestComplete = (card: FieldViewJobCard) => {
+  const requestComplete = (card: CompletionCard) => {
     if (queuedJobIds.has(card.job_id)) return;
     setCompleteConfirmFor(card);
   };
 
   // A reply closes and clears only its own job's form: another job's form opened meanwhile keeps its draft.
   const closeCompleteFormFor = (jobId: string) => {
-    if (completeFormOpenForRef.current !== jobId) return;
-    completeFormOpenForRef.current = null;
-    setCompleteFormOpenFor(null);
+    if (completeFormCardRef.current?.job_id !== jobId) return;
+    completeFormCardRef.current = null;
+    setCompleteFormCard(null);
     setCompleteForm(emptyCompleteForm());
   };
 
@@ -781,7 +748,6 @@ export default function FieldView() {
     if (completionInFlight.current) return;
     const card = completeConfirmFor;
     if (!card || !profile) return;
-    const detail = details[cardDetailCacheKey(card)];
     setCompleteConfirmFor(null); // close confirm immediately
     // A completion for this job is already saved on this phone: a second one is never queued or sent.
     if (queuedJobIds.has(card.job_id)) return;
@@ -819,7 +785,7 @@ export default function FieldView() {
           status: 'pending',
           entityTable: 'jobs',
           entityId: card.job_id,
-          snapshotAt: detail?.jobUpdatedAt ?? undefined,
+          snapshotAt: card.job_updated_at,
         });
         completeIdem.resetKeyFor(completeScope);
         markQueued(card.job_id);
@@ -839,7 +805,10 @@ export default function FieldView() {
         return;
       }
 
-      const { data, error, status } = await supabase.rpc('complete_job', rpcParams);
+      const { data, error, status } = await supabase.rpc('complete_job', {
+        ...rpcParams,
+        p_applied_info: { ...appliedInfo, expected_job_updated_at: card.job_updated_at },
+      });
       replyStatus = status;
       if (error) throw error;
       const result = assertRpcResult<{ record_number?: string }>(data, 'complete_job');
@@ -859,8 +828,7 @@ export default function FieldView() {
       // typed values stay in completeForm if the job is still open and the form is reopened.
       if (getIdempotencyBindingRejection(err)) {
         completeIdem.resetKeyFor(completeScope);
-        // Only this job's form: another job's form opened meanwhile keeps its draft.
-        setCompleteFormOpenFor((open) => (open === card.job_id ? null : open));
+        closeCompleteFormFor(card.job_id);
         fetchCards();
       }
       Sentry.captureException(err, { tags: { source: 'critical_action', action: 'field_view_complete_job' } });
@@ -870,6 +838,10 @@ export default function FieldView() {
       // party's work. RLS hides other parties' dispatch rows from this client,
       // so ownership can't be pre-computed here; translate the RPC's raw
       // rejection into a friendly explanation instead.
+      if (hasRpcCode(err, RpcErrorCodes.JOB_CHANGED_SINCE_LOADED)) {
+        toast('error', 'This job changed. Cancel this form, tap Reload my jobs, then reopen Complete Job and check the applied acres.');
+        return;
+      }
       const msg = sanitizeError(err);
       toast('error', msg.includes('Not authorized to complete this job')
         ? 'This job is split with another applicator or crew — the office will complete and close it.'
@@ -896,7 +868,7 @@ export default function FieldView() {
       : null;
     const reiPhi = detail ? maxLabelReiPhi(detail.chemicals) : { reiHours: null, phiDays: null };
     const completionQueued = queuedJobIds.has(card.job_id);
-    const showingCompleteForm = completeFormOpenFor === card.job_id && !completionQueued;
+    const openCard = completeFormCard?.job_id === card.job_id && !completionQueued ? completeFormCard : null;
 
     return (
       <div
@@ -1057,7 +1029,7 @@ export default function FieldView() {
                 )}
 
                 {/* Complete Job form — only for an in_progress job the applicator opened. */}
-                {showingCompleteForm && card.job_status === 'in_progress' && (
+                {openCard && card.job_status === 'in_progress' && (
                   <Section icon={<CheckCircle2 className="w-4 h-4" />} title="Complete Job">
                     {!isOnline && (
                       <p className="flex items-center gap-1.5 text-sm text-amber-800 mb-2">
@@ -1073,11 +1045,11 @@ export default function FieldView() {
                       <FieldInput label="Actual Gallons" value={completeForm.actual_gallons_applied}
                         onChange={(v) => setCompleteForm((p) => ({ ...p, actual_gallons_applied: v }))} />
                     </div>
-                    {card.locations.length > 0 && (
+                    {openCard.locations.length > 0 && (
                       <div className="mb-3">
                         <p className="text-sm font-semibold text-nav-dark mb-1.5">Applied acres (per location)</p>
                         <div className="divide-y divide-gray-100">
-                          {card.locations.map((loc) => (
+                          {openCard.locations.map((loc) => (
                             <label key={loc.job_field_id} className="flex items-center justify-between gap-3 py-1.5">
                               <span className="text-base text-nav-dark truncate">{loc.field_name || 'Field'}</span>
                               <input
@@ -1105,14 +1077,14 @@ export default function FieldView() {
                       <button
                         type="button"
                         disabled={!canSubmitComplete}
-                        onClick={() => requestComplete(card)}
+                        onClick={() => requestComplete(openCard)}
                         className="flex-1 inline-flex h-14 items-center justify-center gap-2 bg-crx-green text-white font-heading text-xl font-bold rounded-xl hover:bg-crx-green-hover active:scale-[0.99] disabled:opacity-50"
                       >
                         <CheckCircle2 className="w-6 h-6" aria-hidden="true" /> {completing ? 'Completing…' : 'Complete Job'}
                       </button>
                       <button
                         type="button"
-                        onClick={() => setCompleteFormOpenFor(null)}
+                        onClick={() => setCompleteFormCard(null)}
                         className="h-14 px-4 rounded-xl border border-gray-300 bg-white text-nav-dark text-base font-semibold active:scale-[0.99]"
                       >
                         Cancel

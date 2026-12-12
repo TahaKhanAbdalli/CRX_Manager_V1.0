@@ -24,12 +24,14 @@ const H = vi.hoisted(() => ({
 }));
 
 const SAVED_TEXT = 'Completion saved on this phone — will send when signal returns';
+const JOB_VERSION = '2026-12-10T16:00:00.123456+00:00';
 
 const DISPATCHED = [{
   dispatch_id: 'd1', job_field_id: 'jf1', job_id: 'job-1', job_number: 'J-100', job_status: 'in_progress',
   job_date: null, field_id: 'f1', dispatch_status: 'dispatched', assignee_kind: 'applicator', applicator_id: 'user-1',
   crew_id: null, assignee_name: 'Applicator', field_name: 'North 40', customer_name: 'Big Farm',
   location_acres: 40, job_applied_acres: 0, job_total_acres: 40,
+  job_updated_at: JOB_VERSION,
 }];
 
 // Every query chain answers with its rows (none unless given).
@@ -173,11 +175,17 @@ describe('FieldView: completion submission', () => {
     expect(H.queueAction).toHaveBeenCalledTimes(1);
     expect(H.completeJob).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       p_idempotency_key: expect.any(String),
-      p_applied_info: expect.objectContaining({ field_acres: [{ field_id: 'f1', acres_applied: 39.5 }] }),
+      p_applied_info: expect.objectContaining({
+        field_acres: [{ field_id: 'f1', acres_applied: 39.5 }],
+        expected_job_updated_at: JOB_VERSION,
+      }),
     }));
+    const { p_applied_info: onlineInfo, ...request } = H.completeJob.mock.calls[0][0];
+    const { expected_job_updated_at: sentVersion, ...queuedInfo } = onlineInfo;
     expect(H.queueAction).toHaveBeenCalledWith(expect.objectContaining({
       operation: 'complete_job', ownerUserId: 'user-1', entityId: 'job-1', status: 'pending',
-      params: H.completeJob.mock.calls[0][0],
+      params: { ...request, p_applied_info: queuedInfo },
+      snapshotAt: sentVersion,
     }));
     expect(await screen.findByRole('status')).toHaveTextContent(SAVED_TEXT);
   });
