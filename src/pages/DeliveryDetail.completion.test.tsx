@@ -278,6 +278,40 @@ describe('one completion step for drivers and the office', () => {
 });
 
 describe('completion paths', () => {
+  it.each(['driver', 'admin'] as const)('keeps %s quantities fixed until completion responds', async (role) => {
+    setRole(role);
+    let releaseCompletion!: (result: { data: null; error: { message: string } }) => void;
+    const pending = new Promise<{ data: null; error: { message: string } }>((resolve) => { releaseCompletion = resolve; });
+    mockRpc.mockImplementation((name: string) => name === 'complete_delivery'
+      ? pending
+      : Promise.resolve({ data: null, error: null }));
+    await renderPage();
+    await signAndFillSigner();
+    const quantity = screen.getByRole('spinbutton');
+    const quantityButtons = within(quantity.parentElement!).getAllByRole('button');
+    await completeAndConfirm();
+    await waitFor(() => expect(completeRpcCalls()).toHaveLength(1));
+    expect(quantity).toHaveValue(2);
+    for (const control of [quantity, ...quantityButtons]) expect(control).toBeDisabled();
+
+    await act(async () => {
+      releaseCompletion({ data: null, error: { message: 'Delivery could not be completed' } });
+    });
+    await waitFor(() => expect(quantity).toBeEnabled());
+    for (const button of quantityButtons) expect(button).toBeEnabled();
+  });
+
+  it('uses the receipt checkbox to explain the driver email option', async () => {
+    setRole('driver');
+    await renderPage();
+    fireEvent.click(await screen.findByLabelText('Email delivery receipt to customer'));
+    const heading = screen.getByRole('heading', { name: /Complete Delivery/ });
+    fireEvent.click(within(heading).getByRole('button', { name: 'More info' }));
+    expect(await screen.findByRole('dialog', { name: 'Help' })).toHaveTextContent(
+      'Select Email delivery receipt to customer to request a receipt if we have an email address.',
+    );
+  });
+
   it('completes as brands not confirmed when the brand list never finishes loading (brands never block)', async () => {
     brandsLoad = () => new Promise(() => undefined);
     try {
