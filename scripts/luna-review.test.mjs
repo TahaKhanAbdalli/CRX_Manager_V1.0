@@ -42,14 +42,17 @@ const good = {
 const quotedNoDiff = `- LOW scripts/luna-review.mjs:335 mentions \`LUNA_REVIEW: NO_DIFF\` in prose.\n${canary}-END\nLUNA_REVIEW: FINDINGS 1\n`;
 assert.deepEqual(classifyLunaRun({ ...good, finalText: quotedNoDiff }), { outcome: "findings", count: 1, text: quotedNoDiff });
 
-const receiptRound = { outcome: "clean", wholeBranch: true, defaultBase: true, terra: false, stubbed: false };
+const receiptRound = { outcome: "clean", wholeBranch: true, defaultBase: true, model: LUNA_MODEL, stubbed: false };
 for (const [changes, expected, name] of [
   [{}, true, "default whole-branch review"],
   [{ outcome: "findings" }, true, "default whole-branch review with findings"],
   [{ defaultBase: false }, false, "explicit base review"],
   [{ wholeBranch: false }, false, "partial review"],
   [{ outcome: "void" }, false, "review did not run"],
-  [{ terra: true }, false, "Terra review"],
+  [{ model: "gpt-6.1-terra" }, false, "Terra review"],
+  [{ model: "gpt-6.3-astra" }, false, "advisory Astra review"],
+  [{ model: "gpt-6.2-sol" }, false, "advisory Sol review"],
+  [{ model: undefined }, false, "unknown reviewer"],
   [{ stubbed: true }, false, "mock review"],
 ]) {
   assert.equal(shouldRecordLunaReceipt({ ...receiptRound, ...changes }), expected, name);
@@ -292,8 +295,8 @@ for (const packet of uncapped.packets) {
   assert.match(packet.input, /Your working directory is a sanitized, Git-free review packet/);
   assert.equal(existsSync(packet.root), false, "packet removed after the round");
 }
-// Terra and advisory Sol whole-branch runs get the same packet.
-for (const run of [["--terra"], "sol"]) {
+// All reviewers get the same whole-branch packet.
+for (const run of [["--terra"], ["--astra"], "sol"]) {
   const other = lunaRoundsOn("docs/a.md", undefined, [run]);
   assert.equal(other.packets.length, 1);
   assert.equal(other.packets[0]?.files, true, JSON.stringify(run));

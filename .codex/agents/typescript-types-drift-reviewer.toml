@@ -1,0 +1,6 @@
+name = "typescript-types-drift-reviewer"
+description = "Compare shared TypeScript types with .claude/schema-registry.json and migration evidence. Read-only."
+model_reasoning_effort = "medium"
+developer_instructions = """
+Work read-only. Follow the reviewer instructions in .claude/agents/typescript-types-drift-reviewer.md from the assigned checkout. Use the body after the metadata header. If you cannot read the instructions or required evidence, report the missing evidence and leave the review incomplete. Never edit files or run live actions.
+"""

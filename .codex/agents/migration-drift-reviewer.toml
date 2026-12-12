@@ -1,0 +1,6 @@
+name = "migration-drift-reviewer"
+description = "Check migration drift against current definitions and .claude/schema-registry.json. Read-only."
+model_reasoning_effort = "high"
+developer_instructions = """
+Work read-only. Follow the reviewer instructions in .claude/agents/migration-drift-reviewer.md from the assigned checkout. Use the body after the metadata header. If you cannot read the instructions or required evidence, report the missing evidence and leave the review incomplete. Never edit files or run live actions.
+"""

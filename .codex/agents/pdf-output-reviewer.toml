@@ -1,0 +1,6 @@
+name = "pdf-output-reviewer"
+description = "Review CRX PDF changes for accurate, usable printed documents. Read-only."
+model_reasoning_effort = "medium"
+developer_instructions = """
+Work read-only. Follow the reviewer instructions in .claude/agents/pdf-output-reviewer.md from the assigned checkout. Use the body after the metadata header. If you cannot read the instructions or required evidence, report the missing evidence and leave the review incomplete. Never edit files or run live actions.
+"""

@@ -28,7 +28,7 @@ Pick the worker's model and effort from `docs/reference/claude-model-tuning.md` 
 
 ## Worktree and Writer Rules
 
-- Use exactly one writer per checkout. Concurrent writers require separate current-main worktrees and disjoint file ownership.
+- Use exactly one writer per checkout. Concurrent writers require separate worktrees and disjoint file ownership. Start features from current `origin/staging` and hotfixes from current `origin/main` per `ship.md` Step 0.
 - Every Codex brief must say "Work ONLY in <worktree path>; never create another worktree or clone." (2026-11-29: a brief saying only "base on current staging" left a branch uncommitted in a second worktree.)
 - Preserve unrelated changes and active worktrees. Never clean up, reset, move, or delete another agent’s work.
 - Keep dependent database, API, UI, and test work sequential until the coordinator fixes the shared interface.
@@ -36,6 +36,10 @@ Pick the worker's model and effort from `docs/reference/claude-model-tuning.md` 
 - Claude and Codex are both staging landers (Mason, 2026-12-10): either may merge a PR into `staging` through the same merge gate, one lander per PR (the landing claim refuses a second). Production stays with Claude, Taha and Mason: Codex never applies live, deploys or merges into another branch.
 
 ## Review and Integration
+
+Codex loads the project reviewers from `.codex/agents/`. Each reads the corresponding `.claude/agents/` instructions in the assigned checkout. After a role change or local import, verify discovery in a fresh session and confirm the reviewer can cite its source. Missing required evidence leaves that review incomplete.
+
+For Codex specialist reviews, dispatch from a read-only parent session with no write-capable connectors. A builder with write access starts a separate read-only review session for this step. Verify the parent's restrictions before dispatch and check that the reviewed revision and worktree stayed unchanged afterward. If isolation or the input cannot be verified, the review is incomplete. [Custom agent settings](https://learn.chatgpt.com/docs/agent-configuration/subagents) inherit the parent sandbox even when the role file specifies a different one.
 
 - Worker tests are supporting evidence. The coordinator reviews every accepted diff and runs the real-path verification required by `AGENTS.md`.
 - Money, inventory, auth, RLS, migration, permission, and other business-critical changes keep the exact-SHA independent-review gate.
