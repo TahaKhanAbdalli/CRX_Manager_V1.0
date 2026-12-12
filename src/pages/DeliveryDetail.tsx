@@ -733,6 +733,7 @@ export default function DeliveryDetail() {
   }, [items, delivery]);
 
   const updateDeliveryQty = (itemId: string, qty: number, max: number) => {
+    if (completeClaimRef.current) return;
     setDeliveryQtys((prev) => ({ ...prev, [itemId]: Math.max(0, Math.min(qty, max)) }));
   };
 
@@ -1181,6 +1182,7 @@ export default function DeliveryDetail() {
 
   const handleCreateFollowup = async () => {
     if (!profile) return;
+    const startedPath = window.location.pathname;
     setCreatingFollowup(true);
 
     // F1 (Codex round 5): retaining the key past the assert is only worth anything if the
@@ -1201,7 +1203,8 @@ export default function DeliveryDetail() {
       const result = assertRpcResult<{ delivery_id: string; delivery_number: string; item_count: number }>(data, 'create_followup_delivery');
       followupIdem.resetKey();
       toast('success', `Follow-up delivery ${result.delivery_number} created with ${result.item_count} items`);
-      navigate(`/deliveries/${result.delivery_id}`);
+      // The address can change before React unmounts this page while the next route loads.
+      if (signatureRouteIdRef.current === id && window.location.pathname === startedPath) navigate(`/deliveries/${result.delivery_id}`);
     } catch (err: unknown) {
       toast('error', sanitizeError(err));
     } finally {
@@ -2020,6 +2023,7 @@ export default function DeliveryDetail() {
                         <button
                           type="button"
                           onClick={() => updateDeliveryQty(item.id, currentQty - 1, item.quantity)}
+                          disabled={completing}
                           aria-label={`Less ${productName || 'item'}`}
                           className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-crx-green-light text-crx-green hover:bg-crx-green-tint transition-colors"
                         >
@@ -2029,6 +2033,7 @@ export default function DeliveryDetail() {
                           type="number"
                           value={currentQty}
                           onChange={(e) => updateDeliveryQty(item.id, parseFloat(e.target.value) || 0, item.quantity)}
+                          disabled={completing}
                           className="h-12 w-0 min-w-0 flex-1 rounded-xl border border-gray-300 bg-white text-center font-heading text-[1.75rem]! font-bold tabular-nums text-nav-dark focus:outline-none focus:ring-2 focus:ring-crx-green focus:border-crx-green"
                           min="0"
                           step={isWholeItemUnit(item.unit_size) ? 1 : 'any'}
@@ -2037,6 +2042,7 @@ export default function DeliveryDetail() {
                         <button
                           type="button"
                           onClick={() => updateDeliveryQty(item.id, currentQty + 1, item.quantity)}
+                          disabled={completing}
                           aria-label={`More ${productName || 'item'}`}
                           className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-crx-green-light text-crx-green hover:bg-crx-green-tint transition-colors"
                         >
@@ -2117,7 +2123,7 @@ export default function DeliveryDetail() {
           {/* Complete delivery section — only when in_progress; the Complete button is pinned at the bottom */}
           {delivery.status === 'in_progress' && (
             <section className="rounded-xl border border-gray-200 bg-white p-4 space-y-4">
-              <h2 className="flex items-center font-heading text-xl font-bold text-nav-dark">Complete Delivery<HelpTip text="Finalizes the delivery. Inventory is deducted, the customer gets an email receipt, and a draft invoice is created automatically." className="ml-1" /></h2>
+              <h2 className="flex items-center font-heading text-xl font-bold text-nav-dark">Complete Delivery<HelpTip text="Finalizes the delivery, deducts inventory, and creates a draft invoice. Select Email delivery receipt to customer to request a receipt if we have an email address." className="ml-1" /></h2>
               <CompletionProofFields
                 idPrefix="driver"
                 signedBy={signedBy}
@@ -2879,6 +2885,7 @@ export default function DeliveryDetail() {
                   <div className="flex items-center gap-2">
                     <button
                       onClick={() => updateDeliveryQty(item.id, currentQty - 1, item.quantity)}
+                      disabled={completing}
                       className="w-8 h-8 rounded-lg border border-gray-200 flex items-center justify-center hover:bg-gray-100 transition-colors"
                     >
                       <Minus className="w-3.5 h-3.5 text-secondary" />
@@ -2887,12 +2894,14 @@ export default function DeliveryDetail() {
                       type="number"
                       value={currentQty}
                       onChange={(e) => updateDeliveryQty(item.id, parseFloat(e.target.value) || 0, item.quantity)}
+                      disabled={completing}
                       className="w-20 text-center px-2 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
                       min="0"
                       step={isWholeItemUnit(item.unit_size) ? 1 : 'any'}
                     />
                     <button
                       onClick={() => updateDeliveryQty(item.id, currentQty + 1, item.quantity)}
+                      disabled={completing}
                       className="w-8 h-8 rounded-lg border border-gray-200 flex items-center justify-center hover:bg-gray-100 transition-colors"
                     >
                       <Plus className="w-3.5 h-3.5 text-secondary" />
