@@ -94,7 +94,8 @@ BEGIN
   PERFORM set_config('request.jwt.claim.sub',v_rep_b::text,true);
   v_result := public.draw_down_quote(v_quote_cross_rep,
     jsonb_build_array(jsonb_build_object('product_id',v_product,'quantity',10)),
-    v_rep_b,'smk-overdraw-cross-rep-draw-'||v_suffix,NULL);
+    v_rep_b,'smk-overdraw-cross-rep-draw-'||v_suffix,NULL,
+    (SELECT row_version FROM public.quotes WHERE id=v_quote_cross_rep));
   v_order := (v_result->>'order_id')::uuid;
   IF NOT EXISTS (SELECT 1 FROM public.orders WHERE id=v_order AND quote_id=v_quote_cross_rep)
      OR NOT EXISTS (SELECT 1 FROM public.commissions WHERE order_id=v_order AND recipient_user_id=v_rep_a) THEN
@@ -128,7 +129,8 @@ BEGIN
   BEGIN
     PERFORM public.draw_down_quote(v_quote_today,
       jsonb_build_array(jsonb_build_object('product_id',v_product,'quantity',0.001)),
-      v_rep_b,'smk-overdraw-precision-'||v_suffix,NULL);
+      v_rep_b,'smk-overdraw-precision-'||v_suffix,NULL,
+      (SELECT row_version FROM public.quotes WHERE id=v_quote_today));
   EXCEPTION WHEN OTHERS THEN v_error := SQLERRM; END;
   IF v_error IS NULL OR v_error NOT LIKE 'BOOKING_QUANTITY_PRECISION:%' THEN
     v_fails := v_fails||' fractional-hundredths request was not refused for quantity precision: '||COALESCE(v_error,'saved')||';';
@@ -145,10 +147,12 @@ BEGIN
   PERFORM set_config('request.jwt.claim.sub',v_admin::text,true);
   v_result := public.draw_down_quote(v_quote_today,
     jsonb_build_array(jsonb_build_object('product_id',v_product,'quantity',4)),
-    v_admin,'smk-overdraw-partial-'||v_suffix,'Admin approval for the booked $7.50 price below current $8.75 cost');
+    v_admin,'smk-overdraw-partial-'||v_suffix,'Admin approval for the booked $7.50 price below current $8.75 cost',
+    (SELECT row_version FROM public.quotes WHERE id=v_quote_today));
   v_result := public.draw_down_quote(v_quote_today,
     jsonb_build_array(jsonb_build_object('product_id',v_product,'quantity',8,'extra_price','today')),
-    v_admin,'smk-overdraw-today-extra-'||v_suffix,'Admin approval for the booked $7.50 price below current $8.75 cost');
+    v_admin,'smk-overdraw-today-extra-'||v_suffix,'Admin approval for the booked $7.50 price below current $8.75 cost',
+    (SELECT row_version FROM public.quotes WHERE id=v_quote_today));
   v_order := (v_result->>'order_id')::uuid;
   v_extra_order := (v_result->>'extra_order_id')::uuid;
   SELECT quantity_drawn INTO v_drawn FROM public.quote_product_draws
@@ -175,7 +179,8 @@ BEGIN
   BEGIN
     PERFORM public.draw_down_quote(v_quote_today,
       jsonb_build_array(jsonb_build_object('product_id',v_product,'quantity',0.01,'extra_price','today')),
-      v_admin,'smk-overdraw-zero-remainder-'||v_suffix,'Admin approval reason is not a license to draw beyond a closed booking');
+      v_admin,'smk-overdraw-zero-remainder-'||v_suffix,'Admin approval reason is not a license to draw beyond a closed booking',
+      (SELECT row_version FROM public.quotes WHERE id=v_quote_today));
   EXCEPTION WHEN OTHERS THEN v_error := SQLERRM; END;
   IF v_error IS NULL OR v_error NOT LIKE 'BOOKING_CLOSED:%' THEN
     v_fails := v_fails||' zero-remainder booking was not refused as closed: '||COALESCE(v_error,'saved')||';';
@@ -193,7 +198,8 @@ BEGIN
   BEGIN
     PERFORM public.draw_down_quote(v_quote_booked,
       jsonb_build_array(jsonb_build_object('product_id',v_product,'quantity',12,'extra_price','booked')),
-      v_rep_b,'smk-overdraw-booked-rep-denied-'||v_suffix,'Rep approval is not permitted');
+      v_rep_b,'smk-overdraw-booked-rep-denied-'||v_suffix,'Rep approval is not permitted',
+      (SELECT row_version FROM public.quotes WHERE id=v_quote_booked));
   EXCEPTION WHEN OTHERS THEN v_error := SQLERRM; END;
   IF v_error IS NULL OR v_error NOT LIKE 'BELOW_COST_ADMIN_REQUIRED:%' THEN
     v_fails := v_fails||' below-cost booked-price extra was not refused to a rep: '||COALESCE(v_error,'saved')||';';
@@ -205,7 +211,8 @@ BEGIN
   PERFORM set_config('request.jwt.claim.sub',v_admin::text,true);
   v_result := public.draw_down_quote(v_quote_booked,
     jsonb_build_array(jsonb_build_object('product_id',v_product,'quantity',12,'extra_price','booked')),
-    v_admin,'smk-overdraw-booked-admin-approved-'||v_suffix,'Admin approved booked-price extra below current cost for the invented local customer');
+    v_admin,'smk-overdraw-booked-admin-approved-'||v_suffix,'Admin approved booked-price extra below current cost for the invented local customer',
+    (SELECT row_version FROM public.quotes WHERE id=v_quote_booked));
   v_extra_order := (v_result->>'extra_order_id')::uuid;
   IF v_extra_order IS NULL
      OR NOT EXISTS (SELECT 1 FROM public.order_items oi WHERE oi.order_id=v_extra_order

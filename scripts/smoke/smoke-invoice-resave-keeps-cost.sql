@@ -118,6 +118,8 @@ BEGIN
         'status', i.status, 'season', i.season, 'salesman_id', i.salesman_id, 'invoice_date', i.invoice_date,
         'payment_terms', i.payment_terms, 'header_notes', 'edited note', 'footer_notes', i.footer_notes)
         FROM invoices i WHERE i.id = v_inv2), v_items, 'smk-rescost-note-' || v_suffix);
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list IMMEDIATE;
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list DEFERRED;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || ' (A) the note-only re-save was refused: ' || left(SQLERRM, 80) || ';';
   END;
@@ -140,6 +142,8 @@ BEGIN
         'status', i.status, 'season', i.season, 'salesman_id', i.salesman_id, 'invoice_date', i.invoice_date,
         'payment_terms', i.payment_terms, 'header_notes', 'edited note', 'footer_notes', i.footer_notes)
         FROM invoices i WHERE i.id = v_inv2), v_items, 'smk-rescost-below-' || v_suffix);
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list IMMEDIATE;
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list DEFERRED;
     v_fails := v_fails || ' (B) a $5.00 price under the $6.00 cost was accepted on a re-save;';
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM NOT LIKE 'BELOW_COST%' THEN
@@ -162,6 +166,8 @@ BEGIN
     INTO v_line FROM invoice_items it WHERE it.invoice_id = v_inv2 LIMIT 1;
   BEGIN
     PERFORM save_invoice(v_hdr, jsonb_build_array(v_line, v_line), 'smk-rescost-twice-' || v_suffix);
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list IMMEDIATE;
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list DEFERRED;
     v_fails := v_fails || ' (C) the same saved line sent twice kept the invoiced cost on both;';
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM NOT LIKE 'BELOW_COST%' AND SQLERRM NOT LIKE 'GENERATED_INVOICE_LINE_ID_DUPLICATE%' THEN
@@ -174,6 +180,8 @@ BEGIN
   -- --------------------------------------------------------------------
   BEGIN
     PERFORM save_invoice(v_hdr, jsonb_build_array(v_line || '{"quantity": 3}'), 'smk-rescost-lower-' || v_suffix);
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list IMMEDIATE;
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list DEFERRED;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || ' (D) lowering the quantity to 3 was refused: ' || left(SQLERRM, 80) || ';';
   END;
@@ -186,7 +194,13 @@ BEGIN
   END IF;
   BEGIN
     PERFORM save_invoice(v_hdr, jsonb_build_array(v_line), 'smk-rescost-raise-' || v_suffix);
-    v_fails := v_fails || ' (D) raising the line from 3 to 4 gal kept the invoiced cost;';
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list IMMEDIATE;
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list DEFERRED;
+    v_fails := v_fails || format(' (D) 4 gal save was accepted: invoice price=%s cost_snapshot=%s order_item_id=%s product_cost=%s',
+      (SELECT unit_price_cents FROM invoice_items WHERE invoice_id = v_inv2 LIMIT 1),
+      (SELECT cost_cents FROM invoice_items WHERE invoice_id = v_inv2 LIMIT 1),
+      COALESCE((SELECT order_item_id::text FROM invoice_items WHERE invoice_id = v_inv2 LIMIT 1), 'NULL'),
+      (SELECT current_cost FROM products WHERE id = v_p));
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM NOT LIKE 'BELOW_COST%' THEN
       v_fails := v_fails || ' (D) refused with the wrong error: ' || left(SQLERRM, 80) || ';';
@@ -201,6 +215,8 @@ BEGIN
     PERFORM save_invoice(v_hdr, jsonb_build_array(v_line || jsonb_build_object('quantity', 3, 'unit_price_cents', 900,
       'loaded_price_cents', (SELECT unit_price_cents FROM invoice_items WHERE invoice_id = v_inv2 LIMIT 1),
       'price_change_reason', 'Smoke: volume price')), 'smk-rescost-up-' || v_suffix);
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list IMMEDIATE;
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list DEFERRED;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || ' (E) repricing to $9.00 was refused: ' || left(SQLERRM, 80) || ';';
   END;
@@ -210,6 +226,8 @@ BEGIN
     INTO v_line FROM invoice_items it WHERE it.invoice_id = v_inv2 LIMIT 1;
   BEGIN
     PERFORM save_invoice(v_hdr, jsonb_build_array(v_line), 'smk-rescost-down-' || v_suffix);
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list IMMEDIATE;
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list DEFERRED;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || ' (E) putting the booked $7.33 back on the kept $6.00 cost was refused: ' || left(SQLERRM, 80) || ';';
   END;
@@ -225,6 +243,8 @@ BEGIN
   BEGIN
     PERFORM save_invoice(v_hdr, jsonb_build_array(v_line || jsonb_build_object('unit_price_cents', 900, 'loaded_price_cents', 733,
       'price_change_reason', 'Smoke: volume price again')), 'smk-rescost-up2-' || v_suffix);
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list IMMEDIATE;
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list DEFERRED;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || ' (F) setup: repricing to $9.00 again was refused: ' || left(SQLERRM, 80) || ';';
   END;
@@ -246,6 +266,8 @@ BEGIN
   END IF;
   BEGIN
     PERFORM save_invoice(v_hdr, jsonb_build_array(v_line), 'smk-rescost-note2-' || v_suffix);
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list IMMEDIATE;
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list DEFERRED;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || ' (F) the note-only re-save of the $9.00 line was refused: ' || left(SQLERRM, 80) || ';';
   END;
@@ -256,12 +278,16 @@ BEGIN
   BEGIN
     PERFORM save_invoice(v_hdr, jsonb_build_array(v_line || jsonb_build_object('unit_price_cents', 950, 'loaded_price_cents', 900,
       'price_change_reason', 'Smoke: small raise')), 'smk-rescost-950-' || v_suffix);
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list IMMEDIATE;
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list DEFERRED;
   EXCEPTION WHEN OTHERS THEN
     v_fails := v_fails || ' (F) $9.50 above the kept $6.00 cost was refused: ' || left(SQLERRM, 80) || ';';
   END;
   BEGIN
     PERFORM save_invoice(v_hdr, jsonb_build_array(v_line || jsonb_build_object('unit_price_cents', 550, 'loaded_price_cents', 950,
       'price_change_reason', 'Smoke: deep cut')), 'smk-rescost-550-' || v_suffix);
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list IMMEDIATE;
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list DEFERRED;
     v_fails := v_fails || ' (F) $5.50 under the kept $6.00 cost skipped the check;';
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM NOT LIKE 'BELOW_COST%' THEN

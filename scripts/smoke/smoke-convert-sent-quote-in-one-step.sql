@@ -190,6 +190,8 @@ BEGIN
   SELECT row_version INTO v_version FROM quotes WHERE id = v_quote_c;
   BEGIN
     PERFORM convert_quote_to_order(v_quote_c, v_admin, 'smk-c1s-convert-c1-' || v_suffix, v_version, NULL);
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list IMMEDIATE;
+    SET CONSTRAINTS zzz_crx_below_cost_reason_list DEFERRED;
     RAISE EXCEPTION 'SMOKE_FAIL: (6) below-cost convert without a reason was ALLOWED';
   EXCEPTION WHEN OTHERS THEN
     v_err := SQLERRM;
@@ -204,6 +206,8 @@ BEGIN
 
   v_res := convert_quote_to_order(v_quote_c, v_admin, 'smk-c1s-convert-c2-' || v_suffix, v_version,
     'Rollback smoke: honor the sent price');
+  SET CONSTRAINTS zzz_crx_below_cost_reason_list IMMEDIATE;
+  SET CONSTRAINTS zzz_crx_below_cost_reason_list DEFERRED;
   v_order_id := (v_res->>'order_id')::uuid;
   SELECT price_per_unit INTO v_below_price FROM order_items WHERE order_id = v_order_id;
   IF v_below_price IS DISTINCT FROM 7.50 THEN
