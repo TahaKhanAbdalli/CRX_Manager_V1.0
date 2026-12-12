@@ -72,6 +72,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Keep delivery completion and follow-up controls in sync (#3580)
 * Refresh chemical-sales workflow regression tests (#3589)
 * Fix stale job completion forms on the phone (#3271) (#3574)
 * Review scripts: trust the Codex app's Store copy of codex.exe (#3554) (#3573)
