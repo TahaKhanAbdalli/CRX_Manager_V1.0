@@ -45,7 +45,7 @@ describe('crew customer selects', () => {
 
   it('FieldView job detail embeds contact name and shipping address, only view columns on the crew side', () => {
     const src = source('src/pages/FieldView.tsx');
-    const embed = src.match(/from\('jobs_crew'\)\.select\('job_date, updated_at, customer:customers_crew\(([^)]+)\)'\)/);
+    const embed = src.match(/from\('jobs_crew'\)\.select\('customer:customers_crew\(([^)]+)\)'\)/);
     expect(embed).not.toBeNull();
     const columns = embed![1].split(',').map((c) => c.trim());
     expect(columns).toEqual(expect.arrayContaining(['contact_name', 'shipping_address']));

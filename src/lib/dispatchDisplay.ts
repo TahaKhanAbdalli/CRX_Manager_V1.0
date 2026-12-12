@@ -173,6 +173,7 @@ export interface DispatchedListRow {
   /** jobs.job_date (U12) — lets the FieldView card show the date without an
    *  expand-triggered fetch, and drives the Today-first sort / Done section. */
   job_date: string | null;
+  job_updated_at?: string | null;
   /** job_fields.field_id — the master fields.id for this dispatched location
    *  (U12 Codex P1). Returned by get_dispatched_list so the FieldView Complete
    *  form can build complete_job's field_acres payload ({field_id, acres_applied}).
@@ -255,6 +256,7 @@ export interface FieldViewJobCard {
   customer_name: string | null;
   job_applied_acres: number | null;
   job_total_acres: number | null;
+  job_updated_at: string | null;
   /** Every location dispatched to the caller on this job (for the card + the map). */
   locations: {
     job_field_id: string;
@@ -290,9 +292,13 @@ export function groupDispatchedByJob(
         customer_name: r.customer_name,
         job_applied_acres: r.job_applied_acres,
         job_total_acres: r.job_total_acres,
+        job_updated_at: r.job_updated_at ?? null,
         locations: [],
       };
       byJob.set(r.job_id, card);
+    } else if (card.job_updated_at !== (r.job_updated_at ?? null)) {
+      // A job can span pages read on either side of an office edit.
+      card.job_updated_at = null;
     }
     // De-dupe locations by job_field_id (a defensive guard — the RPC returns one row
     // per current dispatch, but a re-dispatch generation could surface a duplicate).

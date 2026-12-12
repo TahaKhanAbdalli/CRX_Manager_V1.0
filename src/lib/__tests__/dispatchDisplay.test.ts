@@ -397,10 +397,21 @@ function mkCard(over: Partial<FieldViewJobCard>): FieldViewJobCard {
     customer_name: 'Farm A',
     job_applied_acres: 0,
     job_total_acres: 100,
+    job_updated_at: null,
     locations: [{ job_field_id: 'jf-1', field_id: null, field_name: 'North 40', location_acres: 40 }],
     ...over,
   };
 }
+
+it('withholds the completion version for a job read across two versions', () => {
+  const earlier = '2026-12-10T16:00:00.123456+00:00';
+  const later = '2026-12-10T16:00:01.654321+00:00';
+  const first = mkDispatchedRow({ job_field_id: 'jf-1', job_updated_at: earlier });
+  const last = mkDispatchedRow({ job_field_id: 'jf-2', job_updated_at: later });
+  expect(groupDispatchedByJob([first])[0].job_updated_at).toBe(earlier);
+  expect(groupDispatchedByJob([first, last])[0].job_updated_at).toBeNull();
+  expect(groupDispatchedByJob([last, first])[0].job_updated_at).toBeNull();
+});
 
 describe('groupFieldViewCards (field view My Day sections)', () => {
   it('moves a completed card into the done bucket', () => {

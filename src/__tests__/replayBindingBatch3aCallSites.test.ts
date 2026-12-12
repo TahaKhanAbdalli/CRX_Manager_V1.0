@@ -40,7 +40,7 @@ const RELOADS: Record<string, RegExp> = {
   'src/pages/Deliveries.tsx': /completeIdem\.resetKeyFor\(completeScope\);\n\s*\}[\s\S]{0,1600}?const bindingRejected = !!getIdempotencyBindingRejection\(error\);[\s\S]{0,1600}?await reconcileFailedCompletion\(\{ deliveryId: target\.id, keyHeld, resend: sendCompletion[\s\S]{0,1600}?if \(bindingRejected \|\| reconciled\.kind === 'completed_not_replayed' \|\| reconciled\.kind === 'closed'\) \{[\s\S]{0,500}?closeCompleteDialog\(\);\n\s*await fetchDeliveries\(\);/,
   'src/pages/DeliveryDetail.tsx': /completeIdem\.resetKeyFor\(completeScope\);\n\s*\}[\s\S]*?await reconcileFailedCompletion\(\{ deliveryId, keyHeld, resend: sendCompletion[\s\S]{0,2000}?if \(outcome\.kind === 'completed_not_replayed' \|\| outcome\.kind === 'closed'\) \{\n\s*await fetchDelivery\(\);/,
   'src/pages/FieldStop.tsx': /completeIdem\.resetKeyFor\(completeScope\);\n\s*\}[\s\S]*?await reconcileFailedCompletion\(\{ deliveryId: id, keyHeld, resend: sendCompletion[\s\S]{0,2000}?if \(outcome\.kind === 'completed_not_replayed' \|\| outcome\.kind === 'closed'\) await fetchStop\(\);/,
-  'src/pages/FieldView.tsx': /completeIdem\.resetKeyFor\(completeScope\);\n\s*\/\/[^\n]*\n\s*setCompleteFormOpenFor\(\(open\) => \(open === card\.job_id \? null : open\)\);\n\s*fetchCards\(\);/,
+  'src/pages/FieldView.tsx': /completeIdem\.resetKeyFor\(completeScope\);\n\s*closeCompleteFormFor\(card\.job_id\);\n\s*fetchCards\(\);/,
   'src/pages/JobDetail.tsx': /completeJobIdem\.resetKeyFor\(completeScope\);\n\s*if \(stillOnThisJob\(\)\) \{\n\s*setShowCompleteModal\(false\);\n\s*fetchJob\(\);/,
 };
 // The narrower batch-1/2 form, which would leave a completion stuck on a 'receipt' refusal.
