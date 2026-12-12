@@ -4,6 +4,7 @@ import { accessSync, constants as fsConstants, existsSync, readFileSync, readdir
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { normalizeEol } from "./normalize-eol.mjs";
+import { solTargetRef } from "./write-codex-push-proof.mjs";
 // Named for its original test use, but the hazard is not test-specific: git exports
 // repository-local GIT_* variables to hook children, and GIT_DIR outranks BOTH `cwd`
 // and `-C <dir>`. Any check below that names a directory would otherwise silently
@@ -70,27 +71,95 @@ export function checkCodexHookPortability(hooksJson) {
   return check("PASS", ".codex/hooks.json portability", `${commands.length} worktree-aware command hooks`);
 }
 
-export function checkBranchStaleness(runner) {
+function healthGit(args) {
+  return execFileSync("git", args, {
+    cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    env: scratchHookEnvironment(ROOT),
+  }).trim();
+}
+
+export function checkBranchStaleness(runner = healthGit, ref = "origin/main") {
   try {
-    const output = runner
-      ? runner()
-      : execFileSync("git", ["rev-list", "--left-right", "--count", "origin/main...HEAD"], {
-          cwd: ROOT,
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "ignore"],
-          // Same class as checkGitHooksInstalled: an inherited GIT_DIR outranks cwd, so
-          // from a hook this would report the calling worktree's staleness as ROOT's.
-          // Benign (it only downgrades to WARN) but wrong, and fixing one instance of a
-          // defect class while leaving its sibling is how the class survives.
-          env: scratchHookEnvironment(ROOT),
-        });
-    const [behind, ahead] = String(output).trim().split(/\s+/).map(Number);
-    if (!Number.isInteger(behind) || !Number.isInteger(ahead)) throw new Error("unexpected rev-list output");
-    if (behind > 0) return check("WARN", "Branch freshness", `${behind} commit(s) behind origin/main; ${ahead} ahead`);
-    return check("PASS", "Branch freshness", `current with origin/main; ${ahead} ahead`);
+    const output = runner(["rev-list", "--left-right", "--count", `${ref}...HEAD`]);
+    if (!/^\d+\s+\d+$/.test(output.trim())) throw new Error("unexpected rev-list output");
+    const [behind, ahead] = output.trim().split(/\s+/).map(Number);
+    if (behind > 0) return check("WARN", "Branch freshness", `${behind} commit(s) behind ${ref}; ${ahead} ahead`);
+    return check("PASS", "Branch freshness", `current with ${ref}; ${ahead} ahead`);
   } catch (error) {
-    return check("WARN", "Branch freshness", `could not compare origin/main: ${error.message}`);
+    return check("WARN", "Branch freshness", `could not compare ${ref}: ${error.message}`);
   }
+}
+
+export function checkBranchBases(git = healthGit) {
+  const results = [checkBranchStaleness(git)];
+  try {
+    const branch = git(["branch", "--show-current"]).trim();
+    if (!branch) throw new Error("detached HEAD");
+    // Check staging itself too. A missing remote ref must surface as a warning.
+    if (branch === "staging" || solTargetRef(branch, true) === "origin/staging") {
+      results.push(checkBranchStaleness(git, "origin/staging"));
+    }
+  } catch (error) {
+    results.push(check("WARN", "Branch freshness", `unknown destination: ${error.message}`));
+  }
+  return results;
+}
+
+// Independent of directory contents so losing both files for one role is visible.
+export const REQUIRED_REVIEWERS = [
+  "compliance-reviewer", "migration-drift-reviewer", "pdf-output-reviewer",
+  "rls-security-reviewer", "typescript-types-drift-reviewer",
+];
+
+export function checkReviewerPaths(root) {
+  const directory = path.join(root, ".codex", "agents");
+  const sources = path.join(root, ".claude", "agents");
+  const results = [];
+  function list(folder) {
+    try {
+      return readdirSync(folder);
+    } catch (error) {
+      if (error.code !== "ENOENT") results.push(check("WARN", path.relative(root, folder), "unreadable reviewer directory"));
+      return [];
+    }
+  }
+  function read(folder, file, kind) {
+    try {
+      const text = readFileSync(path.join(folder, file), "utf8");
+      if (!text.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "").trim()) {
+        results.push(check("WARN", file, `empty ${kind} reviewer`));
+      }
+      return text;
+    } catch {
+      results.push(check("WARN", file, `unreadable ${kind} reviewer`));
+      return "";
+    }
+  }
+  const installed = list(directory).filter(name => name.endsWith("-reviewer.toml"));
+  const shared = list(sources).filter(name => name.endsWith("-reviewer.md"));
+  const names = new Set([...REQUIRED_REVIEWERS, ...shared.map(file => file.slice(0, -3))]);
+  for (const name of names) {
+    if (shared.includes(`${name}.md`)) read(sources, `${name}.md`, "shared");
+    else results.push(check("WARN", name, "missing shared reviewer"));
+    if (!installed.includes(`${name}.toml`)) results.push(check("WARN", name, "missing Codex reviewer"));
+  }
+  for (const file of installed) {
+    const text = read(directory, file, "Codex");
+    const name = file.slice(0, -5);
+    // Check the repository's thin role format. Actual discovery is verified in a fresh session.
+    if (names.has(name)) {
+      const instructions = text.match(/^developer_instructions = """\r?\n([\s\S]*?)\r?\n"""\s*$/m)?.[1];
+      const targets = instructions?.match(/\.claude\/agents\/[\w-]+\.md/g) ?? [];
+      if (text.match(/^name = "([^"]+)"/m)?.[1] !== name || targets.length !== 1 || targets[0] !== `.claude/agents/${name}.md`) {
+        results.push(check("WARN", file, `expected instructions for ${name} from its matching shared file`));
+      }
+    }
+    const refs = text.match(/\.(?:codex|claude)\/(?:agents\/[\w-]+\.md|schema-registry\.json)/gi) ?? [];
+    for (const ref of new Set(refs)) {
+      if (!existsSync(path.join(root, ref))) results.push(check("WARN", file, `missing ${ref}`));
+    }
+  }
+  return results;
 }
 
 function runCommand(name, command, args, options = {}) {
@@ -557,7 +626,7 @@ async function buildHealthChecks(root = ROOT) {
   checks.push(checkGitHooksInstalled(root));
   checks.push(runCommand("Agent workflow sync", process.execPath, [path.join(ROOT, "scripts", "sync-agent-workflows.mjs"), "--check"], { shell: false }));
   checks.push(runCommand("Agent guidance", process.execPath, [path.join(ROOT, "scripts", "check-agent-guidance.mjs")], { shell: false }));
-  checks.push(checkBranchStaleness());
+  checks.push(...checkBranchBases(), ...checkReviewerPaths(root));
   checks.push(runCommand("Claude CLI", "claude", ["--version"], { warn: false }));
   checks.push(checkClaudeAuth());
   checks.push(checkCodexCli());

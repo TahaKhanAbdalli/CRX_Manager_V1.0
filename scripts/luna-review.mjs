@@ -719,8 +719,8 @@ function report(run, { label, defaultBase, diffLines, files, model, effort, dirt
   return exitCode;
 }
 
-export function shouldRecordLunaReceipt({ outcome, wholeBranch, defaultBase, terra, stubbed }) {
-  return outcome !== "void" && wholeBranch && defaultBase && !terra && !stubbed;
+export function shouldRecordLunaReceipt({ outcome, wholeBranch, defaultBase, model, stubbed }) {
+  return outcome !== "void" && wholeBranch && defaultBase && model === LUNA_MODEL && !stubbed;
 }
 
 export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth = codeHealthGate } = {}) {
@@ -825,7 +825,7 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
       // A fixed label: the free-text --reason could name a customer or carry a secret.
       rerunReason: opts.sol ? "advisory Sol escalation" : null,
     };
-    // Every whole-branch run (Luna, Terra, advisory Sol) reads the full trees; BASE_SNAPSHOT is the merge base, matching the diff.
+    // Every model gets the full trees on a whole-branch run, including advisory reviews.
     const packet = frozen.baseSha
       ? { sourceRoot: rootDir, baseSha: gitOutput(git, ["merge-base", frozen.baseSha, frozen.ref]).trim(), headSha: frozen.ref, baseLabel: frozen.baseName,
         // A release round gets Sol's release rules instead of the general pre-existing rule.
@@ -844,7 +844,7 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
     // Only a default-base, whole-branch Luna round counts for the pre-push review.
     // A stubbed spawn is a test: it must not record a review of the real head.
     if (shouldRecordLunaReceipt({
-      outcome: run.outcome, wholeBranch, defaultBase: frozen.defaultBase, terra: opts.terra, stubbed: Boolean(codexDeps.spawn),
+      outcome: run.outcome, wholeBranch, defaultBase: frozen.defaultBase, model, stubbed: Boolean(codexDeps.spawn),
     })) {
       try {
         const commonDir = path.resolve(rootDir, gitOutput(git, ["rev-parse", "--git-common-dir"]).trim());

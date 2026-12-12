@@ -25,6 +25,9 @@ import {
   checkClaudeAuth,
   checkCodexAuth,
   checkBranchStaleness,
+  checkBranchBases,
+  checkReviewerPaths,
+  REQUIRED_REVIEWERS,
   checkCodexHookPortability,
   checkCodexRuntimeHooks,
   checkFilesPresent,
@@ -176,6 +179,61 @@ try {
   assert.equal(checkBranchStaleness(() => "0 2").status, "PASS");
   assert.equal(checkBranchStaleness(() => "3 1").status, "WARN");
   assert.equal(checkBranchStaleness(() => "bad output").status, "WARN");
+  const branchChecks = (branch, staging) => checkBranchBases(args => {
+    if (args[0] === "branch") return branch;
+    if (args.at(-1) === "origin/main...HEAD") return "0 241";
+    assert.equal(args.at(-1), "origin/staging...HEAD");
+    if (!staging) throw new Error("missing ref");
+    return staging;
+  });
+  assert.deepEqual(branchChecks("staging", "13 0").map(c => c.status), ["PASS", "WARN"]);
+  assert.match(branchChecks("codex/feature", "3 1")[1].note, /3 commit.*behind origin\/staging; 1 ahead/);
+  assert.equal(branchChecks("codex/feature", "0 2")[1].status, "PASS");
+  assert.match(branchChecks("codex/feature")[1].note, /could not compare origin\/staging/);
+  assert.equal(branchChecks("")[1].status, "WARN");
+  for (const branch of ["hotfix/fix", "release/next", "main"]) {
+    assert.deepEqual(branchChecks(branch).map(c => c.status), ["PASS"]);
+  }
+  const hasWarning = pattern => checkReviewerPaths(root).some(result => pattern.test(result.note));
+  assert.ok(hasWarning(/missing shared reviewer/));
+  const roles = path.join(root, ".codex/agents");
+  const sources = path.join(root, ".claude/agents");
+  mkdirSync(sources, { recursive: true });
+  assert.ok(hasWarning(/missing Codex reviewer/));
+  mkdirSync(roles, { recursive: true });
+  assert.ok(hasWarning(/missing Codex reviewer/));
+  const roleText = (name, source = name) =>
+    `name = "${name}"\ndescription = "Test"\nmodel_reasoning_effort = "high"\ndeveloper_instructions = """\nUse .claude/agents/${source}.md\n"""\n`;
+  for (const name of REQUIRED_REVIEWERS) {
+    writeFileSync(path.join(sources, `${name}.md`), "test");
+    writeFileSync(path.join(roles, `${name}.toml`), roleText(name));
+  }
+  assert.deepEqual(checkReviewerPaths(root), []);
+  const [name, other] = REQUIRED_REVIEWERS;
+  const reviewer = path.join(roles, `${name}.toml`);
+  const shared = path.join(sources, `${name}.md`);
+  writeFileSync(reviewer, "  \n");
+  assert.ok(hasWarning(/empty Codex reviewer/));
+  writeFileSync(reviewer, 'description = "Read .Codex/schema-registry.json"');
+  assert.ok(hasWarning(/missing .Codex\/schema-registry/));
+  assert.ok(hasWarning(/expected instructions/));
+  writeFileSync(reviewer, roleText(name, other));
+  assert.ok(hasWarning(/expected instructions/));
+  writeFileSync(reviewer, roleText(name, "missing-reviewer"));
+  assert.ok(hasWarning(/missing .claude\/agents/));
+  writeFileSync(reviewer, roleText(name));
+  writeFileSync(shared, "---\r\nname: test\r\n---\r\n");
+  assert.ok(hasWarning(/empty shared reviewer/));
+  rmSync(reviewer);
+  rmSync(shared);
+  assert.ok(hasWarning(/missing shared reviewer/));
+  assert.ok(hasWarning(/missing Codex reviewer/));
+  const badRoot = path.join(root, "broken");
+  for (const dir of [".codex", ".claude"]) {
+    mkdirSync(path.join(badRoot, dir), { recursive: true });
+    writeFileSync(path.join(badRoot, dir, "agents"), "not a directory");
+  }
+  assert.equal(checkReviewerPaths(badRoot).filter(c => c.note === "unreadable reviewer directory").length, 2);
 
   assert.equal(
     summarizeChecks([

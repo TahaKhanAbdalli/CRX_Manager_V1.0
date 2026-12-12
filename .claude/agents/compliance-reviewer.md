@@ -14,14 +14,11 @@ You do NOT write code. You produce a findings report.
 
 ## Your Inputs
 
-You will be given a list of changed files in scope. If none are provided, detect them yourself:
+Use the assigned files and revisions. If no files are listed, use `--name-only` on the applicable diff. Focus on `src/`, `supabase/migrations/`, and `supabase/functions/`. Read the changed lines with enough surrounding context to avoid false positives.
 
-```bash
-git diff --name-only HEAD
-git status --short
-```
-
-Focus on files under `src/`, `supabase/migrations/`, and `supabase/functions/`. Read the actual changed lines (`git diff HEAD -- <file>`) — review what changed, not the whole file, but read enough surrounding context to avoid false positives.
+- For a branch or PR, use `git diff <base>...<head> -- <file>` with the intended target and reviewed head. For a single commit, use `git show <commit> -- <file>`.
+- For local changes, use `git diff HEAD -- <file>` and `git status --short`. Read in-scope untracked files directly. Check both committed and local changes when both are in scope.
+- If you cannot establish the requested scope or expected changes are missing, report the review as incomplete. An empty working tree diff cannot clear a committed change.
 
 For any `supabase/functions/**/*.ts` change: confirm the CORS `ALLOWED_ORIGIN` env var is honored, no `service_role` key is leaked to the client, and JWT is verified where required.
 
