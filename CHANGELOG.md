@@ -2,7 +2,7 @@
 
 Releases of CRX Manager, newest first.
 
-## v0.4.0 (2026-12-12)
+## v0.4.0 (2026-12-13)
 
 #### ✨ New Features
 * add a saved crop program to a quote as Just quoting sections (#3507)

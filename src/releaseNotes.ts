@@ -7,7 +7,7 @@ export interface ReleaseNotes {
 
 export const releaseNotes: ReleaseNotes = {
   "version": "0.4.0",
-  "date": "2026-12-12",
+  "date": "2026-12-13",
   "items": [
     "a quote from a template, or a rollover of a finished booking, now works when a seasonal product is turned off, leaving it out with a note. Rolling over an open booking with a turned-off product that still has quantity left says which product to turn back on first and how much is left at which level.",
     "Invoices now print in the Chem Man layout, with an activity log, a \"Total due\", a tear-off payment stub and an option to print one page per payer on a split sale.",
