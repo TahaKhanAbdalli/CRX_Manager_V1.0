@@ -51,6 +51,7 @@ Releases of CRX Manager, newest first.
 * show product cost age on phone cards (#3345)
 
 #### 🧹 Refactors & Chore
+* quote upgrades ledger - PR 1 landed, cycle 12 (#3668)
 * ledger cycle 10, PR 7 open for Taha (#3593)
 * record the switch-gated staging check left from #3548 (#3571)
 * quote upgrades ledger cycle 9 and PR 7 contract (#3569)
@@ -74,6 +75,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Delivery remainders change only through the delivery functions (#3636) (#3667)
 * Quote Page Upgrades PR 10: per-acre quote PDF (Per Acre layout, pass $/acre) (#3650)
 * Document supplier PO team decisions and import and receipt findings (#3666)
 * Quote Page Upgrades PR 1: stop reps losing work (Remove section asks; template and rollover wait for Save) (#3657)
