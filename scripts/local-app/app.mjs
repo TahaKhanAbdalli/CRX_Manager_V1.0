@@ -420,6 +420,11 @@ async function seedUsers(state, { withRoles = true } = {}) {
         body: JSON.stringify({ email, password, email_confirm: true, user_metadata: { full_name: name } }),
       });
       if (!created.ok) throw new Error(`Could not create the test user: ${created.status}`);
+    } else {
+      // Put the saved password back, so a login that drifted from local.env repairs itself on seed.
+      const id = scalar(`SELECT id FROM auth.users WHERE email = '${email}';`);
+      const updated = await fetch(`${API_URL}/auth/v1/admin/users/${id}`, { method: 'PUT', headers, body: JSON.stringify({ password }) });
+      if (!updated.ok) throw new Error(`Could not reset the test user's password: ${updated.status}`);
     }
     // Only generated local fixtures: activate their intended role before testing as real callers.
     psql(`SET session_replication_role = replica;
