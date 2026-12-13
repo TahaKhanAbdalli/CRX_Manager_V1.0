@@ -487,6 +487,109 @@ describe('QuoteBuilder — acres on a new line', () => {
   });
 });
 
+// Quote Page Upgrades PR 7 (E1): "Acres for this section" fills the section's blank or 0 lines.
+describe('QuoteBuilder — section acres fill (PR 7)', () => {
+  const lines = [
+    { ...savedItem, id: 'item-blank', sort_order: 1, acres: null, total_units_needed: null, total_price: 0, profit: 0 },
+    { ...savedItem, id: 'item-zero', sort_order: 2, acres: 0, total_units_needed: 0, total_price: 0, profit: 0 },
+    { ...savedItem, id: 'item-80', sort_order: 3 },
+    { ...savedItem, id: 'item-qty', sort_order: 4, calc_mode: 'units_direct', acres: null, total_units_needed: 7, total_price: 70, profit: 28 },
+  ];
+  const quantities = () => screen.getAllByRole('spinbutton', { name: 'Quantity' }).map((el) => (el as HTMLInputElement).value);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFrom.mockImplementation((table: string) => rowChain(
+      table === 'quotes' ? savedQuote : table === 'quote_sections' ? [{ ...savedSection, field_id: null }] : table === 'quote_items' ? lines
+        : table === 'customers' ? [customer] : table === 'products' ? [product] : [],
+    ));
+    mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'save_quote'
+      ? { data: { status: 'saved', quote_id: 'quote-1', row_version: 4, item_ids: {} }, error: null }
+      : { data: name === 'get_quote_versions' ? [] : null, error: null }));
+    render(<RouterProvider router={createMemoryRouter([{ path: '/quotes/:id/edit', element: <QuoteBuilder /> }], { initialEntries: ['/quotes/quote-1/edit'] })} />);
+  });
+
+  it('fills blank and 0 lines, keeps typed acres and a typed quantity, refills its own fill, and never asks to check them', { timeout: 20000 }, async () => {
+    await waitFor(() => expect(acres()).toEqual(['', '0', '80', '']));
+    const box = screen.getByLabelText('Acres for this section');
+    const fill = screen.getByRole('button', { name: 'Fill blank lines' });
+    // The hint counts from the current lines with Fill's own rule.
+    expect(screen.getByText('3 lines with blank or 0 acres can be filled. Acres only on 1 typed-quantity line: the quantity stays. 1 line stays unchanged.')).toBeInTheDocument();
+    // Invalid input changes nothing.
+    for (const bad of ['0', '-5']) {
+      fireEvent.change(box, { target: { value: bad } });
+      expect(fill).toBeDisabled();
+      fireEvent.keyDown(box, { key: 'Enter' });
+      expect(acres()).toEqual(['', '0', '80', '']);
+    }
+    // A typo (1200 for 120), fixed by filling again: the box's own lines refill, the typed 80 never.
+    fireEvent.change(box, { target: { value: '1200' } });
+    fireEvent.click(fill);
+    await waitFor(() => expect(acres()).toEqual(['1200', '1200', '80', '1200']));
+    expect(mockToast).toHaveBeenCalledWith('success', 'Filled 3 lines');
+    expect(box).toHaveValue(null);
+    expect(screen.getByText('3 previously filled lines can be updated. Acres only on 1 typed-quantity line: the quantity stays. 1 line stays unchanged.')).toBeInTheDocument();
+    fireEvent.change(box, { target: { value: '120' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(acres()).toEqual(['120', '120', '80', '120']));
+    expect(mockToast).toHaveBeenCalledWith('success', 'Corrected 3 lines');
+    // The typed-quantity line keeps its quantity; the rate lines are repriced at 120 ac x 2 gal.
+    expect(quantities()).toEqual(['240', '240', '160', '7']);
+    expect(screen.queryByText(/: check$/)).not.toBeInTheDocument();
+    // Enter never saved; Save does not ask about the filled acres.
+    expect(mockRpc).not.toHaveBeenCalledWith('save_quote', expect.anything());
+    fireEvent.click(screen.getByText('Save draft'));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
+    expect(screen.queryByText(/acres filled in automatically/)).not.toBeInTheDocument();
+    const args = mockRpc.mock.calls.find(([name]) => name === 'save_quote')?.[1] as {
+      p_sections: { items: { acres: number | null; total_units_needed: number | null; calc_mode: string }[] }[];
+    };
+    expect(args.p_sections[0].items.map((i) => [i.acres, i.total_units_needed, i.calc_mode])).toEqual([
+      [120, 240, 'rate_acres'], [120, 240, 'rate_acres'], [80, 160, 'rate_acres'], [120, 7, 'units_direct'],
+    ]);
+  });
+
+  it('a save makes the filled acres the rep\'s own: the box no longer refills them', { timeout: 20000 }, async () => {
+    await waitFor(() => expect(acres()).toEqual(['', '0', '80', '']));
+    const box = screen.getByLabelText('Acres for this section');
+    fireEvent.change(box, { target: { value: '120' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill blank lines' }));
+    await waitFor(() => expect(acres()).toEqual(['120', '120', '80', '120']));
+    fireEvent.click(screen.getByText('Save draft'));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
+    await waitFor(() => expect(screen.getByLabelText('Acres for this section')).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('Acres for this section'), { target: { value: '100' } });
+    fireEvent.keyDown(screen.getByLabelText('Acres for this section'), { key: 'Enter' });
+    expect(mockToast).toHaveBeenCalledWith('info', 'No eligible lines to fill');
+    expect(acres()).toEqual(['120', '120', '80', '120']);
+    // Invalid input says what is needed and changes nothing.
+    fireEvent.change(screen.getByLabelText('Acres for this section'), { target: { value: '0' } });
+    fireEvent.keyDown(screen.getByLabelText('Acres for this section'), { key: 'Enter' });
+    expect(mockToast).toHaveBeenCalledWith('info', 'Type acres above 0.');
+  });
+
+  it('never refills a line the rep typed in after a fill, and says so when no line is blank', { timeout: 20000 }, async () => {
+    await waitFor(() => expect(acres()).toEqual(['', '0', '80', '']));
+    const box = screen.getByLabelText('Acres for this section');
+    fireEvent.change(box, { target: { value: '50' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill blank lines' }));
+    await waitFor(() => expect(acres()).toEqual(['50', '50', '80', '50']));
+    // A line the rep types in after a fill is the rep's own again, even retyping the same figure.
+    fireEvent.change(screen.getAllByLabelText('Acres')[0], { target: { value: '50.0' } });
+    expect(screen.getByText('2 previously filled lines can be updated. Acres only on 1 typed-quantity line: the quantity stays. 2 lines stay unchanged.')).toBeInTheDocument();
+    fireEvent.change(screen.getAllByLabelText('Acres')[0], { target: { value: '55' } });
+    fireEvent.change(box, { target: { value: '60' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill blank lines' }));
+    await waitFor(() => expect(acres()).toEqual(['55', '60', '80', '60']));
+    fireEvent.change(screen.getAllByLabelText('Acres')[1], { target: { value: '61' } });
+    fireEvent.change(screen.getAllByLabelText('Acres')[3], { target: { value: '62' } });
+    fireEvent.change(box, { target: { value: '70' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fill blank lines' }));
+    expect(mockToast).toHaveBeenCalledWith('info', 'No eligible lines to fill');
+    expect(acres()).toEqual(['55', '61', '80', '62']);
+  });
+});
+
 // PR 8 (B7, Mason 2026-12-08): switching a line's product loads the new product's default rate,
 // never the old typed one, and tells the rep what happened to the rate.
 describe('QuoteBuilder — rate after a product switch', () => {
