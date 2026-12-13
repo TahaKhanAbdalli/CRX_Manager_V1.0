@@ -16,6 +16,7 @@ import { COMPANY_WEBSITE } from './companyInfo';
 import { drawCompanyBlock, drawPageFooters, loadLogoDrawer } from './pdfBrand';
 import { loadCompanyInfoForPdf } from './companyInfoForPdf';
 import { formatUSD as fmt } from './money';
+import type { CalcMode } from './quoteCalc';
 
 
 type AutoTableColumnStyle = {
@@ -37,6 +38,7 @@ interface PdfQuoteItem {
   category?: string;
   notes?: string;
   suggested_rate?: string;
+  calc_mode: CalcMode;
   actual_rate: number;
   rate_unit: string;
   acres: number;
@@ -76,7 +78,10 @@ const PDF_COLUMN_DEFS: Record<string, { label: string; getValue: (item: PdfQuote
   category: { label: 'Category', getValue: (item) => item.category || '' },
   notes: { label: 'Notes', getValue: (item) => item.notes || '' },
   sug_rate: { label: 'Sug. Rate', getValue: (item) => item.suggested_rate || '-' },
-  actual_rate: { label: 'Rate', getValue: (item) => `${item.actual_rate} ${item.rate_unit}` },
+  actual_rate: {
+    label: 'Rate',
+    getValue: (item) => item.calc_mode === 'units_direct' ? 'Manual quantity' : `${item.actual_rate} ${item.rate_unit}`,
+  },
   rate_unit: { label: 'Unit', getValue: (item) => item.rate_unit || '' },
   acres: { label: 'Acres', getValue: (item) => item.acres?.toLocaleString() || '0' },
   qty: { label: 'Qty', getValue: (item) => `${item.total_units_needed?.toLocaleString() || '0'}${item.inventory_unit ? ' ' + item.inventory_unit : ''}` },
