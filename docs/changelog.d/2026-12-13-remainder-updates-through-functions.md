@@ -1,0 +1,3 @@
+## 2026-12-13 — Delivery remainders change only through the delivery functions (#3636)
+
+Sales reps no longer add or change delivery remainder rows directly; the app's own paths (scheduling a follow-up, completing, cancelling or voiding a delivery, editing order lines) run inside database functions these rules do not limit, so they work as before. The proof runs follow-up scheduling and cancelling as reps and admin; the other paths are covered by reading their definitions. Admins keep direct changes. No screen changes. The local proof uses invented data; no staging or production data is changed.
