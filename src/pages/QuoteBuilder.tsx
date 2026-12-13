@@ -100,7 +100,7 @@ import { sendEmail, pdfToBase64, buildEmailHtml } from '../lib/emailService';
 import { escapeHtml } from '../lib/proofNotification';
 import { checkRUPCompliance } from '../lib/rupCompliance';
 import { preferredQuoteNotes } from '../lib/quoteNotes';
-import { assignQuoteProduct } from '../lib/quoteProductLine';
+import { assignQuoteProduct, rateSwitchNote } from '../lib/quoteProductLine';
 import { appendQuoteProgramSections, type QuoteProgramImportResult } from '../lib/quoteProgramImport';
 import { adaptQuoteVersionList, orderedQuoteVersionHistory, type QuoteVersionRow, type UnreadableQuoteVersion } from '../lib/quoteVersionAdapter';
 import { resendRequiredMessage, samePrice, sentItemsOf, sentLineState, unsentQuoteChange, type PriceLockLine, type QuotePriceChange } from '../lib/quotePriceLock';
@@ -238,6 +238,8 @@ interface LocalItem {
   // The rep confirmed these flagged acres when saving: no longer highlighted. A later field change
   // or product change flags them again (Mason, 2026-11-27, #2713).
   acres_confirmed?: boolean;
+  // Shown under the rate after a switch to a different product, until the rep edits the rate. Not saved.
+  rate_note?: string;
   total_units_needed: number | null;
   unit_size: string | null;
   profit: number;
@@ -293,6 +295,16 @@ const UNIT_SELECT = 'w-auto! shrink-0 max-w-[60%] border-l border-gray-200 bg-cr
 // ProductOptionDetails shows, without their labels. Missing ones are left out.
 function productMetaLine(p: ProductOptionPresentationModel): string {
   return [p.sku, p.product_family?.name, productPackageText(p)].filter(Boolean).join(' · ');
+}
+
+/** What happened to a line's rate after a product switch (PR 8). Staff only. */
+function RateNote({ item, hidden }: { item: LocalItem; hidden: boolean }) {
+  const id = rateNoteId(item, hidden);
+  return id ? <p id={id} role="status" className="mt-1 text-xs text-amber-800">{item.rate_note}</p> : null;
+}
+/** The rate note's id while it shows, for the rate box's aria-describedby. */
+function rateNoteId(item: LocalItem, hidden: boolean): string | undefined {
+  return item.rate_note && !hidden ? `line-rate-note-${item._key}` : undefined;
 }
 
 /** A line's Acres box. Auto-filled acres stay highlighted, saying where they came from, until the
@@ -1086,7 +1098,9 @@ export default function QuoteBuilder() {
   // The form compared as one value, so an edit typed back to what was saved makes the quote clean
   // again (Save turns off, no "Unsaved changes") instead of staying changed.
   const formSnapshot = useMemo(
-    () => JSON.stringify([customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned]),
+    // rate_note is a screen hint, not part of the quote.
+    () => JSON.stringify([customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned],
+      (key, value) => (key === 'rate_note' ? undefined : value)),
     [customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned],
   );
   const cleanSnapshotRef = useRef('');
@@ -2256,18 +2270,37 @@ export default function QuoteBuilder() {
           ...sec,
           items: sec.items.map((item) => {
             if (item._key !== itemKey) return item;
+            const assigned = assignQuoteProduct(item, product, tier);
+            const switched = !!item.product_id && item.product_id !== product.id;
             const updated: LocalItem = {
-              ...assignQuoteProduct(item, product, tier),
+              ...assigned,
               // A new product's acres are checked again: the old product's check does not carry over (Sol, #2713).
               acres_confirmed: undefined,
-              acres_prefill: item.product_id && item.product_id !== product.id && (item.acres ?? 0) > 0
+              acres_prefill: switched && (item.acres ?? 0) > 0
                 ? (item.acres_prefill ?? 'product_changed') : item.acres_prefill,
+              rate_note: switched ? rateSwitchNote(item, assigned, item.calc_mode === 'units_direct') : item.rate_note,
             };
             return recalcItem(updated, tier);
           }),
         };
       })
     );
+  };
+
+  const pickQuoteProduct = (product: Product) => {
+    if (!productSearchOpen) return;
+    const { sectionKey, itemKey } = productSearchOpen;
+    const currentProductId = sections
+      .find((sec) => sec._key === sectionKey)?.items
+      .find((item) => item._key === itemKey)?.product_id;
+    if (currentProductId !== product.id) {
+      if (currentProductId) {
+        savedLineIdsRef.current.delete(itemKey);
+        switchedLineKeysRef.current.add(itemKey);
+      }
+      assignProduct(sectionKey, itemKey, product);
+    }
+
     if (keepProductPickerOpen) {
       const nextItemKey = addItem(sectionKey);
       setProductSearchOpen({ sectionKey, itemKey: nextItemKey });
@@ -5679,9 +5712,11 @@ export default function QuoteBuilder() {
                         ? parseFloat(e.target.value)
                         : null,
                       calc_mode: 'rate_acres',
+                      rate_note: undefined,
                     })
                   }
                   aria-label="Actual rate"
+                  aria-describedby={rateNoteId(item, customerView)}
                   className={UNIT_BOX_INPUT}
                   step="any"
                   min={0}
@@ -5693,6 +5728,7 @@ export default function QuoteBuilder() {
                   onChange={(v) =>
                     updateItem(sec._key, item._key, {
                       rate_unit: v === NO_UNIT ? null : v || null,
+                      rate_note: undefined,
                     })
                   }
                   options={unitOptions(item.rate_unit, (unit) => unit)}
@@ -5701,6 +5737,7 @@ export default function QuoteBuilder() {
                   className={UNIT_SELECT}
                 />
               </div>
+              <RateNote item={item} hidden={customerView} />
               {item.oz_per_acre != null && (
                 <p className="mt-1 text-xs text-secondary tabular-nums">{item.oz_per_acre.toFixed(2)} oz/acre</p>
               )}
@@ -5738,6 +5775,7 @@ export default function QuoteBuilder() {
                         ? parseFloat(e.target.value)
                         : null,
                       calc_mode: 'units_direct',
+                      rate_note: undefined,
                     })
                   }
                   aria-label="Quantity"
@@ -6593,18 +6631,7 @@ export default function QuoteBuilder() {
                 <ProductSearchResultRow
                   key={p.id}
                   product={p}
-                  onClick={() => {
-                    if (!productSearchOpen) return;
-                    const { sectionKey, itemKey } = productSearchOpen;
-                    const currentProductId = sections
-                      .find((sec) => sec._key === sectionKey)?.items
-                      .find((item) => item._key === itemKey)?.product_id;
-                    if (currentProductId && currentProductId !== p.id) {
-                      savedLineIdsRef.current.delete(itemKey);
-                      switchedLineKeysRef.current.add(itemKey);
-                    }
-                    assignProduct(sectionKey, itemKey, p);
-                  }}
+                  onClick={() => pickQuoteProduct(p)}
                   trailing={<><p className="font-mono text-sm text-nav-dark">{fmt(getTierPrice(p, tier))}</p><p className="text-xs text-gray-400">T{tier} price</p>{perAcre != null && <p className="text-xs font-mono text-crx-green" title={`Approx. $/acre at tier ${tier}, applied at this product's standard rate`}>{fmt(perAcre)}/ac</p>}</>}
                 />
                 );

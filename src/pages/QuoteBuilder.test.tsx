@@ -3232,6 +3232,8 @@ describe('QuoteBuilder', () => {
     };
     await pick(0, 'Beta Chem');
     await pick(0, 'Alpha Chem');
+    // A replacement clears the typed quantity (#3563), so the rep types it again.
+    fireEvent.change(screen.getAllByLabelText('Quantity')[0], { target: { value: '2' } });
     fireEvent.click(screen.getByText('Save draft'));
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
     const lines = (mockRpc.mock.calls.find(([name]) => name === 'save_quote')![1] as {
