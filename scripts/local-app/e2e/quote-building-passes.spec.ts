@@ -125,7 +125,7 @@ async function sectionMenu(page: Page, name: string) {
 
 // PR 1 (B3): Remove section asks first; every pass removed here is named or saved, so the question always shows.
 async function removeSection(page: Page, name: string) {
-  await (await sectionMenu(page, name)).getByRole('menuitem', { name: 'Remove section' }).first().click();
+  await (await sectionMenu(page, name)).getByRole('menuitem', { name: 'Remove section…' }).first().click();
   await page.getByRole('alertdialog', { name: 'Remove this section?' }).getByRole('button', { name: 'Remove section' }).click();
 }
 
@@ -183,7 +183,7 @@ test('case 1 and 10: pass names, one-section menu, and another rep’s revised b
   await expect(menu.getByRole('menuitem', { name: /Duplicate section/ })).toBeEnabled();
   await expect(menu.getByRole('menuitem', { name: /Move up/ })).toHaveAttribute('aria-disabled', 'true');
   await expect(menu.getByRole('menuitem', { name: /Move down/ })).toHaveAttribute('aria-disabled', 'true');
-  await expect(menu.getByRole('menuitem', { name: 'Remove section' })).toHaveCount(0);
+  await expect(menu.getByRole('menuitem', { name: /Remove section/ })).toHaveCount(0);
   await shot(page, 'case10-one-section-menu');
   await closeMenu(page);
   await addSection(page, 'My own pass name');
