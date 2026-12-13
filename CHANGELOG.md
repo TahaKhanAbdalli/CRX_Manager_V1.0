@@ -75,6 +75,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Pilot log: quote PR 10 per-acre PDF contract (#3669)
 * Require a final Opus review for Codex-built staging changes (#3630)
 * Delivery remainders change only through the delivery functions (#3636) (#3667)
 * Quote Page Upgrades PR 10: per-acre quote PDF (Per Acre layout, pass $/acre) (#3650)
