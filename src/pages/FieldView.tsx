@@ -271,8 +271,13 @@ export default function FieldView() {
 
   // Per-job expanded detail, fetched lazily on first expand and cached.
   const [details, setDetails] = useState<Record<string, CardDetail>>({});
-  const [detailLoading, setDetailLoading] = useState<string | null>(null);
+  // Every detail version still loading: one card's read must not hide another's spinner (Sol r3).
+  const [detailLoading, setDetailLoading] = useState<ReadonlySet<string>>(new Set());
+  const expandedRef = useRef<string | null>(null);
+  useEffect(() => { expandedRef.current = expandedId; }, [expandedId]);
   const inFlightDetail = useRef<Set<string>>(new Set());
+  // Job id -> the newest detail version asked for: an older version's failure must not report over the current card.
+  const latestDetailKey = useRef<Map<string, string>>(new Map());
 
   // Start Job (online-only, mirrors FieldStop's Arrive step).
   const [startConfirmFor, setStartConfirmFor] = useState<FieldViewJobCard | null>(null);
@@ -586,7 +591,8 @@ export default function FieldView() {
     if (details[cacheKey]) return; // cached
     if (inFlightDetail.current.has(cacheKey)) return; // already fetching this exact set
     inFlightDetail.current.add(cacheKey);
-    setDetailLoading(card.job_id);
+    setDetailLoading((current) => new Set(current).add(cacheKey));
+    latestDetailKey.current.set(card.job_id, cacheKey);
     try {
       // The customer embed carries who to call and where the farm ships to (crew read it through customers_crew).
       const jobQuery = office
@@ -656,10 +662,12 @@ export default function FieldView() {
       setDetails((prev) => ({ ...prev, [cacheKey]: detail }));
     } catch (err) {
       Sentry.captureException(err, { tags: { source: 'fetch', action: 'field_view_card_detail' } });
-      toast('error', 'Failed to load job details');
+      // Only for the card still open, at its newest version (Sol r2, r3).
+      if (latestDetailKey.current.get(card.job_id) === cacheKey && expandedRef.current === card.job_id) toast('error', 'Failed to load job details');
     } finally {
       inFlightDetail.current.delete(cacheKey);
-      setDetailLoading(null);
+      // An older version's request settling first must not clear the loading state of the current one (Sol r1).
+      setDetailLoading((current) => { const next = new Set(current); next.delete(cacheKey); return next; });
     }
   }, [details, office, toast]);
 
@@ -690,11 +698,12 @@ export default function FieldView() {
       const { data, error } = await supabase.rpc('start_job', {
         p_job_id: card.job_id,
         p_performed_by: profile.id,
-        p_idempotency_key: startIdem.getKey(),
+        // One key per job (#3530): a lost reply on one job's Start must not hold its key over another job's Start.
+        p_idempotency_key: startIdem.getKeyFor(card.job_id),
       });
       if (error) throw error;
       assertRpcResult(data, 'start_job');
-      startIdem.resetKey();
+      startIdem.resetKeyFor(card.job_id);
       toast('success', `Job ${card.job_number} started`);
       setStartConfirmFor(null);
       // Starting changes the job version. Refresh the card and any expanded detail.
@@ -736,9 +745,10 @@ export default function FieldView() {
     setCompleteConfirmFor(card);
   };
 
-  // A reply closes and clears only its own job's form: another job's form opened meanwhile keeps its draft.
-  const closeCompleteFormFor = (jobId: string) => {
-    if (completeFormCardRef.current?.job_id !== jobId) return;
+  // A reply closes and clears only the form it was sent from: another job's form, or this job's form reopened while
+  // the reply was pending (#3529), keeps its draft. Each opening makes a new card object, so identity marks the session.
+  const closeCompleteFormFor = (session: CompletionCard) => {
+    if (completeFormCardRef.current !== session) return;
     completeFormCardRef.current = null;
     setCompleteFormCard(null);
     setCompleteForm(emptyCompleteForm());
@@ -790,7 +800,7 @@ export default function FieldView() {
         completeIdem.resetKeyFor(completeScope);
         markQueued(card.job_id);
         toast('success', `Job ${card.job_number} saved offline — it will retry when connected and remain saved if it needs attention`);
-        closeCompleteFormFor(card.job_id);
+        closeCompleteFormFor(card);
       } catch (error) {
         toast('error', getOfflineStorageErrorMessage(error));
       }
@@ -814,7 +824,7 @@ export default function FieldView() {
       const result = assertRpcResult<{ record_number?: string }>(data, 'complete_job');
       completeIdem.resetKeyFor(completeScope);
       toast('success', `Job ${card.job_number} completed${result.record_number ? ` — record ${result.record_number}` : ''}`);
-      closeCompleteFormFor(card.job_id);
+      closeCompleteFormFor(card);
       await fetchCards();
     } catch (err) {
       if (shouldQueueCompletion(err, replyStatus)) {
@@ -828,7 +838,7 @@ export default function FieldView() {
       // typed values stay in completeForm if the job is still open and the form is reopened.
       if (getIdempotencyBindingRejection(err)) {
         completeIdem.resetKeyFor(completeScope);
-        closeCompleteFormFor(card.job_id);
+        closeCompleteFormFor(card);
         fetchCards();
       }
       Sentry.captureException(err, { tags: { source: 'critical_action', action: 'field_view_complete_job' } });
@@ -859,7 +869,7 @@ export default function FieldView() {
     const badge = jobStatusToDispatchBadge(card.job_status);
     const expanded = expandedId === card.job_id;
     const detail = details[cardDetailCacheKey(card)];
-    const isDetailLoading = detailLoading === card.job_id;
+    const isDetailLoading = detailLoading.has(cardDetailCacheKey(card));
     const isTerminal = isTerminalJobStatus(card.job_status);
     const dateLabel = card.job_date
       // parseLocalDate, not new Date(): a bare YYYY-MM-DD parses as UTC midnight

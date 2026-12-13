@@ -356,7 +356,8 @@ export function chunkIds<T>(ids: T[], size = 200): T[][] {
  */
 export function cardDetailCacheKey(card: FieldViewJobCard): string {
   const ids = card.locations.map((l) => l.job_field_id).sort();
-  return `${card.job_id}|${ids.join(',')}`;
+  // The job's version too (#3572): an office edit to the mix or rates bumps it, so a reload fetches the details again.
+  return `${card.job_id}|${card.job_updated_at ?? ''}|${ids.join(',')}`;
 }
 
 /**

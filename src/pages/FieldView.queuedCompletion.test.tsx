@@ -18,6 +18,8 @@ const H = vi.hoisted(() => ({
   queued: new Set<string>(),
   queueAction: vi.fn(),
   completeJob: vi.fn(),
+  startJob: vi.fn(),
+  jobStatus: 'in_progress',
   plannedAcres: 40 as number | null,
   showSecondJob: false,
   listLoads: 0,
@@ -53,9 +55,10 @@ vi.mock('../lib/db', async () => {
       from: () => reply(),
       rpc: (name: string, params: unknown) => {
         if (name === 'complete_job') return H.completeJob(params);
+        if (name === 'start_job') return H.startJob(params);
         if (name === 'get_dispatched_list') {
           H.listLoads += 1;
-          const rows = DISPATCHED.map((row) => ({ ...row, location_acres: H.plannedAcres }));
+          const rows = DISPATCHED.map((row) => ({ ...row, location_acres: H.plannedAcres, job_status: H.jobStatus }));
           if (H.showSecondJob) {
             rows.push({ ...rows[0], dispatch_id: 'd2', job_field_id: 'jf2', job_id: 'job-2', job_number: 'J-101', field_id: 'f2' });
           }
@@ -92,6 +95,8 @@ beforeEach(() => {
   H.queued = new Set();
   H.plannedAcres = 40;
   H.showSecondJob = false;
+  H.jobStatus = 'in_progress';
+  H.startJob.mockReset().mockResolvedValue({ data: { success: true }, error: null });
   H.completeJob.mockReset().mockResolvedValue({ data: { record_number: 'AR-100' }, error: null, status: 200 });
   H.queueAction.mockImplementation(async () => {
     H.queued.add('job-1');
@@ -333,5 +338,49 @@ describe('FieldView: a completion saved offline', () => {
     H.queued = new Set();
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     await waitFor(() => expect(H.listLoads).toBeGreaterThan(loadsAtStart));
+  });
+});
+
+describe('FieldView: late replies and lost replies', () => {
+  it('a late completion reply does not clear the same job\'s form reopened meanwhile (#3529)', async () => {
+    H.online = true;
+    let reply!: (value: unknown) => void;
+    H.completeJob.mockReturnValueOnce(new Promise((resolve) => { reply = resolve; }));
+    await renderFieldView();
+    const confirm = await openCompleteConfirm('40');
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Complete' })); });
+    // The crew cancels and reopens the form while the first reply is still out, and types a new value.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    const card = within(screen.getByRole('button', { name: /J-100/ }).parentElement!);
+    fireEvent.click(card.getAllByRole('button', { name: 'Complete Job' })[0]);
+    fireEvent.change(await card.findByRole('spinbutton', { name: 'North 40' }), { target: { value: '33' } });
+    await act(async () => { reply({ data: { record_number: 'AR-100' }, error: null, status: 200 }); });
+    expect(H.toast).toHaveBeenCalledWith('success', expect.stringContaining('J-100 completed'));
+    expect(screen.getByRole('spinbutton', { name: 'North 40' })).toHaveValue(33);
+  });
+
+  it('a lost Start reply keeps its key for that job only; another job starts with its own key (#3530)', async () => {
+    H.online = true;
+    H.jobStatus = 'scheduled';
+    H.showSecondJob = true;
+    H.startJob.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });
+    await renderFieldView();
+    const start = async (jobNumber: string) => {
+      const card = within(screen.getByRole('button', { name: new RegExp(jobNumber) }).parentElement!);
+      fireEvent.click(card.getByRole('button', { name: /Start Job/ }));
+      const dialog = await screen.findByRole('alertdialog');
+      await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Start Job' })); });
+      // A failed Start leaves its confirmation open; the crew backs out of it.
+      const still = screen.queryByRole('alertdialog');
+      if (still) fireEvent.click(within(still).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    };
+    await start('J-100');
+    const firstKey = H.startJob.mock.calls[0][0].p_idempotency_key;
+    await start('J-101');
+    expect(H.startJob.mock.calls[1][0]).toMatchObject({ p_job_id: 'job-2' });
+    expect(H.startJob.mock.calls[1][0].p_idempotency_key).not.toBe(firstKey);
+    await start('J-100');
+    expect(H.startJob.mock.calls[2][0]).toMatchObject({ p_job_id: 'job-1', p_idempotency_key: firstKey });
   });
 });
