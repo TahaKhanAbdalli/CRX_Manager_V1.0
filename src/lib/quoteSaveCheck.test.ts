@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+import { findQuoteSaveProblems, notSavedMessage, type SaveCheckItem, type SaveCheckSection } from './quoteSaveCheck';
+
+const line = (over: Partial<SaveCheckItem> = {}): SaveCheckItem => ({
+  _key: 'l1', product_id: 'p1', calc_mode: 'rate_acres', total_units_needed: null,
+  actual_rate: 2, rate_unit: 'Gal', acres: 40, ...over,
+});
+const section = (items: SaveCheckItem[], _key = 's1', section_name = 'Corn'): SaveCheckSection => ({ _key, section_name, items });
+const check = (over: Partial<Parameters<typeof findQuoteSaveProblems>[0]> = {}) => findQuoteSaveProblems({
+  customerId: 'c1', commissionSplits: [], sections: [section([line()])], productName: () => 'Alpha', ...over,
+});
+const messages = (over: Parameters<typeof check>[0]) => check(over).map((p) => p.message);
+
+describe('findQuoteSaveProblems', () => {
+  it('passes a clean quote, including a hand-entered quantity and a blank extra line', () => {
+    expect(check()).toEqual([]);
+    expect(check({ sections: [section([
+      line({ calc_mode: 'units_direct', total_units_needed: 5, actual_rate: null, acres: null, rate_unit: null }),
+      line({ _key: 'l2', product_id: '', actual_rate: null, acres: null }),
+    ])] })).toEqual([]);
+  });
+
+  it('lists every problem at once, in page order', () => {
+    const found = check({
+      customerId: '',
+      commissionSplits: [{ recipient: 'A', percentage: 50 }],
+      sections: [
+        section([line({ product_id: '' })], 's0', 'Empty'),
+        section([
+          line({ _key: 'a', calc_mode: 'units_direct', total_units_needed: 0 }),
+          line({ _key: 'b', actual_rate: null, acres: null }),
+          line({ _key: 'c', rate_unit: null, acres: null }),
+          line({ _key: 'd', actual_rate: null }),
+        ]),
+      ],
+    });
+    expect(found.map((p) => p.message)).toEqual([
+      'Please select a customer',
+      'Commission splits sum to 50.00%, expected 100%',
+      'Section "Empty" has no products. Add items or remove the section.',
+      '"Alpha" in "Corn" has no units needed set.',
+      '"Alpha" in "Corn" has no rate or acres set.',
+      '"Alpha" in "Corn" has a rate but no unit. Please select one.',
+      '"Alpha" in "Corn" has a rate but no acres. Both are required.',
+      '"Alpha" in "Corn" has acres but no rate. Both are required.',
+    ]);
+    expect(found.map((p) => p.target.kind)).toEqual(['customer', 'commission', 'section', 'line', 'line', 'line', 'line', 'line']);
+    expect(found[5].target).toEqual({ kind: 'line', sectionKey: 's1', itemKey: 'c', field: 'Rate unit' });
+  });
+
+  it('does not ask for the blank starter commission split before a customer is picked', () => {
+    const starter = [{ recipient: '', percentage: 100 }];
+    expect(messages({ customerId: '', commissionSplits: starter })).toEqual(['Please select a customer']);
+    expect(messages({ commissionSplits: starter })).toEqual(['Every commission split needs a recipient']);
+  });
+
+  it('refuses a typed negative rate or acres, in either mode', () => {
+    expect(messages({ sections: [section([
+      line({ actual_rate: -2, acres: -40 }),
+      line({ _key: 'l2', calc_mode: 'units_direct', total_units_needed: 5, actual_rate: null, acres: -1 }),
+    ])] })).toEqual(['"Alpha" in "Corn" has a negative rate.', '"Alpha" in "Corn" has negative acres.']);
+  });
+
+  it('keeps the customer load error and the unnamed-product fallback', () => {
+    expect(messages({ customerId: null, customerLoadError: 'Could not load' })).toEqual(['Could not load']);
+    expect(messages({ productName: () => undefined, sections: [section([line({ actual_rate: null })])] }))
+      .toEqual(['"An item" in "Corn" has acres but no rate. Both are required.']);
+  });
+
+  it('words the count', () => {
+    expect(notSavedMessage(1)).toBe('Not saved: fix 1 item.');
+    expect(notSavedMessage(3)).toBe('Not saved: fix 3 items.');
+  });
+});

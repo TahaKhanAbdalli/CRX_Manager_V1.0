@@ -1,0 +1,95 @@
+/**
+ * The quote page's plain form checks, all at once (Quote Page Upgrades PR 5, E4). Pure, so Save and
+ * the coming auto-save (PR 6) use the same rules. Confirmations (acres check, "Grower agreed", price
+ * tier) and load-state refusals are not here: they stay in the page, after these are clear.
+ */
+import { validateCommissionSplits } from './quoteCalc';
+
+export interface SaveCheckItem {
+  _key: string;
+  product_id: string;
+  calc_mode: 'rate_acres' | 'units_direct';
+  total_units_needed: number | null;
+  actual_rate: number | null;
+  rate_unit: string | null;
+  acres: number | null;
+}
+
+export interface SaveCheckSection<Item extends SaveCheckItem = SaveCheckItem> {
+  _key: string;
+  section_name: string;
+  items: Item[];
+}
+
+export type SaveProblemTarget =
+  | { kind: 'customer' }
+  | { kind: 'commission' }
+  | { kind: 'section'; sectionKey: string }
+  | { kind: 'line'; sectionKey: string; itemKey: string; field: 'Quantity' | 'Actual rate' | 'Rate unit' | 'Acres' };
+
+export interface SaveProblem {
+  message: string;
+  target: SaveProblemTarget;
+}
+
+type LineField = Extract<SaveProblemTarget, { kind: 'line' }>['field'];
+
+/** What one product line is missing, each with the box to fix. */
+function lineProblems(item: SaveCheckItem): [LineField, string][] {
+  // The boxes say min 0, but Save is not a form submit, so nothing else stops a typed minus.
+  if ((item.actual_rate ?? 0) < 0) return [['Actual rate', 'has a negative rate.']];
+  if ((item.acres ?? 0) < 0) return [['Acres', 'has negative acres.']];
+  // In units_direct mode, only total_units_needed is required.
+  if (item.calc_mode === 'units_direct') {
+    return (item.total_units_needed ?? 0) <= 0 ? [['Quantity', 'has no units needed set.']] : [];
+  }
+  // rate_acres mode: rate, unit and acres.
+  const rate = item.actual_rate ?? 0;
+  const acres = item.acres ?? 0;
+  if (rate === 0 && acres === 0) return [['Actual rate', 'has no rate or acres set.']];
+  const found: [LineField, string][] = [];
+  if (rate > 0 && !item.rate_unit) found.push(['Rate unit', 'has a rate but no unit. Please select one.']);
+  if (rate > 0 && !(acres > 0)) found.push(['Acres', 'has a rate but no acres. Both are required.']);
+  if (acres > 0 && !(rate > 0)) found.push(['Actual rate', 'has acres but no rate. Both are required.']);
+  return found;
+}
+
+/** Every plain form problem, in page order (the first is where the page jumps). */
+export function findQuoteSaveProblems<Item extends SaveCheckItem>(input: {
+  customerId: string | null | undefined;
+  customerLoadError?: string | null;
+  commissionSplits: Parameters<typeof validateCommissionSplits>[0];
+  sections: SaveCheckSection<Item>[];
+  productName: (item: Item) => string | null | undefined;
+}): SaveProblem[] {
+  const problems: SaveProblem[] = [];
+  if (!input.customerId) {
+    problems.push({ message: input.customerLoadError ?? 'Please select a customer', target: { kind: 'customer' } });
+  }
+  // A new quote's blank starter split is filled by picking the customer: don't ask for it before then.
+  const starterSplit = !input.customerId && input.commissionSplits.length === 1 && !input.commissionSplits[0].recipient;
+  const splitError = starterSplit ? null : validateCommissionSplits(input.commissionSplits);
+  if (splitError) problems.push({ message: splitError, target: { kind: 'commission' } });
+
+  for (const sec of input.sections) {
+    if (sec.items.every((item) => !item.product_id)) {
+      problems.push({
+        message: `Section "${sec.section_name}" has no products. Add items or remove the section.`,
+        target: { kind: 'section', sectionKey: sec._key },
+      });
+      continue;
+    }
+    for (const item of sec.items) {
+      if (!item.product_id) continue;
+      for (const [field, what] of lineProblems(item)) {
+        problems.push({
+          message: `"${input.productName(item) || 'An item'}" in "${sec.section_name}" ${what}`,
+          target: { kind: 'line', sectionKey: sec._key, itemKey: item._key, field },
+        });
+      }
+    }
+  }
+  return problems;
+}
+
+export const notSavedMessage = (count: number) => `Not saved: fix ${count} ${count === 1 ? 'item' : 'items'}.`;

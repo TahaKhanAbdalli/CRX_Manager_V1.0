@@ -643,7 +643,7 @@ describe('QuoteBuilder — rate after a product switch', () => {
     fireEvent.click(screen.getByText('Save draft'));
     const confirm = await screen.findByRole('button', { name: "Yes, they're right" }).catch(() => null);
     if (confirm) fireEvent.click(confirm);
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', '"Gamma Chem" in "Section 1" has acres but no rate. Both are required.'));
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Problems to fix before saving', hidden: true })).toHaveTextContent('"Gamma Chem" in "Section 1" has acres but no rate. Both are required.'));
     expect(mockRpc).not.toHaveBeenCalledWith('save_quote', expect.anything());
 
     fireEvent.change(rateBox(), { target: { value: '3' } });
@@ -682,7 +682,7 @@ describe('QuoteBuilder — rate after a product switch', () => {
     fireEvent.click(screen.getByText('Save draft'));
     const confirm = await screen.findByRole('button', { name: "Yes, they're right" }).catch(() => null);
     if (confirm) fireEvent.click(confirm);
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', '"Gamma Chem" in "Section 1" has acres but no rate. Both are required.'));
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Problems to fix before saving', hidden: true })).toHaveTextContent('"Gamma Chem" in "Section 1" has acres but no rate. Both are required.'));
     expect(mockRpc).not.toHaveBeenCalledWith('save_quote', expect.anything());
   });
 

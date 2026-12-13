@@ -207,7 +207,7 @@ test('selecting the same product preserves the rate, incomplete unit, negotiated
   let saveRequests = 0;
   const countSave = (request: Request) => { if (request.url().endsWith('/rpc/save_quote')) saveRequests += 1; };
   page.on('request', countSave);
-  const missingUnit = page.getByRole('alert').filter({ hasText: 'Please select a rate unit for all items with a rate' });
+  const missingUnit = page.getByRole('alert').filter({ hasText: 'Not saved: fix 1 item.' });
   await save.click();
   await expect(missingUnit).toBeVisible();
   await missingUnit.getByRole('button', { name: 'Dismiss notification' }).click();
