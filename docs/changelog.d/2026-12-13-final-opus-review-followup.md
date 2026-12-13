@@ -1,0 +1,5 @@
+## 2026-12-13 - Final Opus review pilot: review fixes
+
+The merge gates' final Opus review notice now reads only what they already hold in memory: no Git call, no commit messages, no receipt. Commit-message and local-receipt hints stay in `pr-readiness`, documented as hints. The record check is stricter: one `## Proof` section (a nearby code block or HTML comment makes it unreadable), one builder line in a fixed shape (anything else is unknown authorship, which needs the review), CLEAN only with `findings: none`, SETTLED with a findings summary (the lander checks each settlement by hand; the checker never reads the findings prose), and a `|` allowed inside findings. Taha's own PRs are exempt, and a 250+ file list warns instead of counting as docs only. `ship.md` names the wrapper's imported file as a fallback trigger and says how to record a trusted frozen-diff fallback review without claiming CLEAN; the Terra skill exempts pure documentation.
+
+The apply-proof ordering test no longer assumes the Codex CLI is missing: it accepts either explicit stop before any reviewer runs, and checks that no reviewer ran and no proof was written.
