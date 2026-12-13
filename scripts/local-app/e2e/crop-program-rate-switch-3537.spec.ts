@@ -27,7 +27,7 @@ async function pick(page: Page, name: string) {
   await box.click();
   // Part of the name: the picker does not search when the text equals the current product's name.
   await box.fill(name.slice(0, -1));
-  await page.getByRole('option', { name: new RegExp(name.replace(/[()]/g, '\\$&')) }).click();
+  await page.getByRole('option').filter({ has: page.getByText(name, { exact: true }) }).click();
 }
 
 test('a relinked crop program row never keeps the old rate number (#3537)', async ({ page }) => {
