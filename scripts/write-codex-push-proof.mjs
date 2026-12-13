@@ -2346,11 +2346,12 @@ export const PREPR_APPROVAL_LINE = "**Sol rerun approved by Mason:** yes";
 
 export function decisionLogIssuesForBranch(decisionLog, branch, today) {
   if (!SAFE_BRANCH_RE.test(String(branch || ""))) return [];
-  const approval = new RegExp(`^${PREPR_APPROVAL_LINE.replace(/[*]/g, "\\*")}\\r?$`, "m");
+  // Exact, case-sensitive whole line; splits on every line end a multiline regex sees, so CRLF still counts.
+  const approved = (entry) => entry.split(/[\n\r\u2028\u2029]/).includes(PREPR_APPROVAL_LINE);
   // A code fence, an HTML tag or comment, or a "<placeholder>" makes the file count for nothing (Sol r3, r4).
   const files = [decisionLog].flat().filter((text) => !/```|~~~|<[a-z!/]/i.test(String(text || "")));
   const numbers = currentMasonDecisions(files, today)
-    .filter((entry) => approval.test(entry) && /^\*\*Decision \(Mason, \d{4}-\d{2}-\d{2}\):\*\* \S/m.test(entry))
+    .filter((entry) => approved(entry) && /^\*\*Decision \(Mason, \d{4}-\d{2}-\d{2}\):\*\* \S/m.test(entry))
     .map((entry) => entry.split(/\r?\n/, 1)[0])
     .filter((heading) => { const date = heading.match(/^(\d{4}-\d{2}-\d{2}) /)?.[1] ?? ""; return date >= today && realDate(date); })
     .filter((heading) => String(heading.match(/`[^`\n]*`/g)) === `\`${branch}\``)
