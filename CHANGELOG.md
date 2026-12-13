@@ -74,6 +74,8 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Use exact product text in the crop-program browser test (#3600)
+* Stabilize the office-job sourcing save test (#3621)
 * Supplier POs and receiving — validate order entry and review usable stock before posting (#3625)
 * Quote Page Upgrades PR 7: building passes fast (names, duplicate, move, section acres, pass $/acre) (#3592)
 * Fix quote PDFs showing a catalog rate for manual quantities (#3596) (#3620)
