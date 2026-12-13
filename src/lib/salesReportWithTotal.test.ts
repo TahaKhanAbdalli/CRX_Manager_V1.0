@@ -40,21 +40,43 @@ describe('parseSalesReportWithTotal', () => {
     ['cost and margin without profit', { order_total: 1, groups: [group({ total_cost: 12, margin_pct: 40 })] }],
     ['groups mixing admin cost fields and none', { order_total: 1, groups: [group(), group({ group_id: 'p2', total_cost: 12, total_profit: 8.01, margin_pct: 40 })] }],
     ['cost with fractional cents', { order_total: 1, groups: [group({ total_cost: 12.001, total_profit: 8.01, margin_pct: 40 })] }],
+    // #3517: profit must be revenue minus cost to the cent.
+    ['profit that is not revenue minus cost', { order_total: 1, groups: [group({ total_cost: 12, total_profit: 8, margin_pct: 40 })] }],
+    // #3517: a stray fraction of a cent on a very large amount.
+    ['a large amount with a stray fraction of a cent', { order_total: 1, groups: [group({ total_revenue: 1000000000.000001 })] }],
+    ['an amount too large to hold exact cents', { order_total: 1, groups: [group({ total_revenue: 2 ** 60 })] }],
+    // #3517: product rows always carry the product's id.
+    ['a product group with no id', { order_total: 1, groups: [group({ group_id: null })] }],
   ])('refuses %s', (_label, reply) => {
     expect(parseSalesReportWithTotal(reply, 'product')).toBeNull();
   });
 
   it('allows a product total below the summed groups but not a month or rep total', () => {
-    const reply = (by: string) => ({ order_total: 1, groups: [group({ group_key: by, group_id: null }), group({ group_key: `${by}-2`, group_id: null })] });
-    expect(parseSalesReportWithTotal(reply('product'), 'product')).not.toBeNull();
-    expect(parseSalesReportWithTotal(reply('customer'), 'customer')).not.toBeNull();
-    expect(parseSalesReportWithTotal(reply('2026-11'), 'month')).toBeNull();
-    expect(parseSalesReportWithTotal(reply('Rep'), 'sales_rep')).toBeNull();
-    expect(parseSalesReportWithTotal({ ...reply('2026-11'), order_total: 2 }, 'month')).not.toBeNull();
+    const reply = (a: [string, string | null], b: [string, string | null]) => ({ order_total: 1, groups: [
+      group({ group_key: a[0], group_id: a[1] }), group({ group_key: b[0], group_id: b[1] })] });
+    expect(parseSalesReportWithTotal(reply(['Roundup', 'p1'], ['Atrazine', 'p2']), 'product')).not.toBeNull();
+    expect(parseSalesReportWithTotal(reply(['Big Farm', 'c1'], ['Small Farm', 'c2']), 'customer')).not.toBeNull();
+    expect(parseSalesReportWithTotal(reply(['2026-11', null], ['2026-12', null]), 'month')).toBeNull();
+    expect(parseSalesReportWithTotal(reply(['Rep', 'r1'], ['Unassigned', null]), 'sales_rep')).toBeNull();
+    expect(parseSalesReportWithTotal({ ...reply(['2026-11', null], ['2026-12', null]), order_total: 2 }, 'month')).not.toBeNull();
+    expect(parseSalesReportWithTotal({ ...reply(['Rep', 'r1'], ['Unassigned', null]), order_total: 2 }, 'sales_rep')).not.toBeNull();
+  });
+
+  // #3517: a reply shaped for another grouping is refused.
+  it.each([
+    ['product rows for a month request', [group()], 'month'],
+    ['a month row with an id', [group({ group_key: '2026-11', group_id: 'x' })], 'month'],
+    ['a month that is not YYYY-MM', [group({ group_key: '2026-13', group_id: null })], 'month'],
+    ['a month key with a trailing line break', [group({ group_key: '2026-11\n', group_id: null })], 'month'],
+    ['month rows for a product request', [group({ group_key: '2026-11', group_id: null })], 'product'],
+    ['month rows for a rep request', [group({ group_key: '2026-11', group_id: null })], 'sales_rep'],
+    ['an unknown grouping', [group()], 'category'],
+  ])('refuses %s', (_label, groups, by) => {
+    expect(parseSalesReportWithTotal({ order_total: 1, groups }, by)).toBeNull();
   });
 
   it('accepts very large whole-cent amounts', () => {
-    const big = group({ total_revenue: 134217728.02, total_cost: 99999999999.99, total_profit: 34217728.03, margin_pct: 25.5 });
+    const big = group({ total_revenue: 134217728.02, total_cost: 99999999.99, total_profit: 34217728.03, margin_pct: 25.5 });
     expect(parseSalesReportWithTotal({ order_total: 1, groups: [big] }, 'product')).not.toBeNull();
   });
 

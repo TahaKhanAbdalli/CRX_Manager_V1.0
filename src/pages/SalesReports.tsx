@@ -9,12 +9,12 @@ import ProductSearchPicker from '../components/products/ProductSearchPicker';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, assertRpcResult } from '../lib/db';
-import { fetchAllRows } from '../lib/pagedRead';
+import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { parseSalesReportWithTotal, type SalesReportWithTotal } from '../lib/salesReportWithTotal';
 import { exportToCSV, fmtCSV, fmtDateCSV } from '../lib/csvExport';
 import { downloadReportPdf, fmtCurrency } from '../lib/reportPdf';
 import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from '../utils/season';
-import { formatLocalDate, todayInBusinessTz } from '../lib/dateUtils';
+import { formatLocalDate, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import type { SalesDetailRow, SalesSummaryRow, FarmGroupMember } from '../types';
 
 // ─── Types ──────────────────────────────────────────────────
@@ -57,6 +57,7 @@ const fmtQty = (n: number) =>
   new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(n);
 // Cost, profit and margin arrive NULL for non-admins; never show a missing value as $0.
 const fmtOpt = (n: number | null) => (n == null ? '—' : fmt(n));
+const dollarsToCents = (dollars: number | null) => Math.round((dollars || 0) * 100);
 const marginCell = (n: number | null) => (n == null
   ? <span className="text-secondary">—</span>
   : <span className={n < 10 ? 'text-red-600' : 'text-crx-green'}>{fmtDec(n)}%</span>);
@@ -71,9 +72,11 @@ export default function SalesReports() {
   // SalesReports is already mounted (Codex P2). The tab buttons write the URL. ──
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTab = searchParams.get('tab');
-  const tab: Tab = rawTab && (VALID_TABS as string[]).includes(rawTab) ? (rawTab as Tab) : 'detail';
+  const urlTab: Tab = rawTab && (VALID_TABS as string[]).includes(rawTab) ? (rawTab as Tab) : 'detail';
   const setTab = (t: Tab) => setSearchParams({ tab: t }, { replace: true });
   const [customerView, setCustomerView] = useState(false);
+  // Customer View hides the rep tab, so a rep-tab link shows Sales Detail instead of rep names (#3522).
+  const tab: Tab = customerView && urlTab === 'by_sales_rep' ? 'detail' : urlTab;
   // Cost, profit and margin are admin-only (Mason, 2026-10-15); the server sends
   // them as NULL to everyone else, so non-admins never get those columns.
   // Which role each cached dataset was fetched for: the server sends NULL cost to non-admins,
@@ -117,6 +120,9 @@ export default function SalesReports() {
   const [loading, setLoading] = useState(false);
   // The last report load failed: no totals, table or export until a load succeeds.
   const [loadFailed, setLoadFailed] = useState(false);
+  // Which request the shown report answers: after a tab, filter or role change the old figures
+  // are not shown or exported while the new report loads (#3484).
+  const [loadedKey, setLoadedKey] = useState('');
 
   // ── Season options (current + 4 prior) ──
   const seasonOptions = useMemo(() => {
@@ -209,56 +215,68 @@ export default function SalesReports() {
   // Only the latest request may update the report (a role or filter change can leave an
   // older request in flight that would otherwise land last).
   const reportRequestId = useRef(0);
+  const params = useMemo(() => {
+    const p: Record<string, unknown> = {};
+    if (startDate) p.p_start_date = startDate;
+    if (endDate) p.p_end_date = endDate;
+    if (productId) p.p_product_id = productId;
+    if (effectiveCustomerIds.length > 0) p.p_customer_ids = effectiveCustomerIds;
+    if (salesRepId) p.p_sales_rep_id = salesRepId;
+    if (category) p.p_category = category;
+    if (season) p.p_season = Number(season);
+    return p;
+  }, [startDate, endDate, productId, effectiveCustomerIds, salesRepId, category, season]);
+  const requestKey = JSON.stringify([tab, isAdmin, params]);
   const fetchData = useCallback(async () => {
     const requestId = ++reportRequestId.current;
     const forAdmin = isAdmin;
     setLoading(true);
-    const params: Record<string, unknown> = {};
-    if (startDate) params.p_start_date = startDate;
-    if (endDate) params.p_end_date = endDate;
-    if (productId) params.p_product_id = productId;
-    if (effectiveCustomerIds.length > 0) params.p_customer_ids = effectiveCustomerIds;
-    if (salesRepId) params.p_sales_rep_id = salesRepId;
-    if (category) params.p_category = category;
-    if (season) params.p_season = Number(season);
 
     // Sales Detail returns one row per line and the server cuts a function's rows off at its row
-    // cap, so it is read page by page. A failed read clears the report and shows an error:
-    // totals over a partial or stale report would look complete.
+    // cap, so it is read page by page. A failed, thrown or list-less read clears the report and
+    // shows an error (#3518, #3487): totals over a partial or stale report would look complete.
     if (tab === 'detail') {
-      const { data, error } = await fetchAllRows<SalesDetailRow>((from, to) => supabase
-        .rpc('get_sales_detail_report', params, { count: 'exact' })
-        // Pages are separate calls: the report's own order (newest date, farm, product), then
-        // every other column, so the rows come back in one fixed sequence and none repeats or
-        // goes missing at a page seam (rows equal in every column are interchangeable).
-        .order('order_date', { ascending: false })
-        .order('customer_name')
-        .order('product_name')
-        .order('order_number')
-        .order('customer_id')
-        .order('product_id')
-        .order('sku')
-        .order('category')
-        .order('quantity')
-        .order('unit')
-        .order('unit_price')
-        .order('total_price')
-        .order('cost')
-        .order('profit')
-        .order('margin_pct')
-        .order('sales_rep_name')
-        .order('invoice_number')
-        .order('season')
-        .range(from, to));
+      let rows: SalesDetailRow[] | null = null;
+      let failure = '';
+      try {
+        const { data, error } = await fetchAllRows<SalesDetailRow>((from, to) => pageWithList(supabase
+          .rpc('get_sales_detail_report', params, { count: 'exact' })
+          // Pages are separate calls: the report's own order (newest date, farm, product), then
+          // every other column, so the rows come back in one fixed sequence and none repeats or
+          // goes missing at a page seam (rows equal in every column are interchangeable).
+          .order('order_date', { ascending: false })
+          .order('customer_name')
+          .order('product_name')
+          .order('order_number')
+          .order('customer_id')
+          .order('product_id')
+          .order('sku')
+          .order('category')
+          .order('quantity')
+          .order('unit')
+          .order('unit_price')
+          .order('total_price')
+          .order('cost')
+          .order('profit')
+          .order('margin_pct')
+          .order('sales_rep_name')
+          .order('invoice_number')
+          .order('season')
+          .range(from, to)));
+        if (error) failure = error.message;
+        else rows = assertRpcResult<SalesDetailRow[]>(data, 'get_sales_detail_report');
+      } catch (e) {
+        failure = e instanceof Error ? e.message : String(e);
+      }
       if (requestId !== reportRequestId.current) return;
-      if (error) {
+      if (!rows) {
         setDetailData([]);
         setLoadFailed(true);
-        toast('error', `Failed to load: ${error.message}`);
+        toast('error', `Failed to load: ${failure || 'the report was incomplete'}`);
         setLoading(false);
         return;
       }
-      setDetailData(assertRpcResult<SalesDetailRow[]>(data, 'get_sales_detail_report'));
+      setDetailData(rows);
       setDetailForAdmin(forAdmin);
     } else {
       const groupByMap: Record<Tab, string> = {
@@ -295,30 +313,34 @@ export default function SalesReports() {
       setSummaryForAdmin(forAdmin);
     }
     setLoadFailed(false);
+    setLoadedKey(requestKey);
     setLoading(false);
-  }, [isAdmin, tab, startDate, endDate, productId, effectiveCustomerIds, salesRepId, category, season, toast]);
+  }, [isAdmin, tab, params, requestKey, toast]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
   // ── Summary totals ──
+  // Every row is whole-cent dollars: add them as integer cents, never as floating dollars (#3486).
   const totals = useMemo(() => {
     if (tab === 'detail') {
       return {
-        revenue: detailData.reduce((s, r) => s + (r.total_price || 0), 0),
-        profit: detailData.reduce((s, r) => s + (r.profit || 0), 0),
+        revenueCents: detailData.reduce((s, r) => s + dollarsToCents(r.total_price), 0),
+        profitCents: detailData.reduce((s, r) => s + dollarsToCents(r.profit), 0),
         quantity: detailData.reduce((s, r) => s + (r.quantity || 0), 0),
         orders: new Set(detailData.map(r => r.order_number)).size,
       };
     }
     return {
-      revenue: summaryData.reduce((s, r) => s + (r.total_revenue || 0), 0),
-      profit: summaryData.reduce((s, r) => s + (r.total_profit || 0), 0),
+      revenueCents: summaryData.reduce((s, r) => s + dollarsToCents(r.total_revenue), 0),
+      profitCents: summaryData.reduce((s, r) => s + dollarsToCents(r.total_profit), 0),
       quantity: summaryData.reduce((s, r) => s + (r.total_quantity || 0), 0),
       orders: summaryOrderTotal,
     };
   }, [tab, detailData, summaryData, summaryOrderTotal]);
 
-  const marginPct = totals.revenue > 0 ? (totals.profit / totals.revenue) * 100 : 0;
+  const marginPct = totals.revenueCents > 0 ? (totals.profitCents / totals.revenueCents) * 100 : 0;
+  // The shown report answers the current tab, filters and role (#3484).
+  const reportCurrent = !loadFailed && !loading && loadedKey === requestKey;
 
   // ── Preset helper ──
   const applyPreset = (preset: string) => {
@@ -356,6 +378,11 @@ export default function SalesReports() {
 
   // ── CSV export ──
   const handleCSV = () => {
+    // exportToCSV writes no file for no rows, so say so rather than claim an export (#3521).
+    if ((tab === 'detail' ? detailData : summaryData).length === 0) {
+      toast('info', 'Nothing to export: this report has no rows.');
+      return;
+    }
     if (tab === 'detail') {
       const cols = [
         { key: 'order_date', header: 'Date', format: fmtDateCSV },
@@ -406,7 +433,7 @@ export default function SalesReports() {
 
     if (tab === 'detail') {
       const cols = [
-        { key: 'order_date', header: 'Date', format: (v: unknown) => v ? new Date(v as string).toLocaleDateString() : '' },
+        { key: 'order_date', header: 'Date', format: (v: unknown) => v ? parseLocalDate(v as string).toLocaleDateString() : '' },
         { key: 'customer_name', header: 'Customer' },
         { key: 'product_name', header: 'Product' },
         { key: 'quantity', header: 'Qty', align: 'right' as const, format: (v: unknown) => fmtQty(Number(v) || 0) },
@@ -424,7 +451,7 @@ export default function SalesReports() {
         dateRange: startDate ? { start: startDate, end: endDate } : undefined,
         columns: cols,
         data: detailData as unknown as Record<string, unknown>[],
-        footerNote: `${detailData.length} line items  •  ${fmt(totals.revenue)} total`,
+        footerNote: `${detailData.length} line items  •  ${fmt(totals.revenueCents / 100)} total`,
       });
     } else {
       const cols = [
@@ -443,14 +470,14 @@ export default function SalesReports() {
         dateRange: startDate ? { start: startDate, end: endDate } : undefined,
         columns: cols,
         data: summaryData as unknown as Record<string, unknown>[],
-        footerNote: `${summaryData.length} groups  •  ${fmt(totals.revenue)} total`,
+        footerNote: `${summaryData.length} groups  •  ${fmt(totals.revenueCents / 100)} total`,
       });
     }
     toast('success', 'PDF downloaded');
   };
 
   // ── Active filters indicator ──
-  const activeFilterCount = [productId, salesRepId, category, season, startDate]
+  const activeFilterCount = [productId, salesRepId, category, season, startDate || endDate]
     .filter(Boolean).length + (selectedCustomerIds.length > 0 ? 1 : 0);
 
   // ── Tab definitions ──
@@ -516,8 +543,8 @@ export default function SalesReports() {
           {customerView ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
           Customer View
         </button>
-        <Button variant="secondary" size="sm" icon={<Download className="w-4 h-4" />} showChevron={false} onClick={handleCSV} disabled={loadFailed || loading}>CSV</Button>
-        <Button variant="secondary" size="sm" icon={<FileText className="w-4 h-4" />} showChevron={false} onClick={handlePDF} disabled={loadFailed || loading}>PDF</Button>
+        <Button variant="secondary" size="sm" icon={<Download className="w-4 h-4" />} showChevron={false} onClick={handleCSV} disabled={!reportCurrent}>CSV</Button>
+        <Button variant="secondary" size="sm" icon={<FileText className="w-4 h-4" />} showChevron={false} onClick={handlePDF} disabled={!reportCurrent}>PDF</Button>
       </SplitHeading>
 
       {/* ── Customer View banner ── */}
@@ -681,25 +708,25 @@ export default function SalesReports() {
       )}
 
       {/* ── Summary Cards ── */}
-      {!loadFailed && <div className={`grid gap-4 ${showCost ? 'grid-cols-4' : 'grid-cols-3'}`}>
+      {!loadFailed && <div aria-busy={!reportCurrent} className={`grid gap-4 ${showCost ? 'grid-cols-4' : 'grid-cols-3'}`}>
         <Card>
           <p className="text-xs font-medium text-secondary mb-1">Total Revenue</p>
-          <p className="text-2xl font-bold text-nav-dark">{fmt(totals.revenue)}</p>
+          <p className="text-2xl font-bold text-nav-dark">{reportCurrent ? fmt(totals.revenueCents / 100) : '—'}</p>
         </Card>
         {showCost && (
           <Card>
             <p className="text-xs font-medium text-secondary mb-1">Total Profit</p>
-            <p className="text-2xl font-bold text-nav-dark">{fmt(totals.profit)}</p>
-            <p className="text-xs text-secondary mt-0.5">{fmtDec(marginPct)}% margin</p>
+            <p className="text-2xl font-bold text-nav-dark">{reportCurrent ? fmt(totals.profitCents / 100) : '—'}</p>
+            {reportCurrent && <p className="text-xs text-secondary mt-0.5">{fmtDec(marginPct)}% margin</p>}
           </Card>
         )}
         <Card>
           <p className="text-xs font-medium text-secondary mb-1">Units Sold</p>
-          <p className="text-2xl font-bold text-nav-dark">{fmtQty(totals.quantity)}</p>
+          <p className="text-2xl font-bold text-nav-dark">{reportCurrent ? fmtQty(totals.quantity) : '—'}</p>
         </Card>
         <Card>
           <p className="text-xs font-medium text-secondary mb-1">Orders</p>
-          <p className="text-2xl font-bold text-nav-dark">{totals.orders.toLocaleString()}</p>
+          <p className="text-2xl font-bold text-nav-dark">{reportCurrent ? totals.orders.toLocaleString() : '—'}</p>
         </Card>
       </div>}
 
@@ -728,7 +755,7 @@ export default function SalesReports() {
           searchable
           searchPlaceholder="Search sales..."
           searchKeys={['customer_name', 'product_name', 'order_number', 'sku', 'category', 'invoice_number']}
-          loading={loading}
+          loading={!reportCurrent}
           emptyTitle="No sales found"
           emptyDescription="Adjust your filters or date range to see results."
         />
@@ -739,7 +766,7 @@ export default function SalesReports() {
           searchable
           searchPlaceholder="Search..."
           searchKeys={['group_key']}
-          loading={loading}
+          loading={!reportCurrent}
           emptyTitle="No data found"
           emptyDescription="Adjust your filters or date range to see results."
         />
