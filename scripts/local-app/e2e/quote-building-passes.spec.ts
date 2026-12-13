@@ -123,6 +123,12 @@ async function sectionMenu(page: Page, name: string) {
   return page.getByRole('menu');
 }
 
+// PR 1 (B3): Remove section asks first; every pass removed here is named or saved, so the question always shows.
+async function removeSection(page: Page, name: string) {
+  await (await sectionMenu(page, name)).getByRole('menuitem', { name: 'Remove section' }).first().click();
+  await page.getByRole('alertdialog', { name: 'Remove this section?' }).getByRole('button', { name: 'Remove section' }).click();
+}
+
 async function closeMenu(page: Page) {
   await page.keyboard.press('Escape');
   await expect(page.getByRole('menu')).toHaveCount(0);
@@ -330,7 +336,7 @@ test('case 3 and 4: a copy of a drawn Firm pass on a revised booking follows the
   const bothFirm = { holds: holdsNow(), remaining: remaining() };
   expect(bothFirm.holds.map((h) => h.held)).toEqual([16]);
 
-  await (await sectionMenu(page, 'Firm pass (copy)')).getByRole('menuitem', { name: 'Remove section' }).click();
+  await removeSection(page, 'Firm pass (copy)');
   await save(page, saveChanges(page));
   const removed = { holds: holdsNow(), remaining: remaining() };
   expect(removed.holds.map((h) => h.held)).toEqual([6]);
@@ -446,13 +452,13 @@ test('case 13: on a sent quote, removing an unsaved copy keeps tied passes in pl
   // Undoing a copy alone leaves nothing to save.
   await duplicate(page, early.name);
   await expectValues(names(page), [early.name, late.name, `${early.name} (copy)`]);
-  await (await sectionMenu(page, `${early.name} (copy)`)).getByRole('menuitem', { name: 'Remove section' }).click();
+  await removeSection(page, `${early.name} (copy)`);
   await expectValues(names(page), [early.name, late.name]);
   await expect(saveChanges(page)).toBeDisabled();
 
   // Again with a real edit, saved and reloaded: both passes still share position 1 and the draw still bills $20.
   await duplicate(page, early.name);
-  await (await sectionMenu(page, `${early.name} (copy)`)).getByRole('menuitem', { name: 'Remove section' }).click();
+  await removeSection(page, `${early.name} (copy)`);
   await card(page, late.name).getByRole('button', { name: 'Add note above products', exact: true }).click();
   await card(page, late.name).getByRole('textbox', { name: 'Note printed above this section', exact: true }).fill('Check the sprayer first');
   await save(page, saveChanges(page));
@@ -477,7 +483,7 @@ test('case 7b-d: line identity follows the existing one-per-product rule', async
   setCatalog(P.freed, { cost: 7.5 });
   await page.reload();
   await duplicate(page, 'Freed pass');
-  await (await sectionMenu(page, 'Freed pass')).getByRole('menuitem', { name: 'Remove section' }).first().click();
+  await removeSection(page, 'Freed pass');
   await expectValues(names(page), ['Freed pass (copy)']);
   await save(page);
   const freedAfter = stored(draftId).items;
@@ -510,7 +516,7 @@ test('case 7b-d: line identity follows the existing one-per-product rule', async
   setCatalog(P.raised, { price: 12 });
   await page.reload();
   await duplicate(page, 'Raised pass');
-  await (await sectionMenu(page, 'Raised pass')).getByRole('menuitem', { name: 'Remove section' }).first().click();
+  await removeSection(page, 'Raised pass');
   const refused = page.waitForResponse((response) => response.url().endsWith('/rpc/save_quote'));
   await saveChanges(page).click();
   const response = await refused;
@@ -628,7 +634,7 @@ test('case 12: notes above and below travel with a copy and a move; copy feedbac
   await expectValues(names(page), ['Notes pass', 'Off pass', 'All off pass']);
 
   const removeCopy = async (name: string) => {
-    await (await sectionMenu(page, name)).getByRole('menuitem', { name: 'Remove section' }).click();
+    await removeSection(page, name);
     await expect(card(page, name)).toHaveCount(0);
   };
   await duplicate(page, 'Off pass');

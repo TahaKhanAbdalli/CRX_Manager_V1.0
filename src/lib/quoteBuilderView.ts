@@ -30,6 +30,32 @@ export function lineNeedsRemoveConfirm(item: { product_id: string | null; units_
   return !!item.product_id || (item.units_needed ?? 0) > 0 || !!item.edited;
 }
 
+/** B3 (PR 1): a section asks before it goes unless it is new and untouched (Mason, 2026-12-13), as a blank line does. */
+export function sectionNeedsRemoveConfirm(s: {
+  saved: boolean;
+  name: string;
+  anyLineNeedsConfirm: boolean;
+  notes: (string | null)[];
+  fieldId: string | null;
+  neededBy: string | null;
+  timing: string | null;
+  confidence: string | null;
+}): boolean {
+  return s.saved || s.anyLineNeedsConfirm || !/^Section \d+$/.test(s.name.trim())
+    || s.notes.some((note) => note != null) || !!s.fieldId || !!s.neededBy || !!s.timing || !!s.confidence;
+}
+
+/** B3 (PR 1): names the section and its product line count; a saved section of a booked quote says what Save would change. */
+export function removeSectionMessage(s: { name: string; lineCount: number; booked: boolean; firm: boolean }): string {
+  const name = s.name.trim() || 'Untitled section';
+  const lines = s.lineCount === 0 ? '' : ` and its ${s.lineCount} ${s.lineCount === 1 ? 'line' : 'lines'}`;
+  const question = `Remove section "${name}"${lines}?`;
+  if (!s.booked) return question;
+  return `${question} This quote is booked. Saving takes ${s.lineCount === 0 ? 'this section' : 'these lines'} off the grower's booking`
+    + `${s.firm ? ' and lets go of the stock held for it' : ''}. `
+    + 'If some was already drawn, Save may refuse and say why.';
+}
+
 /** Toast copy after "Use today's prices". Totals are the page's own rounded totals; only formatted here. */
 export function todaysPricesMessage(a: { changedCount: number; beforeTotal: number; afterTotal: number; tier: number }): { title: string; body: string } {
   const { changedCount: n, beforeTotal, afterTotal, tier } = a;

@@ -915,6 +915,7 @@ describe('QuoteBuilder', () => {
       await confirmImport();
       fireEvent.click(screen.getByRole('button', { name: 'Actions for section Pre-emerge' }));
       fireEvent.click(screen.getByRole('menuitem', { name: 'Remove section' }));
+      fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Remove this section?' })).getByRole('button', { name: 'Remove section' }));
       expect(names()).toEqual(['Post-emerge']);
       // The last section keeps its menu (Duplicate, Move) but never offers Remove (PR 7).
       fireEvent.click(screen.getByRole('button', { name: 'Actions for section Post-emerge' }));
@@ -8049,6 +8050,7 @@ describe('QuoteBuilder load failures', () => {
       await waitFor(() => expect(screen.getAllByRole('combobox', { name: 'Section name' })).toHaveLength(3));
       fireEvent.click(screen.getAllByRole('button', { name: 'Actions for section Pre-emerge corn (copy)' })[0]);
       fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Remove section' }));
+      fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Remove this section?' })).getByRole('button', { name: 'Remove section' }));
       await waitFor(() => expect(screen.getAllByRole('combobox', { name: 'Section name' })).toHaveLength(2));
       fireEvent.click(screen.getAllByRole('button', { name: /Save draft/ })[0]);
       await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
@@ -8100,6 +8102,7 @@ describe('QuoteBuilder load failures', () => {
       fireEvent.click(within(await sectionMenu('Pre-emerge corn')).getByRole('menuitem', { name: /Duplicate section/ }));
       await waitFor(() => expect(screen.getAllByRole('combobox', { name: 'Section name' })).toHaveLength(3));
       fireEvent.click(within(await sectionMenu('Pre-emerge corn (copy)')).getByRole('menuitem', { name: 'Remove section' }));
+      fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Remove this section?' })).getByRole('button', { name: 'Remove section' }));
       await waitFor(() => expect(screen.getAllByRole('combobox', { name: 'Section name' })).toHaveLength(2));
       await waitFor(async () => expect(await saveButton()).toHaveAttribute('title', 'No changes to save'));
       // A real edit plus removing a tied line: the kept lines and both passes keep their numbers.
@@ -8252,6 +8255,161 @@ describe('QuoteBuilder load failures', () => {
       expect(savedSections().map((s) => [s.id, s.sort_order, s.confidence])).toEqual([['section-0', 1, null], ['section-1', 2, 'maybe'], [null, 3, null]]);
     });
 
+    // Quote Page Upgrades PR 1 (B3): Remove section asks first, names the section and its lines, and Keep loses nothing.
+    it('Remove section asks with the name and line count; Keep section keeps it, and an untouched new section goes at once', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      const second = { ...fixture.section, id: 'section-2', section_name: 'Burndown', sort_order: 2, confidence: null };
+      setUpPasses({ sections: [{ ...fixture.section, section_name: 'Pre-emerge corn' }, second],
+        items: [fixture.item, { ...fixture.item, id: 'item-2' }, { ...fixture.item, id: 'item-3', section_id: 'section-2' }] });
+      const names = () => screen.getAllByRole<HTMLInputElement>('combobox', { name: 'Section name' }).map((i) => i.value);
+      await waitFor(() => expect(names()).toEqual(['Pre-emerge corn', 'Burndown']));
+      fireEvent.click(within(await sectionMenu('Pre-emerge corn')).getByRole('menuitem', { name: 'Remove section' }));
+      let dialog = await screen.findByRole('alertdialog', { name: 'Remove this section?' });
+      expect(within(dialog).getByText('Remove section "Pre-emerge corn" and its 2 lines?')).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Keep section' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+      expect(names()).toEqual(['Pre-emerge corn', 'Burndown']);
+      expect(screen.getAllByRole('button', { name: /^Actions for line \d+ in Pre-emerge corn/ })).toHaveLength(2);
+      // A draft says nothing about a booking.
+      fireEvent.click(within(await sectionMenu('Pre-emerge corn')).getByRole('menuitem', { name: 'Remove section' }));
+      dialog = await screen.findByRole('alertdialog', { name: 'Remove this section?' });
+      expect(within(dialog).queryByText(/booked/)).not.toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove section' }));
+      await waitFor(() => expect(names()).toEqual(['Burndown']));
+      // A new section nobody touched goes without a question, as a blank line does.
+      fireEvent.click(screen.getByRole('button', { name: /Add a section/ }));
+      await waitFor(() => expect(names()).toEqual(['Burndown', 'Section 2']));
+      fireEvent.click(within(await sectionMenu('Section 2')).getByRole('menuitem', { name: 'Remove section' }));
+      await waitFor(() => expect(names()).toEqual(['Burndown']));
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      // Keeping its default name but picking a level is a change: it asks.
+      fireEvent.click(screen.getByRole('button', { name: /Add a section/ }));
+      await waitFor(() => expect(names()).toEqual(['Burndown', 'Section 2']));
+      fireEvent.click(within(screen.getByRole('group', { name: 'Section 2' })).getByRole('radio', { name: 'Maybe' }));
+      fireEvent.click(within(await sectionMenu('Section 2')).getByRole('menuitem', { name: 'Remove section' }));
+      expect(within(await screen.findByRole('alertdialog', { name: 'Remove this section?' })).getByText('Remove section "Section 2"?')).toBeInTheDocument();
+    });
+
+    it('Remove section re-checks on confirm: a save that started after the question keeps the section', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      const second = { ...fixture.section, id: 'section-2', section_name: 'Burndown', sort_order: 2, confidence: null };
+      setUpPasses({ sections: [{ ...fixture.section, section_name: 'Pre-emerge corn' }, second],
+        items: [fixture.item, { ...fixture.item, id: 'item-3', section_id: 'section-2' }], save: () => new Promise(() => {}) });
+      fireEvent.click(within(await sectionMenu('Pre-emerge corn')).getByRole('menuitem', { name: 'Remove section' }));
+      const dialog = await screen.findByRole('alertdialog', { name: 'Remove this section?' });
+      fireEvent.change(screen.getAllByRole('combobox', { name: 'Section name' })[1], { target: { value: 'Burndown early' } });
+      fireEvent.click(screen.getAllByRole('button', { name: /Save draft/ })[0]);
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove section' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', 'Wait for the save to finish.'));
+      expect(screen.getAllByRole<HTMLInputElement>('combobox', { name: 'Section name' }).map((i) => i.value)).toEqual(['Pre-emerge corn', 'Burndown early']);
+    });
+
+    it('a live job greys out Remove section with the job named (save_quote refuses SECTION_HAS_JOB)', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      const top = { ...fixture.section, id: 'section-0', section_name: 'Burndown', sort_order: 1, confidence: null };
+      const jobbed = { ...fixture.section, sort_order: 2, section_name: 'Pre-emerge corn' };
+      const job = { id: 'job-7', job_number: 'J-7', status: 'scheduled', quote_section_id: jobbed.id };
+      setUpPasses({ sections: [top, jobbed], items: [{ ...fixture.item, section_id: 'section-0', id: 'item-0' }, fixture.item], jobs: [job] });
+      await screen.findByText(/Job J-7 was scheduled from this section/);
+      const menu = await sectionMenu('Pre-emerge corn');
+      const remove = within(menu).getByRole('menuitem', { name: /Remove section/ });
+      expect(remove).toHaveAttribute('aria-disabled', 'true');
+      expect(within(menu).getByText('Job J-7 was scheduled from this section, so it stays on this quote.')).toBeInTheDocument();
+      fireEvent.click(remove);
+      fireEvent.keyDown(menu, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      expect(screen.getAllByRole('combobox', { name: 'Section name' })).toHaveLength(2);
+    });
+
+    it('a saved Firm section of a booked quote says Save takes it off the booking and lets go of held stock', async () => {
+      const fixture = makeQuoteFixture('sent', 7);
+      const second = { ...fixture.section, id: 'section-2', section_name: 'Burndown', sort_order: 2, confidence: 'maybe' };
+      setUpPasses({ status: 'revised', sections: [{ ...fixture.section, section_name: 'Pre-emerge corn', confidence: 'firm' }, second],
+        items: [fixture.item, { ...fixture.item, id: 'item-3', section_id: 'section-2' }] });
+      fireEvent.click(within(await sectionMenu('Pre-emerge corn')).getByRole('menuitem', { name: 'Remove section' }));
+      let dialog = await screen.findByRole('alertdialog', { name: 'Remove this section?' });
+      expect(within(dialog).getByText(/^Remove section "Pre-emerge corn" and its 1 line\? This quote is booked\. Saving takes these lines off the grower's booking and lets go of the stock held for it\. If some was already drawn, Save may refuse and say why\.$/)).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Keep section' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+      // A Maybe section holds no stock, so it does not mention any.
+      fireEvent.click(within(await sectionMenu('Burndown')).getByRole('menuitem', { name: 'Remove section' }));
+      dialog = await screen.findByRole('alertdialog', { name: 'Remove this section?' });
+      expect(within(dialog).getByText(/This quote is booked\./)).toBeInTheDocument();
+      expect(within(dialog).queryByText(/stock/)).not.toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Keep section' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+      // The clause follows the SAVED level: switching Firm to Maybe on screen still holds the stock until Save.
+      fireEvent.click(within(screen.getByRole('group', { name: 'Pre-emerge corn' })).getByRole('radio', { name: 'Maybe' }));
+      fireEvent.click(within(await sectionMenu('Pre-emerge corn')).getByRole('menuitem', { name: 'Remove section' }));
+      dialog = await screen.findByRole('alertdialog', { name: 'Remove this section?' });
+      expect(within(dialog).getByText(/lets go of the stock held for it/)).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Keep section' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+      // A section added since the quote was booked is not on the booking yet.
+      fireEvent.click(screen.getByRole('button', { name: /Add a section/ }));
+      fireEvent.change(screen.getAllByRole('combobox', { name: 'Section name' }).at(-1)!, { target: { value: 'Side dress' } });
+      fireEvent.click(within(await sectionMenu('Side dress')).getByRole('menuitem', { name: 'Remove section' }));
+      dialog = await screen.findByRole('alertdialog', { name: 'Remove this section?' });
+      expect(within(dialog).getByText('Remove section "Side dress"?')).toBeInTheDocument();
+    });
+
+    // Quote Page Upgrades PR 1 (B4): the template and the rollover copy the SAVED quote.
+    it('Save as template and Roll over are greyed out with unsaved edits, and refuse when pressed after an edit', async () => {
+      setUpPasses();
+      const more = async () => {
+        fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+        return screen.getByRole('menu');
+      };
+      // Clean: both open. The edit below happens with the dialog open, so the press itself must check.
+      fireEvent.click(within(await more()).getByRole('menuitem', { name: 'Save as template' }));
+      fireEvent.change(await screen.findByPlaceholderText('e.g., 2026 Soybean Program'), { target: { value: 'Corn program' } });
+      fireEvent.change(screen.getAllByRole('combobox', { name: 'Section name' })[0], { target: { value: 'Edited pass' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save template' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', 'Save first. Your unsaved changes would be left out.'));
+      expect(mockRpc).not.toHaveBeenCalledWith('save_quote_template', expect.anything());
+      // The dialog closes so the rep can reach Save.
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Save template' })).not.toBeInTheDocument());
+      const menu = await more();
+      for (const name of ['Save as template', 'Roll over to next season']) {
+        expect(within(menu).getByRole('menuitem', { name: new RegExp(name) })).toHaveAttribute('aria-disabled', 'true');
+      }
+      expect(within(menu).getAllByText('Save first. Your unsaved changes would be left out.')).toHaveLength(2);
+    });
+
+    it('Roll over refuses while a save is in flight, and runs once the save lands', async () => {
+      let finishSave: (value: unknown) => void = () => {};
+      const { quote } = setUpPasses({ save: () => new Promise((resolve) => { finishSave = resolve; }) });
+      const base = mockRpc.getMockImplementation()!;
+      mockRpc.mockImplementation((name: string, args?: unknown) => (name === 'rollover_quote_to_season'
+        ? Promise.resolve({ data: { quote_id: 'quote-rolled', quote_number: 'Q-2028-0009', season: 2028, remainder_rollover: false }, error: null })
+        : base(name, args)));
+      const openRollover = async () => {
+        fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Roll over to next season' }));
+        return screen.findByRole('button', { name: 'Roll over' });
+      };
+      await openRollover();
+      fireEvent.change(screen.getAllByRole('combobox', { name: 'Section name' })[0], { target: { value: 'Edited pass' } });
+      fireEvent.click(screen.getAllByRole('button', { name: /Save draft/ })[0]);
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
+      fireEvent.click(screen.getByRole('button', { name: 'Roll over' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', 'Wait for the save to finish.'));
+      expect(mockRpc).not.toHaveBeenCalledWith('rollover_quote_to_season', expect.anything());
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Roll over' })).not.toBeInTheDocument());
+      // While it saves, the menu says so.
+      fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+      expect(screen.getByRole('menuitem', { name: /Save as template/ })).toHaveAttribute('aria-disabled', 'true');
+      expect(within(screen.getByRole('menu')).getAllByText('Wait for the save to finish.')).toHaveLength(2);
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+      await act(async () => { finishSave({ data: { status: 'saved', quote_id: quote.id, row_version: 8, item_ids: {} }, error: null }); });
+      await waitFor(() => expect(screen.getAllByRole('button', { name: /Save draft/ })[0]).toHaveAttribute('title', 'No changes to save'));
+      fireEvent.click(await openRollover());
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('rollover_quote_to_season', expect.objectContaining({ p_quote_id: quote.id })));
+    });
+
     it('a cancelled job does not freeze its section', async () => {
       const fixture = makeQuoteFixture('draft', 7);
       const top = { ...fixture.section, id: 'section-0', section_name: 'Burndown', sort_order: 1, confidence: null };
@@ -8262,6 +8420,11 @@ describe('QuoteBuilder load failures', () => {
       expect(within(menu).getByRole('menuitem', { name: /Move down/ })).not.toHaveAttribute('aria-disabled');
       fireEvent.keyDown(menu, { key: 'Escape' });
       expect(within(screen.getByRole('group', { name: 'Pre-emerge corn' })).getByLabelText('Acres for this section')).toBeEnabled();
+      // PR 1: save_quote still refuses dropping a section any job came from, cancelled too (SECTION_HAS_JOB).
+      await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+      const jobMenu = await sectionMenu('Pre-emerge corn');
+      expect(within(jobMenu).getByRole('menuitem', { name: /Remove section/ })).toHaveAttribute('aria-disabled', 'true');
+      expect(within(jobMenu).getByText('Job J-8 was scheduled from this section, so it stays on this quote.')).toBeInTheDocument();
     });
 
     it('locks the section controls while a save runs', async () => {

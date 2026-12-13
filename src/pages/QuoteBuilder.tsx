@@ -114,7 +114,7 @@ import Switch from '../components/ui/Switch';
 import TransactionThread from '../components/ui/TransactionThread';
 import ActionMenu, { type ActionMenuItem } from '../components/ui/ActionMenu';
 import { useIsBelowXl, useIsPhone } from '../hooks/useIsPhone';
-import { lineNeedsRemoveConfirm, primaryAction, todaysPricesMessage } from '../lib/quoteBuilderView';
+import { lineNeedsRemoveConfirm, primaryAction, removeSectionMessage, sectionNeedsRemoveConfirm, todaysPricesMessage } from '../lib/quoteBuilderView';
 import { formatChargedOn } from '../lib/lastChargedPrices';
 import { quoteBadgeVariant, quoteStatusLabel } from '../lib/quoteStatusLabel';
 import CommissionSplitEditor from '../components/ui/CommissionSplitEditor';
@@ -910,6 +910,7 @@ export default function QuoteBuilder() {
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set());
   // Products tab: the line waiting on "Remove this line?", and which notes are open for editing.
   const [removeLineTarget, setRemoveLineTarget] = useState<{ sectionKey: string; itemKey: string } | null>(null);
+  const [removeSectionTarget, setRemoveSectionTarget] = useState<string | null>(null);
   const [openSectionNotes, setOpenSectionNotes] = useState<Set<string>>(new Set());
   const [editingLineNote, setEditingLineNote] = useState<string | null>(null);
   const [rupWarnings, setRupWarnings] = useState<string[]>([]);
@@ -2495,6 +2496,35 @@ export default function QuoteBuilder() {
     setSections((prev) => prev.filter((s) => s._key !== key));
   };
 
+  // B3 (PR 1): the section locks Duplicate and Move use, then any job, cancelled too: save_quote refuses dropping its
+  // section (SECTION_HAS_JOB). A new, untouched section goes at once.
+  const removeSectionBlockedReason = (sec: LocalSection) => {
+    const job = sec.id ? sectionJobs[sec.id] : undefined;
+    return passLockReason ?? (job ? `Job ${job.job_number} was scheduled from this section, so it stays on this quote.` : null);
+  };
+  const requestRemoveSection = (sec: LocalSection) => {
+    if (removeSectionBlockedReason(sec)) return;
+    const asks = sectionNeedsRemoveConfirm({
+      saved: !!sec.id,
+      name: sec.section_name,
+      anyLineNeedsConfirm: sec.items.some((item) => lineNeedsRemoveConfirm({ product_id: item.product_id || null, units_needed: item.total_units_needed, edited: hasUserEnteredItemValues(item) })),
+      notes: [sec.section_notes, sec.section_header_notes],
+      fieldId: sec.field_id,
+      neededBy: sec.needed_by_date,
+      timing: sec.timing ?? null,
+      confidence: sec.confidence ?? null,
+    });
+    if (asks) setRemoveSectionTarget(sec._key);
+    else removeSectionKeepFocus(sec._key);
+  };
+  // The menu button that removed it goes with the section: keep keyboard focus on a neighbour (Luna, PR 1).
+  const removeSectionKeepFocus = (key: string) => {
+    const at = sections.findIndex((sec) => sec._key === key);
+    const neighbour = sections[at + 1] ?? sections[at - 1];
+    removeSection(key);
+    if (neighbour) requestAnimationFrame(() => document.getElementById(`quote-section-${neighbour._key}`)?.focus());
+  };
+
   const updateSectionName = (key: string, name: string) => {
     setSections((prev) =>
       prev.map((s) => (s._key === key ? { ...s, section_name: name } : s))
@@ -3363,6 +3393,7 @@ export default function QuoteBuilder() {
   // Save as template handler
   const handleSaveTemplate = async () => {
     if (!quoteId || !profile) return;
+    if (saveFirstReason) { setShowSaveTemplateModal(false); toast('warning', saveFirstReason); return; }
     const tmplIdemKey = saveTemplateIdem.getKey();
     const { data, error } = await supabase.rpc('save_quote_template', {
       p_quote_id: quoteId,
@@ -3444,6 +3475,7 @@ export default function QuoteBuilder() {
   // Seasonal rollover handler
   const handleRollover = async () => {
     if (!quoteId || !profile) return;
+    if (saveFirstReason) { setShowRolloverModal(false); toast('warning', saveFirstReason); return; }
     // One key per source quote until confirmed: this RPC checks only the key, so a changed season after a lost
     // reply must replay the rollover it already made rather than create a second quote.
     const rollScope = quoteId;
@@ -5005,6 +5037,9 @@ export default function QuoteBuilder() {
   const activeProgramOpening = canImportProgram && cropProgramOpening?.quoteContext === programQuoteContext
     ? cropProgramOpening : null;
   const programSaveInProgress = formLocked || revising;
+  // B4 (PR 1): the template and the rollover copy the SAVED quote, so unsaved or in-flight edits would be left out.
+  const saveFirstReason = programSaveInProgress ? 'Wait for the save to finish.'
+    : isDirty ? 'Save first. Your unsaved changes would be left out.' : null;
   const programDisabledReason = otherRepsQuote ? "Only the quote's rep or an admin can add sections from a program."
     : programSaveInProgress ? 'Wait for the save to finish.'
     : !canImportProgram ? 'Loading the quote…' : null;
@@ -5132,8 +5167,10 @@ export default function QuoteBuilder() {
       icon: customerView ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />,
       onAction: () => setCustomerView(!customerView),
     },
-    ...(quoteId ? [{ id: 'template', label: 'Save as template', icon: <Copy className="w-4 h-4" />, onAction: () => setShowSaveTemplateModal(true) }] : []),
-    ...(quoteId ? [{ id: 'rollover', label: 'Roll over to next season', icon: <RotateCcw className="w-4 h-4" />, onAction: () => { rolloverOpeningRef.current += 1; setShowRolloverModal(true); } }] : []),
+    ...(quoteId ? [{ id: 'template', label: 'Save as template', icon: <Copy className="w-4 h-4" />, onAction: () => setShowSaveTemplateModal(true),
+      disabled: !!saveFirstReason, disabledReason: saveFirstReason ?? undefined }] : []),
+    ...(quoteId ? [{ id: 'rollover', label: 'Roll over to next season', icon: <RotateCcw className="w-4 h-4" />, onAction: () => { rolloverOpeningRef.current += 1; setShowRolloverModal(true); },
+      disabled: !!saveFirstReason, disabledReason: saveFirstReason ?? undefined }] : []),
     ...(isEditing && !!quoteId && currentStatus === 'draft' && !draftEditLocked && !isDirty ? [{
       id: 'book', label: 'Book and draw all', icon: <ShoppingCart className="w-4 h-4" />,
       onAction: () => setConfirmBookAsOrderOpen(true), disabled: bookingAsOrder,
@@ -6209,7 +6246,8 @@ export default function QuoteBuilder() {
                   { id: 'move-section-down', label: 'Move down', icon: <ArrowDown className="w-4 h-4" />, onAction: () => moveSectionBy(sec._key, 'down'),
                     disabled: !!moveReason('down'), disabledReason: moveReason('down') ?? undefined },
                   ...(sections.length > 1
-                    ? [{ id: 'remove-section', label: 'Remove section', icon: <Trash2 className="w-4 h-4" />, danger: true, onAction: () => removeSection(sec._key) }]
+                    ? [{ id: 'remove-section', label: 'Remove section', icon: <Trash2 className="w-4 h-4" />, danger: true, onAction: () => requestRemoveSection(sec),
+                      disabled: !!removeSectionBlockedReason(sec), disabledReason: removeSectionBlockedReason(sec) ?? undefined }]
                     : []),
                 ]}
               />
@@ -7335,6 +7373,34 @@ export default function QuoteBuilder() {
             message={`${prod?.product_name ?? 'This line'}${quantity}, ${fmt(target.total_price)}. The quote total drops to ${fmt(totalAfter)}.`}
             confirmLabel="Remove line"
             cancelLabel="Keep line"
+            variant="danger"
+          />
+        );
+      })()}
+
+      {/* B3 (PR 1): names the section and its line count; a booked quote's saved section says what Save changes. */}
+      {(() => {
+        const target = removeSectionTarget ? sections.find((sec) => sec._key === removeSectionTarget) : undefined;
+        if (!target) return null;
+        return (
+          <ConfirmModal
+            open
+            onClose={() => setRemoveSectionTarget(null)}
+            onConfirm={() => {
+              setRemoveSectionTarget(null);
+              const blocked = removeSectionBlockedReason(target);
+              if (blocked) { toast('warning', blocked); return; }
+              removeSectionKeepFocus(target._key);
+            }}
+            title="Remove this section?"
+            message={removeSectionMessage({
+              name: target.section_name,
+              lineCount: passLineCount(target.items),
+              booked: !!target.id && (currentStatus === 'sent' || currentStatus === 'revised'),
+              firm: target.confidence_loaded === 'firm',
+            })}
+            confirmLabel="Remove section"
+            cancelLabel="Keep section"
             variant="danger"
           />
         );

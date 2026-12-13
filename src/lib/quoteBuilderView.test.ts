@@ -1,5 +1,41 @@
 import { describe, it, expect } from 'vitest';
-import { primaryAction, lineNeedsRemoveConfirm, todaysPricesMessage } from './quoteBuilderView';
+import { primaryAction, lineNeedsRemoveConfirm, removeSectionMessage, sectionNeedsRemoveConfirm, todaysPricesMessage } from './quoteBuilderView';
+
+describe('sectionNeedsRemoveConfirm', () => {
+  const blank = { saved: false, name: 'Section 3', anyLineNeedsConfirm: false, notes: [null, null], fieldId: null, neededBy: null, timing: null, confidence: null };
+  it('skips a new, untouched section', () => {
+    expect(sectionNeedsRemoveConfirm(blank)).toBe(false);
+  });
+  it('asks once anything was entered or the section is saved', () => {
+    expect(sectionNeedsRemoveConfirm({ ...blank, saved: true })).toBe(true);
+    expect(sectionNeedsRemoveConfirm({ ...blank, name: 'Pre-emerge corn' })).toBe(true);
+    expect(sectionNeedsRemoveConfirm({ ...blank, anyLineNeedsConfirm: true })).toBe(true);
+    expect(sectionNeedsRemoveConfirm({ ...blank, notes: ['', null] })).toBe(true);
+    expect(sectionNeedsRemoveConfirm({ ...blank, fieldId: 'f1' })).toBe(true);
+    expect(sectionNeedsRemoveConfirm({ ...blank, neededBy: '2027-04-01' })).toBe(true);
+    expect(sectionNeedsRemoveConfirm({ ...blank, timing: 'pre_plant' })).toBe(true);
+    expect(sectionNeedsRemoveConfirm({ ...blank, confidence: 'maybe' })).toBe(true);
+  });
+});
+
+describe('removeSectionMessage', () => {
+  it('names the section and its lines', () => {
+    expect(removeSectionMessage({ name: 'Pre-emerge corn', lineCount: 6, booked: false, firm: false }))
+      .toBe('Remove section "Pre-emerge corn" and its 6 lines?');
+    expect(removeSectionMessage({ name: ' ', lineCount: 1, booked: false, firm: false }))
+      .toBe('Remove section "Untitled section" and its 1 line?');
+    expect(removeSectionMessage({ name: 'Burndown', lineCount: 0, booked: false, firm: false }))
+      .toBe('Remove section "Burndown"?');
+  });
+  it('says what saving changes on a booked quote, and the held stock only for Firm', () => {
+    const maybe = removeSectionMessage({ name: 'Burndown', lineCount: 2, booked: true, firm: false });
+    expect(maybe).toContain("takes these lines off the grower's booking.");
+    expect(maybe).toContain('Save may refuse and say why.');
+    expect(maybe).not.toContain('stock');
+    expect(removeSectionMessage({ name: 'Burndown', lineCount: 2, booked: true, firm: true }))
+      .toContain('lets go of the stock held for it');
+  });
+});
 
 const base = { isNew: false, unsentChange: null, canConvert: false, canDraw: false } as const;
 
