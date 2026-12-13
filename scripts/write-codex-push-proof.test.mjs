@@ -2647,7 +2647,8 @@ not json
       assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `${decide}\n ${yes}`), null, "pre-PR: a leading space refuses");
       assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `${decide}\n${yes.replace(/\*/g, "")}`), null, "pre-PR: the line without its bold marks refuses");
       // Same answer as the regex it replaced, on every line-end shape.
-      const oldRegex = new RegExp(`^${yes.replace(/[*]/g, "\\*")}\\r?$`, "m");
+      const oldRegex = /^\*\*Sol rerun approved by Mason:\*\* yes\r?$/m; // the replaced pattern, written out
+      assert.equal(yes, "**Sol rerun approved by Mason:** yes", "pre-PR: the old pattern above spells the current approval line");
       for (const tail of [yes, `${yes}\r\n`, `a\r${yes}\r`, `${yes}\r\r`, `${yes}\u2028b`, `x${yes}`, `${yes}x`, `${yes}\rx`, `${yes} \r\n`, ""]) {
         const body = `${decide}\n${tail}`;
         assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, body), oldRegex.test(body) ? 3330 : null, `pre-PR: same answer as the old regex for ${JSON.stringify(tail)}`);
