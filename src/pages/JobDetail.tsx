@@ -2251,6 +2251,8 @@ export default function JobDetail() {
   const [completing, setCompleting] = useState(false);
   const [starting, setStarting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  // Entries kept from an earlier Cancel or unanswered try, shown when the dialog reopens (#3439).
+  const [completeDraftKept, setCompleteDraftKept] = useState(false);
   const [appliedInfo, setAppliedInfo] = useState({
     wind_speed: '',
     wind_direction: '',
@@ -4148,7 +4150,8 @@ export default function JobDetail() {
     const stillOnThisJob = captureRouteEpoch();
     setStarting(true);
     try {
-      const idemKey = startJobIdem.getKey();
+      // One key per job: a key left by another job's lost reply must not be replayed for this one.
+      const idemKey = startJobIdem.getKeyFor(id);
       const { data, error } = await supabase.rpc('start_job', {
         p_job_id: id,
         p_performed_by: profile.id,
@@ -4156,7 +4159,7 @@ export default function JobDetail() {
       });
       if (error) throw error;
       assertRpcResult(data, 'start_job');
-      startJobIdem.resetKey();
+      startJobIdem.resetKeyFor(id);
       logActivity({ event: 'job_started', description: `Job ${jobNumber} started`, performedBy: profile.id });
       // The start committed and the activity log above records it either way. Everything
       // below writes to whatever job is on screen NOW: a success toast, and a refetch that
@@ -4191,8 +4194,14 @@ export default function JobDetail() {
       // is still 'scheduled' start it first (chained) to skip the click-wait-click
       // Start→Complete dance. Timing is approximate; a start/end-time field on the
       // modal is the nicer follow-up the review noted.
-      if (status === 'scheduled') {
-        const startKey = startJobIdem.getKey();
+      // #3439: ask the database, not the screen: after a lost reply the job may already be started or completed, and a
+      // second Start would refuse before the completion below could replay its saved result.
+      const { data: saved, error: savedErr } = await supabase.from('jobs').select('status').eq('id', id!).maybeSingle();
+      if (savedErr) throw savedErr;
+      // An assigned applicator cannot read the jobs row (office-only policy): fall back to the screen's status. Start's
+      // per-job key is kept after a lost reply, so a repeat Start replays its saved result instead of refusing (Sol r1).
+      if ((saved ? saved.status : status) === 'scheduled') {
+        const startKey = startJobIdem.getKeyFor(id!);
         const { data: startData, error: startErr } = await supabase.rpc('start_job', {
           p_job_id: id!,
           p_performed_by: profile!.id,
@@ -4200,7 +4209,7 @@ export default function JobDetail() {
         });
         if (startErr) throw startErr;
         assertRpcResult(startData, 'start_job');
-        startJobIdem.resetKey();
+        startJobIdem.resetKeyFor(id!);
       }
       const { data, error } = await supabase.rpc('complete_job', {
         p_job_id: id!,
@@ -4224,6 +4233,7 @@ export default function JobDetail() {
       if (stillOnThisJob()) {
         toast('success', `Job completed! Application record ${result.record_number} created.`);
         setShowCompleteModal(false);
+        setCompleteDraftKept(false);
         setIsDirty(false);
         await fetchJob();
       }
@@ -5019,6 +5029,7 @@ export default function JobDetail() {
                   toast('warning', 'You have unsaved changes — click Save Changes first, then complete the job.');
                   return;
                 }
+                setCompleteDraftKept(Object.values(appliedInfo).some((value) => String(value).trim() !== ''));
                 setShowCompleteModal(true);
               }}
             >
@@ -6232,14 +6243,26 @@ export default function JobDetail() {
       )}
 
       {/* Complete Job Modal */}
-      <Modal open={showCompleteModal} onClose={() => setShowCompleteModal(false)} title="Complete Job">
+      {/* #3439: while Complete is saving, the form is locked and cannot close, so nothing typed after submit is lost. */}
+      <Modal open={showCompleteModal} onClose={() => { if (!completing) setShowCompleteModal(false); }} closeDisabled={completing} title="Complete Job">
         <form className="space-y-4" onSubmit={(event) => {
           event.preventDefault();
-          setShowCompleteConfirm(true);
+          if (!completing) setShowCompleteConfirm(true);
         }}>
+          <fieldset disabled={completing} className="space-y-4 min-w-0">
           <p className="text-sm text-secondary">
             Record weather conditions and actual application data. This will create an application record and deduct inventory.
           </p>
+          {completeDraftKept && (
+            <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-amber-50 text-xs text-nav-dark">
+              <span>These are the entries from your last try. Check them before completing.</span>
+              {/* A weather reply still on its way would write back into the cleared form (Sol r1). */}
+              <Button size="sm" variant="ghost" disabled={fetchingWeather} onClick={() => {
+                setAppliedInfo({ wind_speed: '', wind_direction: '', temperature: '', humidity: '', actual_gallons_applied: '', notes: '' });
+                setCompleteDraftKept(false);
+              }}>Clear entries</Button>
+            </div>
+          )}
           {status === 'scheduled' && (
             <div className="flex items-start gap-2 p-2.5 rounded-lg bg-blue-50 text-xs text-blue-800">
               <Check className="w-4 h-4 shrink-0 mt-0.5" />
@@ -6277,6 +6300,7 @@ export default function JobDetail() {
               Complete Job
             </Button>
           </div>
+          </fieldset>
         </form>
       </Modal>
 

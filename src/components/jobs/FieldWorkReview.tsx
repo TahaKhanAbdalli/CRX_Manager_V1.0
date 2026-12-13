@@ -3,7 +3,7 @@
 // get_field_job_work returns and sends the office's decisions. Contract: docs/plans/2026-12-09-field-office-close-screen-CONTRACT.md.
 // shortcut: these RPCs are not in the generated Database types yet; switch to typed rpc calls once
 // src/types/supabase.ts is regenerated from staging.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ClipboardCheck } from 'lucide-react';
 import Badge from '../ui/Badge';
 import Button from '../ui/Button';
@@ -14,10 +14,10 @@ import ReasonModal from '../ui/ReasonModal';
 import Select from '../ui/Select';
 import { useToast } from '../ui/Toast';
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
-import { fieldWorkErrorMessage, suggestedClosureAcres, type FieldJobWork, type FieldWorkField, type FieldWorkPass } from './fieldWorkReviewModel';
-import { BUSINESS_TIMEZONE, parseLocalDate } from '../../lib/dateUtils';
+import { PassActions, PassCard } from './FieldWorkPassCard';
+import { acres, clock, day, fieldWorkErrorMessage, lookAlikeDifferences, passRecordFacts, suggestedClosureAcres, passWhere, type Names, type FieldJobWork, type FieldWorkField, type FieldWorkPass } from './fieldWorkReviewModel';
 import { generateIdempotencyKey } from '../../lib/idempotency';
-import { distinctLabels, readFieldTags, readFieldWorkDetails, type FieldWorkDetails, type TankInfo } from './fieldWorkDetails';
+import { distinctLabels, readFieldTags, readFieldWorkDetails, type FieldWorkDetails } from './fieldWorkDetails';
 
 interface Person { id: string; full_name?: string | null }
 interface Rig { id: string; vehicle_name?: string | null }
@@ -36,15 +36,6 @@ interface FieldWorkReviewProps {
   /** Called after the job is closed or ended unsprayed, so the page reloads its status. */
   onJobClosed: () => void;
 }
-
-const acres = (value: number | null | undefined) =>
-  `${Number(value ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} ac`;
-const day = (value: string | null) => (value
-  ? parseLocalDate(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-  : 'No date');
-const clock = (value: string | null) => (value
-  ? new Date(value).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: BUSINESS_TIMEZONE })
-  : null);
 
 type Pending =
   | { kind: 'remove'; pass: FieldWorkPass }
@@ -189,91 +180,6 @@ function FieldAcresTable({ fields, names, untold, open, busy, onCloseAcres }: {
   );
 }
 
-type Names = (id: string | null, name: string) => string;
-const passWhere = (pass: FieldWorkPass, names: Names) => (pass.field.field_name !== null
-  ? names(pass.field.field_id, pass.field.field_name)
-  : `Note only: ${pass.field.extra_field_note ?? 'no field named'}`);
-const tankLine = (tank: TankInfo | undefined) => (tank
-  ? `Tank mixed ${new Date(tank.confirmedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: BUSINESS_TIMEZONE })} by ${tank.mixedBy}, ${tank.gallons.toLocaleString('en-US')} gal: ${tank.contents}`
-  : 'Tank details not found');
-
-function PassActions({ pass, label, busy, canRemove, tanksKnown, fieldKnown, onReview, onRemove, onLink }: {
-  pass: FieldWorkPass; label: string; busy: boolean; canRemove: boolean; tanksKnown: boolean; fieldKnown: boolean;
-  onReview: (decision: 'kept' | 'clear', done: string) => void; onRemove: () => void; onLink: () => void;
-}) {
-  const removed = pass.review_decision === 'removed';
-  // Choosing between look-alike passes needs their tanks and rates on screen; without them, hold the choice.
-  if (pass.duplicate && !tanksKnown) {
-    return <p className="mt-2 text-sm text-nav-dark">Tank details or gallons per acre could not load. Refresh before keeping or removing this pass.</p>;
-  }
-  // A pass on a field that shares its name with another cannot be acted on until the two can be told apart.
-  if (!fieldKnown) {
-    return <p className="mt-2 text-sm text-nav-dark">This field has the same name as another. Refresh to tell them apart before changing this pass.</p>;
-  }
-  return (
-    <div className="mt-2 flex flex-wrap gap-2">
-      {pass.duplicate && (
-        <Button size="sm" variant="secondary" disabled={busy} aria-label={`Keep pass ${label}`} onClick={() => onReview('kept', 'Pass kept.')}>Keep</Button>
-      )}
-      {!removed && canRemove && (
-        <Button size="sm" variant="ghost" disabled={busy} aria-label={`Remove pass ${label}`} onClick={onRemove}>Remove</Button>
-      )}
-      {pass.review_decision !== null && (
-        <Button size="sm" variant="ghost" disabled={busy} aria-label={`${removed ? 'Restore' : 'Undo keep on'} pass ${label}`}
-          onClick={() => onReview('clear', removed ? 'Pass restored.' : 'Decision cleared.')}>
-          {removed ? 'Restore' : 'Undo keep'}
-        </Button>
-      )}
-      {!removed && !pass.field.field_id && (
-        <Button size="sm" variant="secondary" disabled={busy} aria-label={`Link pass ${label} to a field`} onClick={onLink}>Link to field</Button>
-      )}
-    </div>
-  );
-}
-
-const rateText = (rate: number | null | undefined) => (rate === undefined ? ''
-  : ` · ${rate === null ? 'no gallons per acre recorded' : `${rate.toLocaleString('en-US', { maximumFractionDigits: 3 })} gal/acre`}`);
-
-function PassCard({ pass, where, who, rig, tanks, rate, actions }: {
-  pass: FieldWorkPass; where: string; who: string; rig: string | null; tanks: Map<string, TankInfo> | null; rate: number | null | undefined; actions: ReactNode;
-}) {
-  const removed = pass.review_decision === 'removed';
-  const times = [clock(pass.start_at), clock(pass.end_at)].filter(Boolean).join('–');
-  const tankCount = pass.segments.length === 1 ? '1 tank' : `${pass.segments.length} tanks`;
-  return (
-    <li className={`rounded-lg border p-3 text-sm ${pass.duplicate ? 'border-amber-200 bg-amber-50' : 'border-gray-200'}`}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className={`font-medium text-nav-dark ${removed ? 'line-through' : ''}`}>
-          {where} · {day(pass.spray_date)}{times ? ` · ${times}` : ''} · {acres(pass.applied_acres)}
-        </span>
-        <span className="flex flex-wrap gap-1">
-          {pass.field.extra_field && <Badge variant="sky">Extra field</Badge>}
-          {pass.duplicate && <Badge variant="warning">Possible duplicate</Badge>}
-          {pass.review_decision === 'kept' && <Badge variant="success">Kept</Badge>}
-          {removed && <Badge variant="error">Removed</Badge>}
-        </span>
-      </div>
-      <p className="mt-1 text-secondary">
-        {who}{rig ? ` · ${rig}` : ''} · {pass.entry_source === 'office' ? 'typed by the office' : 'logged on the phone'} · {tankCount}
-        {rateText(rate)}
-        {pass.segments.some((s) => s.changed) ? ' (a tank was corrected since)' : ''}
-      </p>
-      {tanks && pass.segments.length > 0 && (
-        <ul className="mt-1 text-secondary">
-          {/* Acres per tank: two look-alike passes can share tanks but split the acres differently. */}
-          {pass.segments.map((segment) => <li key={segment.segment_id}>{acres(segment.applied_acres)} from: {tankLine(tanks.get(segment.load_id))}</li>)}
-        </ul>
-      )}
-      {(pass.field.acres_left ?? 0) > 0 && (
-        <p className="mt-1 text-nav-dark">Crew left {acres(pass.field.acres_left)}{pass.field.resume_note ? `: ${pass.field.resume_note}` : ''}</p>
-      )}
-      {pass.notes && <p className="mt-1 text-nav-dark">Note: {pass.notes}</p>}
-      {removed && pass.review_reason && <p className="mt-1 text-red-700">Removed: {pass.review_reason}</p>}
-      {actions}
-    </li>
-  );
-}
-
 function PanelHeader({ work, open, busy, onRefresh }: { work: FieldJobWork; open: boolean; busy: boolean; onRefresh: () => void }) {
   return (
     <>
@@ -301,6 +207,25 @@ function PassList({ passes, details, names, untold, open, busy, canRemove, who, 
   canRemove: (pass: FieldWorkPass) => boolean; who: (pass: FieldWorkPass) => string; rig: (pass: FieldWorkPass) => string | null;
   onReview: (pass: FieldWorkPass, decision: 'kept' | 'clear', message: string) => void; onPending: (pending: Pending) => void;
 }) {
+  const record = (pass: FieldWorkPass) => passRecordFacts(pass, details?.crew?.get(pass.record_id), details?.productNames);
+  // Everything a look-alike pass can differ in, under the words the card uses for it.
+  const facts = (pass: FieldWorkPass): Record<string, string> => ({
+    'times': [clock(pass.start_at), clock(pass.end_at)].join('–'),
+    'acres': acres(pass.applied_acres),
+    'entry': pass.entry_source ?? '',
+    'tank corrections': pass.segments.some((s) => s.changed) ? 'corrected' : '',
+    'acres left': `${pass.field.acres_left ?? 0}:${pass.field.resume_note ?? ''}`,
+    'applicator': who(pass),
+    'rig': rig(pass) ?? '',
+    // The saved rate itself: the shown text rounds, and a rounded match can still file a different volume (Sol r3).
+    'gallons per acre': String(details?.rates.get(pass.record_id)),
+    'tanks': pass.segments.map((s) => `${s.load_id}:${s.applied_acres}`).sort().join(','),
+    'weather': record(pass).weather,
+    // The members filed and the names filed: same-named members of two crews (Sol r1), or one member renamed (Sol r3).
+    'crew': `${[...(pass.crew_member_ids ?? [])].sort().join(',')}|${record(pass).crew}`,
+    'restricted-use answers': record(pass).answers,
+    'note': pass.notes ?? '',
+  });
   return (
     <div className="space-y-2">
       <h4 className="font-medium text-nav-dark">Passes ({passes.length})</h4>
@@ -309,9 +234,10 @@ function PassList({ passes, details, names, untold, open, busy, canRemove, who, 
         {passes.map((pass) => (
           <PassCard key={pass.record_id} pass={pass} where={passWhere(pass, names)} who={who(pass)} rig={rig(pass)}
             tanks={details?.tanks ?? null} rate={details ? details.rates.get(pass.record_id) : undefined}
+            record={record(pass)} differences={pass.duplicate && details ? lookAlikeDifferences(pass, passes, facts) : null}
             actions={open && (
               <PassActions pass={pass} label={`${passWhere(pass, names)}, ${day(pass.spray_date)}${pass.start_at ? ` ${clock(pass.start_at)}` : ''}`} busy={busy}
-                canRemove={canRemove(pass)} tanksKnown={details !== null && details.rates.has(pass.record_id) && pass.segments.every((seg) => details.tanks.has(seg.load_id))}
+                canRemove={canRemove(pass)} tanksKnown={details !== null && details.crew !== null && details.rates.has(pass.record_id) && pass.segments.every((seg) => details.tanks.has(seg.load_id))}
                 fieldKnown={!pass.field.field_id || !untold(pass.field.field_id)}
                 onReview={(decision, message) => onReview(pass, decision, message)}
                 onRemove={() => onPending({ kind: 'remove', pass })}
@@ -375,6 +301,8 @@ function LinkDialog({ jobId, pass, plannedFields, busy, hasUnsavedEdits, send, o
   const [loaded, setLoaded] = useState(false);
   // A failed extra-field read keeps Link off: a missing same-named extra would make a planned name look unique.
   const [extrasFailed, setExtrasFailed] = useState(false);
+  // A failed farm / FSA read keeps Link off too: without the tags no field's identity is proven (Luna r1).
+  const [tagsFailed, setTagsFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   // The ids only, so a reload of the same fields (after a refused save) keeps the chosen field.
   const plannedKey = plannedFields.map((f) => f.field_id).join(',');
@@ -386,6 +314,7 @@ function LinkDialog({ jobId, pass, plannedFields, busy, hasUnsavedEdits, send, o
     setTags(new Map());
     setLoaded(false);
     setExtrasFailed(false);
+    setTagsFailed(false);
     const planned = plannedKey ? plannedKey.split(',') : [];
     void (async () => {
       let rows: { field_id: string; field_name: string; acres: number }[] = [];
@@ -405,7 +334,8 @@ function LinkDialog({ jobId, pass, plannedFields, busy, hasUnsavedEdits, send, o
         const read = await readFieldTags([...planned, ...rows.map((f) => f.field_id)]);
         if (!cancelled) setTags(read);
       } catch {
-        // Without tags, only fields whose names are unique are offered (distinctLabels).
+        if (!cancelled) setTagsFailed(true);
+        return;
       }
       if (!cancelled) setLoaded(true);
     })();
@@ -415,10 +345,11 @@ function LinkDialog({ jobId, pass, plannedFields, busy, hasUnsavedEdits, send, o
     ...plannedFields.filter((f) => f.planned_acres > 0).map((f) => ({ id: f.field_id, name: f.field_name, kind: `planned, ${acres(f.planned_acres)}` })),
     ...extras,
   ];
-  const labels = distinctLabels(all, tags);
+  // Same-named fields are told apart by farm, FSA number, county or the field's whole acres (#3430). Planned-or-extra and
+  // a job's planned acres are not a field's identity, so fields alike in all of those stay withheld (Sol r1, r2).
+  const told = distinctLabels(all, tags);
   // Every choice shows its farm / FSA tag: the field the crew sprayed may be missing from this list, so a unique name proves nothing.
-  const shown = (c: Choice) => { const l = labels.get(c.id) as string; const t = tags.get(c.id); return t && !l.includes(t) ? `${l} · ${t}` : l; };
-  const choices = all.filter((c) => labels.get(c.id)).map((c) => ({ value: c.id, label: `${shown(c)} (${c.kind})` }));
+  const choices = all.filter((c) => told.get(c.id)).map((c) => ({ value: c.id, label: `${[c.name, tags.get(c.id)].filter(Boolean).join(' · ')} (${c.kind})` }));
   const hidden = all.length - choices.length;
   const link = () => {
     if (!pass) return;
@@ -431,7 +362,7 @@ function LinkDialog({ jobId, pass, plannedFields, busy, hasUnsavedEdits, send, o
       footer={(
         <div className="flex justify-end gap-2">
           <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
-          <Button disabled={busy || hasUnsavedEdits || !loaded || !choices.some((c) => c.value === fieldId)} loading={busy || (!loaded && !extrasFailed)} onClick={link}>Link</Button>
+          <Button disabled={busy || hasUnsavedEdits || !loaded || !choices.some((c) => c.value === fieldId)} loading={busy || (!loaded && !extrasFailed && !tagsFailed)} onClick={link}>Link</Button>
         </div>
       )}>
       <div className="space-y-3">
@@ -449,9 +380,9 @@ function LinkDialog({ jobId, pass, plannedFields, busy, hasUnsavedEdits, send, o
         )}
         {/* Linking an extra field picks its payer from the saved customer, so an unsaved customer change would be lost on it. */}
         {hasUnsavedEdits && <p className="text-sm text-nav-dark">Save or discard your job edits before linking: the link uses the saved job's customer.</p>}
-        {extrasFailed && (
+        {(extrasFailed || tagsFailed) && (
           <p role="alert" className="text-sm text-red-700">
-            The extra fields could not load, so Link stays off until they do.{' '}
+            {extrasFailed ? 'The extra fields' : 'The farm and FSA numbers'} could not load, so Link stays off until they do.{' '}
             <button type="button" className="underline" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
           </p>
         )}

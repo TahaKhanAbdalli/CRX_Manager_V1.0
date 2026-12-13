@@ -485,3 +485,13 @@ describe('distinctFieldNames', () => {
       .toEqual(['Home · South farm · J-2 #1', 'Home · South farm · J-2 #2']);
   });
 });
+
+describe('cardDetailCacheKey refreshes when the job changes (#3572)', () => {
+  it('changes when the office edits the job (its version moves), so a reload fetches the new mix and rates', () => {
+    const before = mkCard({ job_updated_at: '2026-12-13T10:00:00Z' });
+    expect(cardDetailCacheKey(before)).toBe(cardDetailCacheKey(mkCard({ job_updated_at: '2026-12-13T10:00:00Z' })));
+    expect(cardDetailCacheKey(before)).not.toBe(cardDetailCacheKey(mkCard({ job_updated_at: '2026-12-13T11:00:00Z' })));
+    // Start clears a job's cached details by this prefix.
+    expect(cardDetailCacheKey(before).startsWith(`${before.job_id}|`)).toBe(true);
+  });
+});
