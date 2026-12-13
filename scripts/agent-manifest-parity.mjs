@@ -38,6 +38,8 @@ export const CLAUDE_ONLY_HOOKS = new Set([
   // (SendMessage, the app's send_message), which Codex does not have. Codex
   // sessions take no Sol claim, only merge claims, and never merge.
   "ready-claim-warning.mjs",
+  // Staging review lock: only Claude runs the /review-workflow Workflow it protects.
+  "staging-review-lock.mjs",
   // Staging-proof Stop check: it only re-checks PRs this session merged into staging, and Codex never
   // merges (AGENTS.md › Autonomous landing). Its PostToolUse half runs for both through posttool-router.mjs.
   "staging-proof-reminder.mjs",

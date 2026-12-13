@@ -464,6 +464,17 @@
         ]
       },
       {
+        "matcher": "mcp__[\\w-]*(supabase|crx-db)[\\w-]*__.*|mcp__.*__(execute_sql|list_tables|list_migrations|list_extensions|get_advisors|get_logs|query_logs|apply_migration|generate_typescript_types|run_notebook|get_project_url|get_project|list_projects|get_organization|list_organizations|get_publishable_keys|get_anon_key|list_edge_functions|get_edge_function|deploy_edge_function|list_branches|create_branch|delete_branch|merge_branch|reset_branch|rebase_branch)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR${CLAUDE_PROJECT_DIR:+/}.claude/hooks/staging-review-lock.mjs\"",
+            "timeout": 15,
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
         "matcher": "mcp__.*execute_sql",
         "hooks": [
           {

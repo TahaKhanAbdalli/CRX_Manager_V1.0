@@ -16,6 +16,9 @@ async function executeWorkflow(relativePath, agent, args = {}) {
   return { result, logs }
 }
 
+// review-workflow needs an explicit database target; production keeps the old behavior.
+const runReview = (agent, args = { target: 'production' }) => executeWorkflow('./review-workflow.js', agent, args)
+
 function completeLayer(findings = []) {
   return {
     executionStatus: 'VERIFIED',
@@ -43,7 +46,7 @@ function completeFinding() {
 }
 
 {
-  const { result } = await executeWorkflow('./review-workflow.js', async (_prompt, options) => {
+  const { result } = await runReview(async (_prompt, options) => {
     if (options.label === 'layer:B-lifecycle') return null
     return completeLayer()
   })
@@ -65,7 +68,7 @@ function completeFinding() {
     detail: 'Live database confirmation was unavailable.',
     recommendation: 'Confirm live state before fixing.',
   }
-  const { result } = await executeWorkflow('./review-workflow.js', async (_prompt, options) => {
+  const { result } = await runReview(async (_prompt, options) => {
     if (options.label === 'layer:B-lifecycle') {
       return {
         executionStatus: 'BLOCKED',
@@ -87,7 +90,7 @@ function completeFinding() {
 }
 
 {
-  const { result } = await executeWorkflow('./review-workflow.js', async (_prompt, options) => {
+  const { result } = await runReview(async (_prompt, options) => {
     if (options.label === 'layer:B-lifecycle') {
       return { findings: [], summary: 'Live database was unavailable.', verifiedSafe: [] }
     }
@@ -108,7 +111,7 @@ function completeFinding() {
     detail: 'A reachable path assigns the wrong status.',
     recommendation: 'Assign the constrained status.',
   }
-  const { result } = await executeWorkflow('./review-workflow.js', async (_prompt, options) => {
+  const { result } = await runReview(async (_prompt, options) => {
     if (options.label === 'layer:A-graph') return completeLayer([finding])
     if (options.label?.startsWith('layer:')) return completeLayer()
     if (options.label?.startsWith('verify:')) return null
@@ -131,7 +134,7 @@ function completeFinding() {
     detail: 'The finder supplied a conclusion but no concrete observation.',
     recommendation: 'Re-run with evidence.',
   }
-  const { result } = await executeWorkflow('./review-workflow.js', async (_prompt, options) => {
+  const { result } = await runReview(async (_prompt, options) => {
     if (options.label === 'layer:A-graph') return completeLayer([findingWithoutEvidence])
     if (options.label?.startsWith('layer:')) return completeLayer()
     throw new Error(`An evidence-free finding must not reach verification: ${options.label}`)
@@ -557,7 +560,7 @@ for (const args of [{ only: 'db-security' }, { only: [] }, JSON.stringify({ only
     detail: 'The stale state name can mislead future implementation work.',
     recommendation: 'Refresh the lifecycle documentation from current evidence.',
   }
-  const { result } = await executeWorkflow('./review-workflow.js', async (_prompt, options) => {
+  const { result } = await runReview(async (_prompt, options) => {
     if (options.label === 'layer:A-graph') return completeLayer([mediumFinding])
     if (options.label?.startsWith('layer:')) return completeLayer()
     throw new Error(`MED findings do not enter the BLOCKER/HIGH verifier: ${options.label}`)
@@ -568,6 +571,59 @@ for (const args of [{ only: 'db-security' }, { only: [] }, JSON.stringify({ only
   assert.equal(result.clean, false, 'a complete run with findings must not be called clean')
   assert.equal(result.lowerSeverity.length, 1)
   assert.equal(result.unverified.length, 0, 'MED/LOW must appear in one bucket, not be duplicated')
+}
+
+// review-workflow: no target means nothing runs, never a silent production default.
+for (const args of [{}, null, { target: 'prod' }, 'live', '{"target":"prod"}', '{not json', '[]']) {
+  let calls = 0
+  const { result } = await runReview(async () => { calls++; return completeLayer() }, args)
+  assert.equal(calls, 0, `no agent runs without a valid target (${JSON.stringify(args)})`)
+  assert.equal(result.overallStatus, 'BLOCKED')
+  assert.equal(result.complete, false)
+  assert.equal(result.clean, false)
+}
+
+// review-workflow staging: the production lock comes first, prompts route to the
+// staging script, and only a successful staging read counts as evidence.
+const LOCK_LINE = 'STAGING_LOCK_ON fsnjredpmakbmhwowjjt: Supabase MCP tools are blocked'
+const stagingAgent = (layer) => async (prompt, options) =>
+  options.label === 'preflight:staging-lock' ? LOCK_LINE : layer(prompt, options)
+
+for (const preflight of [null, 'Error: no credential', { output: LOCK_LINE }]) {
+  const labels = []
+  const { result } = await runReview(async (_p, options) => {
+    labels.push(options.label)
+    return options.label === 'preflight:staging-lock' ? preflight : completeLayer()
+  }, { target: 'staging' })
+  assert.deepEqual(labels, ['preflight:staging-lock'], 'no reviewer runs until the lock is confirmed')
+  assert.equal(result.overallStatus, 'BLOCKED')
+  assert.equal(result.clean, false)
+}
+{
+  const prompts = []
+  const { result } = await runReview(stagingAgent(async (prompt) => {
+    prompts.push(prompt)
+    return { ...completeLayer(), evidenceSummary: 'staging project ref: fsnjredpmakbmhwowjjt; read source.' }
+  }), { target: 'staging' })
+  assert.equal(result.overallStatus, 'BLOCKED', 'naming the staging ref is not proof of a staging read')
+  assert.equal(result.blocked.length, 4)
+  assert.ok(prompts.every((p) => p.includes('scripts/staging-db-readonly.mjs') && p.includes('NEVER call any Supabase MCP tool')))
+  assert.ok(prompts.every((p) => !p.includes('via Supabase MCP')), 'staging prompts never point at the Supabase MCP')
+}
+// Object args and the harness's JSON-string args both select the target.
+for (const args of [{ target: 'staging' }, '{"target":"staging"}']) {
+  const { result } = await runReview(stagingAgent(async () => ({
+    ...completeLayer(),
+    evidenceSummary: 'Ran staging reads; output ended with STAGING_QUERY_OK fsnjredpmakbmhwowjjt.',
+  })), args)
+  assert.equal(result.overallStatus, 'VERIFIED')
+  assert.equal(result.clean, true)
+  assert.equal(result.target, 'staging')
+}
+{
+  const { result } = await runReview(async () => completeLayer(), '{"target":"production"}')
+  assert.equal(result.overallStatus, 'VERIFIED', 'JSON-string production target runs')
+  assert.equal(result.target, 'production')
 }
 
 console.log('PASS truthful review-state regression tests')
