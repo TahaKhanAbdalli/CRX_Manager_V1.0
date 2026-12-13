@@ -916,7 +916,9 @@ export default function PurchaseOrderDetail() {
                   quantity_received: ip.quantity,
                   condition: ip.condition,
                   lot_number: ip.lot_number || undefined,
-                  unit_size: poItem ? receiptUnit(poItem) || undefined : undefined,
+                  unit_size: poItem?.unit_size || undefined,
+                  stock_unit: poItem?.product?.inventory_unit || undefined,
+                  legacy_unit_label: poItem?.product?.unit_size || undefined,
                   notes: ip.notes || undefined,
                 };
               }),
@@ -974,6 +976,7 @@ export default function PurchaseOrderDetail() {
   /* ─── Download receiving PDF for a history entry ─── */
   const handleDownloadHistoryPdf = async (record: ReceivingRecord) => {
     if (!po) return;
+    const poItem = items.find((item) => item.id === record.po_item_id);
     try {
       const { downloadReceivingPdf } = await import('../lib/receivingPdf');
       await downloadReceivingPdf({
@@ -988,6 +991,8 @@ export default function PurchaseOrderDetail() {
           condition: record.condition,
           lot_number: record.lot_number || undefined,
           unit_size: record.unit_size || undefined,
+          stock_unit: poItem?.product?.inventory_unit || undefined,
+          legacy_unit_label: poItem?.product?.unit_size || undefined,
           notes: record.notes || undefined,
         }],
       });

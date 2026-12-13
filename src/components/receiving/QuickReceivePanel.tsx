@@ -494,9 +494,11 @@ export default function QuickReceivePanel() {
             const match = request.matchResults.find((candidate) =>
               candidate.allocations.some((allocation) => allocation.po_item_id === item.po_item_id)
             );
+            const product = products.find(candidate => candidate.id === match?.product_id);
             return {
-              unit_size: receivingUnit(products.find(product => product.id === match?.product_id),
-                match?.allocations.find(a => a.po_item_id === item.po_item_id)?.unit_size) || undefined,
+              unit_size: match?.allocations.find(a => a.po_item_id === item.po_item_id)?.unit_size || undefined,
+              stock_unit: product?.inventory_unit || undefined,
+              legacy_unit_label: product?.unit_size || undefined,
               product_name: match?.product_name || 'Unknown',
               quantity_received: item.quantity,
               condition: item.condition,
