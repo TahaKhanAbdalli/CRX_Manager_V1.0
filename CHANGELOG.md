@@ -81,6 +81,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Add lender account numbers to Customer Setup (#3709)
 * Local test app: seed repairs drifted test logins (#3696)
 * Local test app: saved login for every role (#3691)
 * Local browser tests: write results outside the checkout (#3673)
