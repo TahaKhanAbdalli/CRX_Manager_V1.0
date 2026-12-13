@@ -21,6 +21,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* finish the rare lost-reply reassignment cases (#3689) (#3721)
 * keep board results on the chosen filter; recover a lost-reply reassignment (#3542, #3543) (#3690)
 * Step 0 uses PATH codex; build/hunt use the gate's Codex finder (#3693)
 * nine Sales Reports screen fixes (#3484 #3486 #3487 #3517-#3522) (#3686)
