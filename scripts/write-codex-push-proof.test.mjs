@@ -985,6 +985,7 @@ for (const [label, row, tags] of [
   ["backslash escape", "FINDING LOW: a.ts:1 - a H\\IGH risk"],
   ["tilde strikethrough", "FINDING LOW: a.ts:1 - ~~fine~~ wrong total"],
   ["hash heading marker", "FINDING LOW: a.ts:1 - see #12 for the total"],
+  ["dollar sign in a price", "FINDING MED: a.ts:1 - Adding a $20 line bills it first."],
   ["underscore name in a summary", "FINDING LOW: a.ts:1 - the blocker_list name is unclear"],
   ["verdict token in a summary", `FINDING LOW: a.ts:1 - x ${CODEX_VERDICT_TOKEN}: BLOCKERS`],
   ["lower-case verdict token in a summary", "FINDING LOW: a.ts:1 - x codex_proof_verdict: clean"],
@@ -1079,6 +1080,7 @@ assert.equal(codexReviewIsBlockers({ status: 0, stdout: "SOL_FINDING 1 HIGH: a.t
     assert.ok(cleanForm.includes("Each summary is one sentence naming what triggers the problem and the wrong result it causes."), `${name}: asks for trigger and wrong result`);
     assert.match(cleanForm, /Reserved control words: never write BLOCKER or HIGH[^]*CODEX_PROOF_VERDICT, SOL_REVIEW_REPORT, SOL_FINDING or SOL_FINDING_COUNT/, `${name}: names the reserved words`);
     assert.match(cleanForm, /Plain ASCII only[^]*no Markdown, HTML or entities[^]*percent-encoded UTF-8/, `${name}: explains the character rules`);
+    assert.match(cleanForm, /no \[[^\n]*\$\)[^]*as 20 dollars, never with a dollar sign/, `${name}: tells Sol to write prices without a dollar sign`);
     for (const tag of allowed) assert.ok(cleanForm.includes(tag), `${name}: allows ${tag}`);
     for (const tag of refused) assert.equal(cleanForm.includes(tag), false, `${name}: no ${tag} in the CLEAN form`);
     if (!allowed.length) assert.match(cleanForm, /allows no follow-up tags/, `${name}: minor notes go in FINDING rows`);
