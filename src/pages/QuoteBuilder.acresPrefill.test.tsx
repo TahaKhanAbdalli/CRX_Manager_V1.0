@@ -60,8 +60,8 @@ vi.mock('../components/quotes/QuoteCustomerChecks', async (importOriginal) => ({
 vi.mock('../lib/customerTier', () => ({ readAssignedTier: async () => 1 }));
 vi.mock('../components/ui/CommissionSplitEditor', () => ({ default: () => null }));
 vi.mock('../lib/quoteProductLine', async (importOriginal) => {
-  const { assignQuoteProduct } = await importOriginal<typeof import('../lib/quoteProductLine')>();
-  return { assignQuoteProduct: vi.fn(assignQuoteProduct) };
+  const actual = await importOriginal<typeof import('../lib/quoteProductLine')>();
+  return { ...actual, assignQuoteProduct: vi.fn(actual.assignQuoteProduct) };
 });
 
 import { assignQuoteProduct } from '../lib/quoteProductLine';
@@ -484,5 +484,112 @@ describe('QuoteBuilder — acres on a new line', () => {
     const picker = await screen.findByPlaceholderText('Search by name, SKU, category, or vendor...');
     fireEvent.keyDown(picker, { key: 'Escape' });
     await waitFor(() => expect(acres()).toEqual(['40']));
+  });
+});
+
+// PR 8 (B7, Mason 2026-12-08): switching a line's product loads the new product's default rate,
+// never the old typed one, and tells the rep what happened to the rate.
+describe('QuoteBuilder — rate after a product switch', () => {
+  const pint = { ...product, id: 'product-2', product_name: 'Beta Chem', rate_per_acre: 1, rate_unit: 'pt' };
+  const noRate = { ...product, id: 'product-3', product_name: 'Gamma Chem', rate_per_acre: null, rate_unit: null };
+
+  function renderSaved(item: Record<string, unknown> = savedItem) {
+    vi.clearAllMocks();
+    mockFrom.mockImplementation((table: string) => rowChain(
+      table === 'quotes' ? savedQuote : table === 'quote_sections' ? [savedSection] : table === 'quote_items' ? [item]
+        : table === 'customers' ? [customer] : table === 'products' ? [product, pint, noRate] : table === 'fields' ? [field] : [],
+    ));
+    mockRpc.mockImplementation((name: string) => Promise.resolve({ data: name === 'get_quote_versions' ? [] : null, error: null }));
+    const router = createMemoryRouter(
+      [{ path: '/quotes/:id/edit', element: <QuoteBuilder /> }],
+      { initialEntries: ['/quotes/quote-1/edit'] },
+    );
+    render(<RouterProvider router={router} />);
+  }
+
+  async function switchTo(name: string) {
+    fireEvent.click(screen.getAllByRole('button', { name: /Actions for line 1/ })[0]);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Change product' }));
+    const picker = await screen.findByPlaceholderText('Search by name, SKU, category, or vendor...');
+    fireEvent.click(within(picker.closest('[role="dialog"]') as HTMLElement).getByText(name));
+    await waitFor(() => expect(screen.queryByPlaceholderText('Search by name, SKU, category, or vendor...')).not.toBeInTheDocument());
+  }
+
+  const rateBox = () => screen.getAllByLabelText('Actual rate')[0] as HTMLInputElement;
+
+  it('loads the new default rate and says what changed; hidden in Customer view', { timeout: 20000 }, async () => {
+    renderSaved();
+    await waitFor(() => expect(rateBox().value).toBe('2'));
+    expect(screen.queryByText(/^Rate changed/)).not.toBeInTheDocument();
+    await switchTo('Beta Chem');
+    expect(rateBox().value).toBe('1');
+    expect(screen.getAllByText('Rate changed from 2 gal to 1 pt')[0]).toHaveAttribute('role', 'status');
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'More actions' })[0]);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Customer view (hide costs)' }));
+    await waitFor(() => expect(screen.queryByText('Rate changed from 2 gal to 1 pt')).not.toBeInTheDocument());
+  });
+
+  it('leaves the rate blank when the new product has none, clears the note on typing, and Save refuses a blank rate', { timeout: 20000 }, async () => {
+    renderSaved();
+    await waitFor(() => expect(rateBox().value).toBe('2'));
+    await switchTo('Gamma Chem');
+    expect(rateBox().value).toBe('');
+    expect(screen.getAllByText('Enter a rate for this product').length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByText('Save draft'));
+    const confirm = await screen.findByRole('button', { name: "Yes, they're right" }).catch(() => null);
+    if (confirm) fireEvent.click(confirm);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', '"Gamma Chem" in "Section 1" has acres but no rate. Both are required.'));
+    expect(mockRpc).not.toHaveBeenCalledWith('save_quote', expect.anything());
+
+    fireEvent.change(rateBox(), { target: { value: '3' } });
+    await waitFor(() => expect(screen.queryByText('Enter a rate for this product')).not.toBeInTheDocument());
+  });
+
+  it('re-picking the same product keeps a typed rate; the note describes the rate box; a quantity edit clears it', { timeout: 20000 }, async () => {
+    renderSaved();
+    await waitFor(() => expect(rateBox().value).toBe('2'));
+    fireEvent.change(rateBox(), { target: { value: '3' } });
+    await switchTo('Alpha Chem');
+    expect(rateBox().value).toBe('3');
+    expect(screen.queryByText(/^Rate changed/)).not.toBeInTheDocument();
+
+    // Back to the saved rate, then away and back: the quote matches what was saved again.
+    fireEvent.change(rateBox(), { target: { value: '2' } });
+    await switchTo('Beta Chem');
+    expect(rateBox()).toHaveAttribute('aria-describedby', screen.getAllByText('Rate changed from 2 gal to 1 pt')[0].id);
+    await switchTo('Alpha Chem');
+    expect(screen.getAllByText('Rate changed from 1 pt to 2 gal').length).toBeGreaterThan(0);
+
+    fireEvent.change(screen.getAllByLabelText('Quantity')[0], { target: { value: '150' } });
+    await waitFor(() => expect(screen.queryByText(/^Rate changed/)).not.toBeInTheDocument());
+  });
+
+  it('keeps a direct quantity on a repeat pick; a switch clears it and asks for a rate (#3563)', { timeout: 20000 }, async () => {
+    renderSaved({ ...savedItem, calc_mode: 'units_direct', total_units_needed: 77, price_per_unit: 8, price_override: 8, notes: 'Custom note' });
+    await waitFor(() => expect(acres()).toEqual(['80']));
+    await switchTo('Alpha Chem');
+    expect(screen.getAllByLabelText('Quantity')[0]).toHaveValue(77);
+    expect(screen.getAllByLabelText('Price per unit')[0]).toHaveValue(8);
+    expect(screen.getAllByText('Note: Custom note').length).toBeGreaterThan(0);
+    await switchTo('Gamma Chem');
+    expect(screen.getAllByText('Typed quantity cleared. Enter a rate for this product').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Entered by hand')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('Save draft'));
+    const confirm = await screen.findByRole('button', { name: "Yes, they're right" }).catch(() => null);
+    if (confirm) fireEvent.click(confirm);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', '"Gamma Chem" in "Section 1" has acres but no rate. Both are required.'));
+    expect(mockRpc).not.toHaveBeenCalledWith('save_quote', expect.anything());
+  });
+
+  it('a replacement with a default rate works a typed quantity out from rate and acres (#3563)', { timeout: 20000 }, async () => {
+    renderSaved({ ...savedItem, calc_mode: 'units_direct', total_units_needed: 10 });
+    await waitFor(() => expect(acres()).toEqual(['80']));
+    await switchTo('Beta Chem');
+    expect(screen.getAllByText('Typed quantity cleared. Quantity now uses 1 pt per acre').length).toBeGreaterThan(0);
+    expect(rateBox().value).toBe('1');
+    expect(screen.getAllByLabelText('Quantity')[0]).not.toHaveValue(10);
+    expect(screen.queryByText('Entered by hand')).not.toBeInTheDocument();
   });
 });

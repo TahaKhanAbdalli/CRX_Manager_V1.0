@@ -1,0 +1,16 @@
+# Quote product reselection contract
+
+The rep can reopen the product picker and select the line's current product without changing the quote. A typed rate keeps its unit, including an intentionally cleared unit. The price, note, quantity and acres confirmation stay as entered. Quote Builder already asks for an explicit unit on a rate-based line with a positive rate. A missing unit stops the editor before it calls Save. Selecting the same item no longer fills a blank rate or reapplies the catalog price or note.
+
+This extends B7 in `2026-12-07-quote-page-master-list.md`. A different product still loads its own default rate and unit together. The picker flags a change to a filled-in rate or asks for a rate when the replacement has no default. First assignment uses the catalog unit. When the catalog has no default rate, the initial pick keeps the draft number and takes the unit from the catalog, including a blank catalog unit that the rep must fill before saving. The picker still closes or advances according to Keep open.
+
+The picker reads the target line from the current screen in its synchronous click handler. Its one comparison decides whether to apply catalog fields and clear the saved line identity. A repeat pick skips both and preserves the acres confirmation and staff rate note. Keep open still advances the picker. The catalog assignment helper drops its same-product rate branch. Crop-program import uses that helper with a new empty line and supplies the program's rate and unit together.
+
+The current editor permissions, quote-save payload and server rules still apply. The `save_quote` entry in `20270407100000_booking_confidence_switch_on.sql` wraps the existing permission, concurrency and pricing enforcement. Price on save follows the current tier, explicit overrides and sent-price rules. A repeat pick keeps the explicit override and saved line identity available to the server. The missing-unit refusal is in the editor. The current RPC conversion fallback for an absent or unknown unit is outside this picker change.
+
+## Local proof
+
+- On 80 acres with a 1 Gal catalog rate at $7.25 per gallon, set 32 fl oz and save. Clear the unit, then try Save before and after picking the same product. Both attempts ask for a unit before calling `save_quote`. The stored quote stays at 20 Gal and $145. Restore fl oz, save, reload and check the stored line and a downloaded customer PDF.
+- Save a $6 override and a custom note on the same line, reload, repeat the pick and save. Check the quote is still $120 and the custom note survives. Repeat with an intentionally blank note and a populated catalog note. On the presented quote, revise and repeat the pick. Verify the saved line keeps its price, with no new price change entry.
+- Check a same-product pick on a manual-quantity line and with Keep open selected. The saved line stays intact and the extra empty line disappears when the picker closes.
+- In the assignment test, a draft with a weight unit takes the liquid product's own catalog unit on the first pick, including a blank catalog unit. Run the browser's first-pick, real-switch and no-default checks, including the refusal until the rep enters a complete rate. Verify the corrected quote can create a local booking at the displayed quantity and price.
