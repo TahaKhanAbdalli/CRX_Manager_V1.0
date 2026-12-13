@@ -7,7 +7,7 @@ export interface ReleaseNotes {
 
 export const releaseNotes: ReleaseNotes = {
   "version": "0.4.0",
-  "date": "2026-12-13",
+  "date": "2026-12-14",
   "items": [
     "Nothing in the app. Only local test tooling changes.",
     "Example from the local browser test (Burndown, 7 acres each line):",

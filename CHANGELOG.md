@@ -2,9 +2,10 @@
 
 Releases of CRX Manager, newest first.
 
-## v0.4.0 (2026-12-13)
+## v0.4.0 (2026-12-14)
 
 #### ✨ New Features
+* staging-only target with a production lockout (#3688)
 * picker filters and Show more, below-section note, blank note hides Reset - PR 9 (#3568)
 * a switched product loads its own rate and says so (PR 8, B7) (#3567)
 * add a saved crop program to a quote as Just quoting sections (#3507)
@@ -20,6 +21,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* nine Sales Reports screen fixes (#3484 #3486 #3487 #3517-#3522) (#3686)
 * tell Sol to write money without a dollar sign (#3670)
 * searching a workflow run log is not the command it names (#3528)
 * a relinked product never keeps the old rate number (#3537) (#3549)
