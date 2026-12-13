@@ -115,7 +115,7 @@ import Switch from '../components/ui/Switch';
 import TransactionThread from '../components/ui/TransactionThread';
 import ActionMenu, { type ActionMenuItem } from '../components/ui/ActionMenu';
 import { useIsBelowXl, useIsPhone } from '../hooks/useIsPhone';
-import { lineNeedsRemoveConfirm, primaryAction, removeSectionMessage, sectionNeedsRemoveConfirm, todaysPricesMessage } from '../lib/quoteBuilderView';
+import { lineNeedsRemoveConfirm, primaryAction, removeSectionMessage, sectionDrawnBlockReason, sectionNeedsRemoveConfirm, todaysPricesMessage } from '../lib/quoteBuilderView';
 import { formatChargedOn } from '../lib/lastChargedPrices';
 import { quoteBadgeVariant, quoteStatusLabel } from '../lib/quoteStatusLabel';
 import CommissionSplitEditor from '../components/ui/CommissionSplitEditor';
@@ -1255,6 +1255,15 @@ export default function QuoteBuilder() {
     })();
     return () => { cancelled = true; };
   }, [isEditing, quoteId, currentStatus, bookingSettlementAttempt]);
+  // #3662: each drawn product with its name and unit, once per balance read (Remove section reads it per section).
+  const drawnProducts = useMemo(() => {
+    if (!bookingSettlement?.lines) return null;
+    const catalog = new Map(products.map((prod) => [prod.id, prod]));
+    return bookingSettlement.lines.map((line) => {
+      const product = catalog.get(line.product_id);
+      return { product_id: line.product_id, name: product?.product_name || line.product_name || 'Unknown product', unit: product?.inventory_unit ?? null, drawn: Number(line.drawn_qty) || 0 };
+    });
+  }, [bookingSettlement, products]);
 
   // Item 11 (Mason 2026-10-26): a rep is told when a line's cost has gone up since it was quoted,
   // as yes/no flags only (20261030090000); admins see the costs themselves (QuoteLineCost).
@@ -2501,24 +2510,35 @@ export default function QuoteBuilder() {
   };
 
   // B3 (PR 1): the section locks Duplicate and Move use, then any job, cancelled too: save_quote refuses dropping its
-  // section (SECTION_HAS_JOB). A new, untouched section goes at once.
+  // section (SECTION_HAS_JOB). #3662: then a booked product the other sections no longer cover (BOOKING_OVERDRAWN).
+  // Until the booking balance loads (or if it fails), Save's own refusal is the backstop.
+  const removeSectionLines = (sec: LocalSection) => sec.items.map((item) => ({ product_id: item.product_id || null, units: item.total_units_needed }));
   const removeSectionBlockedReason = (sec: LocalSection) => {
     const job = sec.id ? sectionJobs[sec.id] : undefined;
-    return passLockReason ?? (job ? `Job ${job.job_number} was scheduled from this section, so it stays on this quote.` : null);
+    if (passLockReason) return passLockReason;
+    if (job) return `Job ${job.job_number} was scheduled from this section, so it stays on this quote.`;
+    if (!isEditing || !(currentStatus === 'sent' || currentStatus === 'revised') || !drawnProducts) return null;
+    return sectionDrawnBlockReason({
+      section: removeSectionLines(sec),
+      others: sections.filter((other) => other._key !== sec._key).flatMap(removeSectionLines),
+      // A product deactivated since is missing from the active catalog; the section's own line still carries its unit.
+      drawn: drawnProducts.map((d) => (d.unit ? d : { ...d, unit: sec.items.find((item) => item.product_id === d.product_id)?.product?.inventory_unit ?? null })),
+    });
   };
+  // A new, untouched section goes at once; the menu shows "Remove section…" exactly when an allowed removal asks.
+  const removeSectionAsks = (sec: LocalSection) => sectionNeedsRemoveConfirm({
+    saved: !!sec.id,
+    name: sec.section_name,
+    anyLineNeedsConfirm: sec.items.some((item) => lineNeedsRemoveConfirm({ product_id: item.product_id || null, units_needed: item.total_units_needed, edited: hasUserEnteredItemValues(item) })),
+    notes: [sec.section_notes, sec.section_header_notes],
+    fieldId: sec.field_id,
+    neededBy: sec.needed_by_date,
+    timing: sec.timing ?? null,
+    confidence: sec.confidence ?? null,
+  });
   const requestRemoveSection = (sec: LocalSection) => {
     if (removeSectionBlockedReason(sec)) return;
-    const asks = sectionNeedsRemoveConfirm({
-      saved: !!sec.id,
-      name: sec.section_name,
-      anyLineNeedsConfirm: sec.items.some((item) => lineNeedsRemoveConfirm({ product_id: item.product_id || null, units_needed: item.total_units_needed, edited: hasUserEnteredItemValues(item) })),
-      notes: [sec.section_notes, sec.section_header_notes],
-      fieldId: sec.field_id,
-      neededBy: sec.needed_by_date,
-      timing: sec.timing ?? null,
-      confidence: sec.confidence ?? null,
-    });
-    if (asks) setRemoveSectionTarget(sec._key);
+    if (removeSectionAsks(sec)) setRemoveSectionTarget(sec._key);
     else removeSectionKeepFocus(sec._key);
   };
   // The menu button that removed it goes with the section: keep keyboard focus on a neighbour (Luna, PR 1).
@@ -6215,8 +6235,12 @@ export default function QuoteBuilder() {
                   { id: 'move-section-down', label: 'Move down', icon: <ArrowDown className="w-4 h-4" />, onAction: () => moveSectionBy(sec._key, 'down'),
                     disabled: !!moveReason('down'), disabledReason: moveReason('down') ?? undefined },
                   ...(sections.length > 1
-                    ? [{ id: 'remove-section', label: 'Remove section', icon: <Trash2 className="w-4 h-4" />, danger: true, onAction: () => requestRemoveSection(sec),
-                      disabled: !!removeSectionBlockedReason(sec), disabledReason: removeSectionBlockedReason(sec) ?? undefined }]
+                    ? (() => {
+                      const blocked = removeSectionBlockedReason(sec);
+                      // The dots promise a question; a greyed-out item opens none.
+                      return [{ id: 'remove-section', label: !blocked && removeSectionAsks(sec) ? 'Remove section…' : 'Remove section', icon: <Trash2 className="w-4 h-4" />, danger: true, onAction: () => requestRemoveSection(sec),
+                        disabled: !!blocked, disabledReason: blocked ?? undefined }];
+                    })()
                     : []),
                 ]}
               />
@@ -7366,7 +7390,9 @@ export default function QuoteBuilder() {
               name: target.section_name,
               lineCount: passLineCount(target.items),
               booked: !!target.id && (currentStatus === 'sent' || currentStatus === 'revised'),
-              firm: target.confidence_loaded === 'firm',
+              // Held now: the same per-product match the section's "Held for this booking" line uses.
+              held: target.confidence_loaded === 'firm'
+                && target.items.some((item) => !!item.product_id && activePlannedHolds.some((hold) => hold.product_id === item.product_id)),
             })}
             confirmLabel="Remove section"
             cancelLabel="Keep section"

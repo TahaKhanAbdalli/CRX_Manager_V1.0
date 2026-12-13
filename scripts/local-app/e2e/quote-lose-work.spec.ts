@@ -1,5 +1,5 @@
 // Quote Page Upgrades PR 1 ("stop reps losing work": B3, B4), browser proof on the local test database.
-// Contract: docs/plans/2026-12-13-quote-pr1-lose-work-CONTRACT.md.
+// Contract: docs/plans/2026-12-13-quote-pr1-lose-work-CONTRACT.md; #3662: docs/plans/2026-12-13-quote-3662-remove-section-drawn-CONTRACT.md.
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { localSql } from './local-db';
@@ -8,7 +8,7 @@ const run = randomUUID().slice(0, 8);
 const customerId = randomUUID();
 const farm = `Lose Work Farm ${run}`;
 const product = (key: string) => ({ id: randomUUID(), name: `LoseWork ${key} ${run}` });
-const P = { a: product('Alpha'), b: product('Beta'), rate: product('Rate'), hold: product('Hold') };
+const P = { a: product('Alpha'), b: product('Beta'), rate: product('Rate'), hold: product('Hold'), drawn: product('Drawn') };
 type Product = typeof P.a;
 let adminId: string;
 
@@ -109,7 +109,7 @@ test('B3: Remove section asks with the name and line count, Keep loses nothing, 
   await addSection(page, 'Burndown');
   await addLine(page, P.a, { first: true, qty: 4 });
 
-  await (await sectionMenu(page, 'Pre-emerge corn')).getByRole('menuitem', { name: 'Remove section' }).click();
+  await (await sectionMenu(page, 'Pre-emerge corn')).getByRole('menuitem', { name: 'Remove section…' }).click();
   await expect(removeDialog(page)).toContainText('Remove section "Pre-emerge corn" and its 2 lines?');
   await expect(removeDialog(page)).not.toContainText('booked');
   await shot(page, 'b3-remove-section-asks');
@@ -121,11 +121,11 @@ test('B3: Remove section asks with the name and line count, Keep loses nothing, 
   // A new section nobody touched goes without a question, as a blank line does.
   await addSection(page);
   await expectNames(page, ['Pre-emerge corn', 'Burndown', 'Section 3']);
-  await (await sectionMenu(page, 'Section 3')).getByRole('menuitem', { name: 'Remove section' }).click();
+  await (await sectionMenu(page, 'Section 3')).getByRole('menuitem', { name: 'Remove section', exact: true }).click();
   await expectNames(page, ['Pre-emerge corn', 'Burndown']);
   await expect(removeDialog(page)).toHaveCount(0);
 
-  await (await sectionMenu(page, 'Pre-emerge corn')).getByRole('menuitem', { name: 'Remove section' }).click();
+  await (await sectionMenu(page, 'Pre-emerge corn')).getByRole('menuitem', { name: 'Remove section…' }).click();
   await removeDialog(page).getByRole('button', { name: 'Remove section' }).click();
   await expectNames(page, ['Burndown']);
 });
@@ -167,17 +167,75 @@ test('B3: a job section cannot be removed; a booked Firm section says what savin
   await expect(send).toBeHidden();
   await page.getByRole('button', { name: 'Revise quote', exact: true }).click();
   await expect.poll(() => localSql(`SELECT status FROM public.quotes WHERE id = '${booked}'`)).toBe('revised');
-  await (await sectionMenu(page, 'Firm pass')).getByRole('menuitem', { name: 'Remove section' }).click();
+  // #3662: the stock clause needs a hold right now; the section card shows it once the holds read answers.
+  await expect(page.getByRole('group', { name: 'Firm pass' }).getByText(/Held for this booking/)).toBeVisible();
+  await (await sectionMenu(page, 'Firm pass')).getByRole('menuitem', { name: 'Remove section…' }).click();
   await expect(removeDialog(page)).toContainText('Remove section "Firm pass" and its 1 line? This quote is booked. '
     + "Saving takes these lines off the grower's booking and lets go of the stock held for it. "
     + 'If some was already drawn, Save may refuse and say why.');
   await shot(page, 'b3-booked-firm-warning');
   await removeDialog(page).getByRole('button', { name: 'Keep section' }).click();
-  await (await sectionMenu(page, 'Maybe pass')).getByRole('menuitem', { name: 'Remove section' }).click();
+  await (await sectionMenu(page, 'Maybe pass')).getByRole('menuitem', { name: 'Remove section…' }).click();
   await expect(removeDialog(page)).toContainText('This quote is booked.');
   await expect(removeDialog(page)).not.toContainText('stock');
   await removeDialog(page).getByRole('button', { name: 'Keep section' }).click();
   await expectNames(page, ['Firm pass', 'Maybe pass']);
+});
+
+test('#3662: Remove section is greyed out when the other sections would book less than was drawn, and allowed when another covers it', async ({ page }) => {
+  test.setTimeout(180_000);
+  await startDraft(page);
+  // Maybe sections: booked without holding stock, so no Just-quoting question at send.
+  await names(page).first().fill('Drawn pass');
+  await addLine(page, P.drawn, { first: true, qty: 4 });
+  await level(page, 'Maybe').last().click();
+  await addSection(page, 'Cover pass');
+  await addLine(page, P.drawn, { first: true, qty: 4 });
+  await level(page, 'Maybe').last().click();
+  await addSection(page, 'Other pass');
+  await addLine(page, P.b, { first: true, qty: 2 });
+  await level(page, 'Maybe').last().click();
+  const booked = await save(page);
+  localSql(`UPDATE public.quote_sections SET needed_by_date = (now() AT TIME ZONE 'America/Chicago')::date + 10 WHERE quote_id = '${booked}'`);
+  await page.reload();
+  await page.getByRole('button', { name: 'Preview & send', exact: true }).click();
+  const send = page.getByRole('dialog', { name: 'Preview and send' });
+  await send.getByRole('button', { name: 'Mark as presented', exact: true }).click();
+  await expect(send).toBeHidden();
+  await page.getByRole('button', { name: 'Revise quote', exact: true }).click();
+  await expect.poll(() => localSql(`SELECT status FROM public.quotes WHERE id = '${booked}'`)).toBe('revised');
+  // Test data: 6 Gal drawn of the 8 booked. (A real draw goes through draw_down_quote; only the drawn figure matters here.)
+  const setDrawn = (qty: number) => localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+    DELETE FROM public.quote_product_draws WHERE quote_id = '${booked}';
+    INSERT INTO public.quote_product_draws (quote_id, product_id, quantity_drawn) VALUES ('${booked}', '${P.drawn.id}', ${qty});
+    COMMIT;`);
+  setDrawn(6);
+  await page.reload();
+  // The balance card has loaded the drawn amount.
+  await expect(page.getByText('Left to draw').first()).toBeVisible();
+  let menu = await sectionMenu(page, 'Drawn pass');
+  await expect(menu.getByRole('menuitem', { name: 'Remove section', exact: true })).toHaveAttribute('aria-disabled', 'true');
+  await expect(menu.getByText(`6 Gal of ${P.drawn.name} was already drawn from this booking, so this section stays.`)).toBeVisible();
+  await shot(page, '3662-drawn-section-greyed');
+  await closeMenu(page);
+  // A section that books none of the drawn product can still go.
+  menu = await sectionMenu(page, 'Other pass');
+  await expect(menu.getByRole('menuitem', { name: 'Remove section…' })).not.toHaveAttribute('aria-disabled', 'true');
+  await closeMenu(page);
+
+  // 4 Gal drawn: the other section's 4 Gal covers it, so Remove stays allowed.
+  setDrawn(4);
+  await page.reload();
+  await expect(page.getByText('Left to draw').first()).toBeVisible();
+  menu = await sectionMenu(page, 'Drawn pass');
+  await expect(menu.getByRole('menuitem', { name: 'Remove section…' })).not.toHaveAttribute('aria-disabled', 'true');
+  await menu.getByRole('menuitem', { name: 'Remove section…' }).click();
+  await expect(removeDialog(page)).toContainText('Remove section "Drawn pass" and its 1 line? This quote is booked.');
+  await shot(page, '3662-covered-section-asks');
+  await removeDialog(page).getByRole('button', { name: 'Remove section', exact: true }).click();
+  await expectNames(page, ['Cover pass', 'Other pass']);
+  // Keyboard focus lands on the neighbouring section card.
+  await expect(page.getByRole('group', { name: 'Cover pass' })).toBeFocused();
 });
 
 test('B4: Save as template and Roll over refuse with unsaved edits and while saving, and copy the on-screen rate after Save', async ({ page }) => {
@@ -189,9 +247,12 @@ test('B4: Save as template and Roll over refuse with unsaved edits and while sav
   const rate = page.getByLabel('Actual rate', { exact: true });
   await expect(rate).toHaveValue('2');
   const id = await save(page);
+  // The first save moves to the saved quote's page and reloads it; typing before that settles can be overwritten (#3672).
+  await page.waitForLoadState('networkidle');
 
   // Rate 2 is saved; 5 is only on screen.
   await rate.fill('5');
+  await expect(saveDraft(page)).toBeEnabled();
   let menu = await moreMenu(page);
   for (const name of [/Save as template/, /Roll over to next season/]) {
     await expect(menu.getByRole('menuitem', { name })).toHaveAttribute('aria-disabled', 'true');
