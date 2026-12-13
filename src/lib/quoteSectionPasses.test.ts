@@ -257,6 +257,7 @@ describe('pass $/acre', () => {
     expect(passPerAcre([priced({ acres: 100, total_price: 1000.01 }), priced({ acres: 100, total_price: 234.55 })], none))
       .toEqual({ kind: 'per_acre', dollars: 12.35 });
     expect(passPerAcre([priced({ acres: 8, total_price: 1 })], none)).toEqual({ kind: 'per_acre', dollars: 0.13 });
+    expect(passPerAcre([priced({ acres: 2, total_price: 0.29 })], none)).toEqual({ kind: 'per_acre', dollars: 0.15 });
     // A float trap: 2.01 / 2 is 1.0049999... in binary, so plain Math.round gives 1.00.
     expect(passPerAcre([priced({ acres: 2, total_price: 2.01 })], none)).toEqual({ kind: 'per_acre', dollars: 1.01 });
     // Summed in cents, not floats: 0.1 + 0.2 + 0.7 is exactly 1.00.

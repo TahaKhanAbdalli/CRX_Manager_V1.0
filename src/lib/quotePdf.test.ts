@@ -70,6 +70,7 @@ vi.mock('./companyInfoForPdf', () => ({ loadCompanyInfoForPdf: companyInfo.load 
 
 import { DEFAULT_COMPANY_INFO } from './companyInfo';
 import { generateQuotePdf, downloadQuotePdf } from './quotePdf';
+import { PER_ACRE_LAYOUT } from './quotePdfLayout';
 
 companyInfo.load.mockResolvedValue(DEFAULT_COMPANY_INFO);
 
@@ -466,6 +467,70 @@ describe('generateQuotePdf', () => {
         expect(pageText).toContain('Quote valid until the date shown above. Prices and availability are subject to change due to manufacturer price increases, supply shortages or freight changes until the order is confirmed.');
       }
     });
+  });
+});
+
+describe('pass $/acre and the Per Acre layout (PR 10)', () => {
+  beforeEach(resetDoc);
+
+  const PROGRAM_DETAIL = ['product', 'notes', 'sug_rate', 'actual_rate', 'acres', 'qty', 'price_unit', 'price_per_acre'];
+  const SUMMARY = ['product', 'qty', 'total_price'];
+  const line = (total_price: number, acres = 100) => ({ ...makeQuoteData().sections[0].items[0], total_price, acres });
+  const burndown = { section_name: 'Burndown', per_acre: 12.35, items: [line(800), line(434.56)] };
+  const mixed = { section_name: 'Post-emerge corn', items: [line(600), line(240, 80)] };
+  const data = makeQuoteData({
+    sections: [burndown, mixed],
+    totals: { totalPrice: 2074.56, totalCost: 1500, totalProfit: 574.56, avgMargin: 27.7 },
+  });
+  const printedText = () => drawnText.map((d) => d.text).flat().map(String);
+
+  it.each([
+    ['Per Acre', [...PER_ACRE_LAYOUT.columns]],
+    ['Program Detail', PROGRAM_DETAIL],
+  ])('%s prints the pass $/acre on its section line and in the totals box', async (_name, columns) => {
+    await generateQuotePdf(data, columns);
+    const text = printedText();
+    expect(text).toContain('Section total: $1,234.56  ·  $12.35 per acre');
+    expect(text).toContain('Burndown ($12.35/acre)');
+    // A mixed-acre pass prints its total only.
+    expect(text).toContain('Section total: $840.00');
+    expect(text).toContain('Post-emerge corn');
+    expect(text.some((t) => /Post-emerge corn \(|Mixed acres/.test(t))).toBe(false);
+  });
+
+  it.each([
+    ['Summary', SUMMARY],
+    ['the default columns', undefined],
+    ['custom columns without $/Acre', ['product', 'acres', 'total_price']],
+  ])('%s never prints a pass $/acre', async (_name, columns) => {
+    await generateQuotePdf(data, columns);
+    const text = printedText();
+    expect(text).toContain('Section total: $1,234.56');
+    expect(text).toContain('Burndown');
+    expect(text.some((t) => /per acre|\/acre/.test(t))).toBe(false);
+  });
+
+  it('Per Acre has the agreed columns, in order', async () => {
+    expect(PER_ACRE_LAYOUT.template_name).toBe('Per Acre');
+    await generateQuotePdf(data, [...PER_ACRE_LAYOUT.columns]);
+    const autoTable = (await import('jspdf-autotable')).default as unknown as ReturnType<typeof vi.fn>;
+    const head = (autoTable.mock.calls[0][1] as { head: { content: string }[][] }).head[0].map((c) => c.content);
+    expect(head).toEqual(['Product', 'Rate', 'Acres', '$/Acre', 'Total']);
+  });
+
+  it('sums a section total line by line in whole cents, as the screen does (0.125 + 0.125 = 0.26, not 0.25)', async () => {
+    await generateQuotePdf(makeQuoteData({ sections: [{ section_name: 'Tiny', items: [line(0.125), line(0.125)] }] }), [...PER_ACRE_LAYOUT.columns]);
+    expect(printedText()).toContain('Section total: $0.26');
+  });
+
+  it('keeps the quote total, the notes and the disclaimer, and never prints cost or margin', async () => {
+    await generateQuotePdf(data, [...PER_ACRE_LAYOUT.columns]);
+    const printed = [...printedText(), ...(await allPrintedStrings())].join(' | ');
+    expect(printed).toContain('$2,074.56');
+    expect(printed).toContain('Spring application package');
+    expect(printed).toContain('Prices valid for 30 days');
+    expect(printed).toContain('Quote valid until the date shown above.');
+    for (const hidden of ['$1,500.00', '$574.56', '27.7', 'Cost', 'Margin', 'Profit']) expect(printed).not.toContain(hidden);
   });
 });
 

@@ -16,7 +16,7 @@ import { COMPANY_WEBSITE } from './companyInfo';
 import { drawCompanyBlock, drawPageFooters, loadLogoDrawer } from './pdfBrand';
 import { loadCompanyInfoForPdf } from './companyInfoForPdf';
 import { formatUSD as fmt } from './money';
-import type { CalcMode } from './quoteCalc';
+import { exactRound2, type CalcMode } from './quoteCalc';
 
 
 type AutoTableColumnStyle = {
@@ -30,6 +30,8 @@ interface PdfQuoteSection {
   section_name: string;
   section_notes?: string;
   section_header_notes?: string;
+  /** F2 (PR 10): the pass's selling $/acre from the screen's own rule; absent when mixed, incomplete or blank. */
+  per_acre?: number;
   items: PdfQuoteItem[];
 }
 
@@ -64,11 +66,9 @@ interface PdfQuoteData {
   header_notes?: string;
   footer_notes?: string;
   sections: PdfQuoteSection[];
+  // Selling total only: cost, profit and margin never reach a customer document (PR 10).
   totals: {
     totalPrice: number;
-    totalCost: number;
-    totalProfit: number;
-    avgMargin: number;
   };
 }
 
@@ -102,6 +102,16 @@ function quoteDetails(data: PdfQuoteData): [string, string][] {
     ['Valid until', new Date(data.expires_at).toLocaleDateString()],
     ['Prepared by', data.sales_rep_name],
   ];
+}
+
+// Summed in whole cents, as the screen's pass total (computeQuoteTotals), so it matches the $/acre's dividend.
+function sectionTotal(section: PdfQuoteSection): number {
+  return section.items.reduce((cents, item) => cents + Math.round(exactRound2([item.total_price]) * 100), 0) / 100;
+}
+
+// F2 (PR 10, Mason 2026-12-13): the pass $/acre prints only on layouts showing the $/Acre column.
+function pdfPassRate(section: PdfQuoteSection, activeCols: string[]): number | null {
+  return activeCols.includes('price_per_acre') && section.per_acre != null ? section.per_acre : null;
 }
 
 export async function generateQuotePdf(data: PdfQuoteData, columns?: string[]) {
@@ -230,7 +240,6 @@ export async function generateQuotePdf(data: PdfQuoteData, columns?: string[]) {
     content: PDF_COLUMN_DEFS[c].label,
     styles: { halign: colStyles[i]?.halign ?? ('left' as const) },
   }));
-  const sectionTotal = (section: PdfQuoteSection) => section.items.reduce((sum, item) => sum + item.total_price, 0);
 
   for (const section of data.sections) {
     // The section needs room for its title, table heading and a row
@@ -275,7 +284,8 @@ export async function generateQuotePdf(data: PdfQuoteData, columns?: string[]) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.25);
     doc.setTextColor(...QUOTE_TEXT);
-    doc.text(`Section total: ${fmt(sectionTotal(section))}`, pageW - margin - 4.5, y + 11, { align: 'right' });
+    const rate = pdfPassRate(section, activeCols);
+    doc.text(`Section total: ${fmt(sectionTotal(section))}${rate != null ? `  ·  ${fmt(rate)} per acre` : ''}`, pageW - margin - 4.5, y + 11, { align: 'right' });
     y += 16;
 
     if (section.section_notes) {
@@ -292,7 +302,9 @@ export async function generateQuotePdf(data: PdfQuoteData, columns?: string[]) {
   doc.setFont('helvetica', 'normal');
   const totalsRows = data.sections.map((section) => {
     const amount = fmt(sectionTotal(section));
-    const labelLines = doc.splitTextToSize(section.section_name, QUOTE_TOTALS_WIDTH - doc.getTextWidth(amount) - 9) as string[];
+    const rate = pdfPassRate(section, activeCols);
+    const label = rate != null ? [section.section_name, `(${fmt(rate)}/acre)`].filter(Boolean).join(' ') : section.section_name;
+    const labelLines = doc.splitTextToSize(label, QUOTE_TOTALS_WIDTH - doc.getTextWidth(amount) - 9) as string[];
     return { labelLines, amount };
   });
   const totalsH = totalsRows.reduce((h, r) => h + r.labelLines.length * 12, 0) + 40;
@@ -306,7 +318,8 @@ export async function generateQuotePdf(data: PdfQuoteData, columns?: string[]) {
   for (const { labelLines, amount } of totalsRows) {
     // Totals taller than a page carry on over the next one.
     if (y + labelLines.length * 12 > pageBottom) newPage();
-    doc.text(labelLines, totalsX, y + 10);
+    // Wrapped lines use the row's 12 pt spacing.
+    doc.text(labelLines, totalsX, y + 10, { lineHeightFactor: 12 / 8.25 });
     doc.text(amount, pageW - margin, y + 10, { align: 'right' });
     y += labelLines.length * 12;
   }

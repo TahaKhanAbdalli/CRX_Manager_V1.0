@@ -7589,6 +7589,66 @@ describe('QuoteBuilder', () => {
       );
     });
 
+    it('PR 10: Per Acre is in the layout list, and preview and email print the screen pass $/acre with no cost', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      const quote = { ...fixture.quote, status: 'sent' };
+      // 2 gal at $10 over 8 acres: $20.00 / 8 = $2.50 per acre.
+      const item = { ...fixture.item, acres: 8, price_per_acre: 2.5 };
+      let quoteReads = 0;
+      mockFrom.mockImplementation((table: string) => buildChain({
+        data: table === 'quotes'
+          ? (++quoteReads <= 2 ? quote : { ...quote, row_version: 8 })
+          : table === 'quote_sections' ? [fixture.section]
+            : table === 'quote_items' ? [item]
+              : table === 'customers' ? [QUOTE_FIXTURE_CUSTOMER]
+                : table === 'products' ? [fixture.product] : [],
+        error: null,
+      }));
+      mockRpc.mockImplementation((name: string) => Promise.resolve(
+        name === 'create_quote_version'
+          ? { data: { version_number: 2, status: 'created', row_version: 8 }, error: null }
+          : { data: null, error: null },
+      ));
+      renderQuoteBuilder(quote.id);
+      const perAcre = ['product', 'actual_rate', 'acres', 'price_per_acre', 'total_price'];
+      const dialog = await openPreview();
+      fireEvent.click(within(dialog).getByRole('button', { name: /PDF layout/ }));
+      fireEvent.click(await screen.findByRole('option', { name: 'Per Acre' }));
+      await waitFor(() => expect(mockGenerateQuotePdf).toHaveBeenLastCalledWith(expect.anything(), perAcre));
+      const pdfOf = (call: unknown) => (call as [{ sections: Array<{ per_acre?: number; items: Array<{ price_per_acre?: number }> }>; totals: Record<string, number> }])[0];
+      const preview = pdfOf(mockGenerateQuotePdf.mock.calls.at(-1));
+      expect(preview.sections[0].per_acre).toBe(2.5);
+      expect(preview.sections[0].items[0].price_per_acre).toBe(2.5);
+      expect(preview.totals).toEqual({ totalPrice: 20 });
+
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Email to grower' }));
+      await waitFor(() => expect(mockSendEmail).toHaveBeenCalledTimes(1));
+      expect((mockGenerateQuotePdf.mock.calls.at(-1) as unknown as [unknown, string[]])[1]).toEqual(perAcre);
+      const emailed = pdfOf(mockGenerateQuotePdf.mock.calls.at(-1));
+      expect(emailed.sections[0].per_acre).toBe(2.5);
+      expect(emailed.totals).toEqual({ totalPrice: 20 });
+      expect(emailed).toEqual(expect.objectContaining({ created_at: RECENT_QUOTE_CREATED_AT, expires_at: new Date(2026, 10, 25).toISOString() }));
+    });
+
+    it('PR 10: a pass with no acres gets no pass $/acre, and a line with no acres no $/acre', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      // A typed-quantity line whose stored $/acre outlived its acres.
+      const item = { ...fixture.item, acres: null, price_per_acre: 2.5 };
+      mockFrom.mockImplementation((table: string) => buildChain({
+        data: table === 'quotes' ? fixture.quote
+          : table === 'quote_sections' ? [fixture.section]
+            : table === 'quote_items' ? [item]
+              : table === 'customers' ? [QUOTE_FIXTURE_CUSTOMER]
+                : table === 'products' ? [fixture.product] : [],
+        error: null,
+      }));
+      renderQuoteBuilder(fixture.quote.id);
+      await openPreview();
+      const pdf = (mockGenerateQuotePdf.mock.calls.at(-1) as unknown as [{ sections: Array<{ per_acre?: number; items: Array<{ price_per_acre?: number }> }> }])[0];
+      expect(pdf.sections[0].per_acre).toBeUndefined();
+      expect(pdf.sections[0].items[0].price_per_acre).toBeUndefined();
+    });
+
     describe('preview rebuilds', () => {
       const tagged = (tag: string) => ({ output: () => Object.assign(new Blob([tag]), { tag }) });
       const deferred = () => {
@@ -7831,6 +7891,89 @@ describe('QuoteBuilder', () => {
       } finally {
         view.unmount();
         mockNavigate.mockReset();
+        router.dispose();
+      }
+    });
+
+    it('a new quote saved from the preview keeps the built-in Per Acre layout picked there (PR 10)', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      const tpl = (id: string, name: string, columns: string[], isDefault: boolean) => ({
+        id, template_name: name, columns, is_default: isDefault, is_system: true, created_by: null,
+        created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+      });
+      const templates = [tpl('tpl-default', 'Standard', ['product', 'qty', 'price_unit', 'total_price'], true),
+        tpl('tpl-no-prices', 'No prices', ['product', 'qty'], false)];
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? { ...fixture.quote, customer: QUOTE_FIXTURE_CUSTOMER }
+        : table === 'quote_sections' ? [fixture.section] : table === 'quote_items' ? [fixture.item]
+          : table === 'quote_pdf_templates' ? templates
+            : table === 'products' ? [fixture.product] : table === 'customers' ? [{ ...QUOTE_FIXTURE_CUSTOMER, default_commission_split: { splits: [] } }] : [], error: null }));
+      mockRpc.mockImplementation((name: string) => Promise.resolve({ data: name === 'save_quote'
+        ? { quote_id: fixture.quote.id, row_version: 7, item_ids: {} }
+        : name === 'generate_quote_number' ? 'Q-new-layout' : null, error: null }));
+      const router = createMemoryRouter([{ path: '/quotes/new', element: <QuoteBuilder /> },
+        { path: '/quotes/:id', element: <QuoteBuilder /> }], { initialEntries: ['/quotes/new'] });
+      mockNavigate.mockImplementation((path: string) => { void router.navigate(path); });
+      const view = render(<RouterProvider router={router} />);
+      try {
+        fireEvent.change(await screen.findByRole('combobox', { name: 'Customer' }), { target: { value: 'Farm' } });
+        fireEvent.click(await screen.findByRole('option', { name: /Farm/ }));
+        fireEvent.click(screen.getByRole('button', { name: 'Add one' }));
+        fireEvent.click(screen.getByRole('button', { name: /Select product/i }));
+        const picker = await screen.findByPlaceholderText('Search by name, SKU, category, or vendor...');
+        fireEvent.click(within(picker.closest('[role="dialog"]') as HTMLElement).getAllByText(fixture.product.product_name).slice(-1)[0]);
+        fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: '2' } });
+        const dialog = await openPreview();
+        fireEvent.click(within(dialog).getByRole('button', { name: /PDF layout/ }));
+        fireEvent.click(await screen.findByRole('option', { name: 'Per Acre' }));
+        await waitFor(() => expect(within(dialog).getByRole('button', { name: /PDF layout/ })).toHaveTextContent('Per Acre'));
+
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Save quote' }));
+        await waitFor(() => expect(router.state.location.pathname).toBe(`/quotes/${fixture.quote.id}`));
+        await screen.findByRole('heading', { level: 1, name: fixture.quote.quote_number });
+        const reopened = await screen.findByRole('dialog', { name: 'Preview and send' });
+        await waitFor(() => expect(within(reopened).getByRole('button', { name: 'Email to grower' })).toBeEnabled());
+        // The saved page reloads the saved layouts but keeps the built-in one picked.
+        expect(within(reopened).getByRole('button', { name: /PDF layout/ })).toHaveTextContent('Per Acre');
+        await waitFor(() => expect(mockGenerateQuotePdf).toHaveBeenLastCalledWith(expect.anything(), ['product', 'actual_rate', 'acres', 'price_per_acre', 'total_price']));
+      } finally {
+        view.unmount();
+        mockNavigate.mockReset();
+        router.dispose();
+      }
+    });
+
+    it('Per Acre picked while the saved layouts are still loading stays picked when they arrive (PR 10)', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      let releaseLayouts: (value: { data: unknown[]; error: null }) => void = () => undefined;
+      const layoutsReply = new Promise<{ data: unknown[]; error: null }>((resolve) => { releaseLayouts = resolve; });
+      mockFrom.mockImplementation((table: string) => (table === 'quote_pdf_templates'
+        ? { select: () => ({ order: () => layoutsReply }) }
+        : buildChain({ data: table === 'products' ? [fixture.product]
+          : table === 'customers' ? [{ ...QUOTE_FIXTURE_CUSTOMER, default_commission_split: { splits: [] } }] : [], error: null })));
+      mockRpc.mockImplementation((name: string) => Promise.resolve({ data: name === 'generate_quote_number' ? 'Q-slow-layouts' : null, error: null }));
+      const router = createMemoryRouter([{ path: '/quotes/new', element: <QuoteBuilder /> }], { initialEntries: ['/quotes/new'] });
+      const view = render(<RouterProvider router={router} />);
+      try {
+        fireEvent.change(await screen.findByRole('combobox', { name: 'Customer' }), { target: { value: 'Farm' } });
+        fireEvent.click(await screen.findByRole('option', { name: /Farm/ }));
+        fireEvent.click(screen.getByRole('button', { name: 'Add one' }));
+        fireEvent.click(screen.getByRole('button', { name: /Select product/i }));
+        const picker = await screen.findByPlaceholderText('Search by name, SKU, category, or vendor...');
+        fireEvent.click(within(picker.closest('[role="dialog"]') as HTMLElement).getAllByText(fixture.product.product_name).slice(-1)[0]);
+        fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: '2' } });
+        const dialog = await openPreview();
+        fireEvent.click(within(dialog).getByRole('button', { name: /PDF layout/ }));
+        fireEvent.click(await screen.findByRole('option', { name: 'Per Acre' }));
+        await waitFor(() => expect(within(dialog).getByRole('button', { name: /PDF layout/ })).toHaveTextContent('Per Acre'));
+
+        await act(async () => {
+          releaseLayouts({ data: [{ id: 'tpl-default', template_name: 'Standard', columns: ['product', 'qty', 'total_price'], is_default: true,
+            is_system: true, created_by: null, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }], error: null });
+          await layoutsReply;
+        });
+        expect(within(dialog).getByRole('button', { name: /PDF layout/ })).toHaveTextContent('Per Acre');
+      } finally {
+        view.unmount();
         router.dispose();
       }
     });
