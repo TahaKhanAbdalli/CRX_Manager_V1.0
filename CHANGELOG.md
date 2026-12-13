@@ -23,6 +23,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* Logbook shows a recorded 0 gal as 0 gal (#3438) (#3746)
 * office review, Complete Job and My Day screen fixes (#3734)
 * member list always belongs to the open crew (#3718) (#3736)
 * finish the rare lost-reply reassignment cases (#3689) (#3721)
@@ -91,6 +92,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* rls reviewer: CHECK 11 database enforcement of protected business rules (#3750)
 * Quote Page Upgrades PR 3a: the right sales rep on the quote (database) (#3656)
 * Quote builder: grey out Remove section when product was already drawn (#3662) (#3717)
 * Add lender account numbers to Customer Setup (#3709)
