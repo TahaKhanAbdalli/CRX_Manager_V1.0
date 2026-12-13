@@ -2640,6 +2640,18 @@ not json
       assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `${decide}\nNote: ${yes}`), null, "pre-PR: the marker inside other text refuses");
       assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `${decide}\n**Sol rerun approved by Codex:** yes`), null, "pre-PR: operator or agent approval text refuses");
       assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `${decide}\r\n${yes}\r\n`), 3330, "pre-PR: Windows line endings still count");
+      // Whole-line string match (CodeQL fix): exact case, no padding, LF or CRLF, line at end of entry.
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `${decide}\r\n${yes}`), 3330, "pre-PR: CRLF before a final approval line counts");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `${decide}\n${yes.toLowerCase()}`), null, "pre-PR: a lower-case approval line refuses");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `${decide}\n${yes} `), null, "pre-PR: a trailing space refuses");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `${decide}\n ${yes}`), null, "pre-PR: a leading space refuses");
+      assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, `${decide}\n${yes.replace(/\*/g, "")}`), null, "pre-PR: the line without its bold marks refuses");
+      // Same answer as the regex it replaced, on every line-end shape.
+      const oldRegex = new RegExp(`^${yes.replace(/[*]/g, "\\*")}\\r?$`, "m");
+      for (const tail of [yes, `${yes}\r\n`, `a\r${yes}\r`, `${yes}\r\r`, `${yes}\u2028b`, `x${yes}`, `${yes}x`, `${yes}\rx`, `${yes} \r\n`, ""]) {
+        const body = `${decide}\n${tail}`;
+        assert.equal(heading(`2026-11-09 — Issue #3330 on ${tick(branch)}`, body), oldRegex.test(body) ? 3330 : null, `pre-PR: same answer as the old regex for ${JSON.stringify(tail)}`);
+      }
       assert.equal(heading(`2026-11-01 — Issue #3330 on ${tick(branch)}, revisit 2026-11-09`), null, "pre-PR: today's date later in an old heading does not count");
       assert.equal(verify({}, `# Log\n\n\`\`\`md\n## 2026-11-09 — Issue #3330 on ${tick(branch)}\n\n${go}\n\`\`\`\n`), null, "pre-PR: a fenced example is not an entry");
       assert.equal(verify({}, `# Log\n\n\`\`\`md\nexample\n\`\`\`\n\n## 2026-11-09 — Issue #3330 on ${tick(branch)}\n\n${go}\n`), null, "pre-PR: a file with any code fence counts for nothing (Sol r3 MED)");
