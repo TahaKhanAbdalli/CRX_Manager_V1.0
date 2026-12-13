@@ -16,7 +16,7 @@ import {
   API_PORT, API_URL, APP_PORT, APP_URL, DB_PORT, DB_URL_PREFIX, DB_URL_SUFFIX, ISSUER, Refused,
   IS_SALES_GAUNTLET, IS_SCREEN_WALK, PROJECT,
   sameComposePath, assertAppPortIsLoopback, assertCleanEnvironment, assertExtraAppPort, assertFinishedBuild, assertFrontendIsOurs, assertLocalDockerEndpoint, assertLocalState, assertLoopbackBindings, assertWalkthroughLaneResourcesAreEmpty, assertOwnedApiDbListeners, assertWalkthroughGatewayIdentity, allTcpListeners,
-  denyInsideCheckout, fetchSafePort,
+  denyInsideCheckout, fetchSafePort, testResultsDir,
 } from './target.mjs';
 import { acquireLaneLock, runWalkthroughCommand } from './lane-lock.mjs';
 import { checkoutRevision, watchCheckout } from './checkout-revision.mjs';
@@ -943,4 +943,13 @@ it('watcher rejects a file edit that is restored before the final snapshot', asy
     if (Date.now() >= deadline) assert.fail('The watcher missed the restored edit.');
     await wait(10);
   }
+});
+
+it('browser test results are written outside the checkout, one folder per checkout', () => {
+  const root = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
+  const results = testResultsDir(root);
+  const inside = path.relative(root, results);
+  assert.ok(inside.startsWith('..') || path.isAbsolute(inside), `results folder ${results} is inside the checkout`);
+  assert.equal(testResultsDir(root), results);
+  assert.notEqual(testResultsDir(path.join(root, 'other-checkout')), results);
 });

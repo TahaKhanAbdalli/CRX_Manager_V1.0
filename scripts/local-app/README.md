@@ -48,11 +48,13 @@ sets the batch switch back to its value before that run, and removes what that r
 local job is kept). If the killed command left its lock behind, clear it first as described under interrupted commands
 below. The restore run replaces the saved proof record, so run the applicator phone proof again when one is needed.
 The shared `app.mjs` copy, sales gauntlet and document-proof stack retain their existing names, ports, volumes and state.
-Each walkthrough's generated login, local keys and browser evidence stay under its ignored
-`scripts/local-app/.state/screen-walk/` folder. Each test attempt that starts clears the old proof
+Each walkthrough's generated login and local keys stay under its ignored
+`scripts/local-app/.state/screen-walk/` folder. Browser evidence goes outside the checkout, to a per-checkout
+folder under the system temp directory (`crx-local-app-results/`), so the pre-push private-artifact check never
+sees it. Each test attempt that starts clears the old proof
 (`last-test.json`) before it takes a snapshot. A passing run writes a new record with the spec, tested commit,
 whether there were uncommitted changes, a fingerprint of the staged, unstaged and untracked changes, the database
-build, result and the checkout-relative path to the run's evidence folder. If the commit or fingerprint changes
+build, result and the path to the run's evidence folder. If the commit or fingerprint changes
 during the run, the command exits with an error and leaves no proof record. The Playwright output is still
 available for diagnosis.
 Keep the checkout unchanged for the entire run. The runner watches for file changes and compares snapshots before and after the test.
@@ -96,8 +98,8 @@ volumes and fixed loopback ports: app 5209, API 54821, database gateway 54822. T
 touch the shared `crx-local-app` stack. An older checkout without this launcher refuses rather than
 interpreting a new option as a rebuild of the default copy. Unknown command options also refuse.
 
-Its ignored settings, generated one-origin gateway config, build manifest and browser artifacts live
-under `scripts/local-app/.state/sales-gauntlet/`. The settings contain three invented logins: admin,
+Its ignored settings, generated one-origin gateway config and build manifest live
+under `scripts/local-app/.state/sales-gauntlet/`; its browser artifacts go to the temp results folder. The settings contain three invented logins: admin,
 sales rep and another sales rep. Default test-copy settings and its one-user check are unchanged.
 Never put these generated files or credentials in a PR. The browser profile runs only
 `chemical-sales.spec.ts`; the default suite excludes it. Marking a quote sent records its version;

@@ -1,6 +1,7 @@
 // The safety checks every local-app command runs before it touches anything.
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { connect } from 'node:net';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 // doc-bytes: a third, separate stack for the customer-document byte proof (KI-113); never the other two.
@@ -26,6 +27,11 @@ const FETCH_BAD_PORTS = new Set([1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25
 export const fetchSafePort = (port) => (FETCH_BAD_PORTS.has(port) ? fetchSafePort(port + 10000) : port);
 const pick = (normal, sales, docBytes, screenWalk) => (IS_SALES_GAUNTLET ? sales : IS_DOC_BYTES ? docBytes : IS_SCREEN_WALK ? screenWalk : normal);
 export const STATE_FOLDER = pick('.state', '.state/sales-gauntlet', '.state/doc-bytes', '.state/screen-walk');
+// Browser test output lives outside the checkout, one folder per checkout: the pre-push private-artifact
+// check scans ignored files and refused a push over a finished run's playwright.json (PR 7 and PR 10, 2026-12-13).
+export const testResultsDir = (repoRoot) => path.join(tmpdir(), 'crx-local-app-results',
+  // One flat name per profile, so no profile's folder sits inside another's (Playwright clears its output folder).
+  createHash('sha256').update(path.resolve(repoRoot)).digest('hex').slice(0, 12), STATE_FOLDER.split('/').join('-'));
 export const PROJECT = IS_SCREEN_WALK ? `crx-screen-${screenLane}` : pick('crx-local-app', 'crx-sales-gauntlet', 'crx-doc-bytes-proof', '');
 export const API_PORT = pick(54721, 54821, 54831, fetchSafePort(24000 + laneOffset));
 export const DB_PORT = pick(54722, 54822, 54832, fetchSafePort(34000 + laneOffset));

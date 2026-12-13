@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { APP_URL, IS_SALES_GAUNTLET, STATE_FOLDER, assertCleanEnvironment, assertFrontendIsOurs, assertLocalState } from './target.mjs';
+import { APP_URL, IS_SALES_GAUNTLET, STATE_FOLDER, assertCleanEnvironment, assertFrontendIsOurs, assertLocalState, testResultsDir } from './target.mjs';
 
 // Separate from the staging config on purpose: this one can only ever reach this computer.
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -15,7 +15,8 @@ const runId = process.env.CRX_LOCAL_APP_TEST_RUN;
 if (runId && !/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[a-f0-9]{8}$/.test(runId)) {
   throw new Error('Invalid walkthrough test run ID.');
 }
-const outputDir = `./${STATE_FOLDER}/test-results${runId ? `/${runId}` : ''}`;
+const resultsRoot = testResultsDir(resolve(here, '..', '..'));
+const outputDir = runId ? resolve(resultsRoot, runId) : resultsRoot;
 const state = Object.fromEntries(
   readFileSync(resolve(here, STATE_FOLDER, 'local.env'), 'utf8').split(/\r?\n/).filter(Boolean).map((line) => {
     const at = line.indexOf('=');
