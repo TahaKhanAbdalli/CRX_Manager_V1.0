@@ -1,4 +1,4 @@
-Run a full read-only backup of the live CRX Supabase database (project `rhyzpcqhnizqbxphqdkr`) into dated JSON files under `backups/`. The Supabase project is on the FREE plan — there is **no point-in-time recovery**, so this weekly dump is the only restorable copy of production data.
+Run a read-only local backup of the approved CRX Supabase tables into dated JSON files under backups/. The separate encrypted off-site backup includes customer financing account numbers for recovery.
 
 Mason does not type this command name. Run this flow when the weekly scheduled backup session starts, or when he says anything like: "back up the database", "backup the db", "make a backup", "run the backup". (If he asks "is my data backed up?", check BOTH channels — this local dump's `backups/LATEST-OK.json` AND the "Off-site DB backup" GitHub Action in the private `masonwells1/CRX_Backups` repo — and report the **newest** successful one; the staleness hook already consults the off-site workflow, so a fresh off-site run counts even when the local marker is old. No new backup needed just to answer the question.)
 
@@ -19,14 +19,14 @@ This prints the exact introspection SQL and the steps below — use it as the ch
 Via Supabase MCP `execute_sql` (single statement — `execute_sql` returns only the LAST statement's result, so never batch):
 
 ```sql
-SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1;
+SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'customer_financing_accounts' ORDER BY 1;
 ```
 
-Note the table count **N** — the ingest step verifies against it.
+Use the filtered query printed by the current backup planner. Financing account numbers belong in the encrypted backup. Use the returned table count for ingest verification.
 
-### 3. Dump every table (MCP, read-only)
+### 3. Dump the listed tables (MCP, read-only)
 
-For each table, `execute_sql`:
+For each table returned by the filtered list, `execute_sql`:
 
 ```sql
 SELECT * FROM public.<table>;
@@ -40,7 +40,7 @@ Write the raw row array **exactly as returned** to `backups/YYYY-MM-DD/<table>.j
 node scripts/backup-db.mjs --ingest backups/YYYY-MM-DD --expected-tables <N>
 ```
 
-The script: verifies every dump parses as a row array, FAILS on a table-count mismatch or unparseable file (writing nothing), builds `backups/YYYY-MM-DD/manifest.json` (per-table row counts + bytes), prunes dated backup dirs older than 8 weeks (file-by-file — never a recursive force delete), and on success stamps `backups/LATEST-OK.json`. Pruning only ever runs AFTER the new backup verified.
+The script: verifies every dump parses as a row array, FAILS on a financing-account dump, table-count mismatch or unparseable file (writing nothing), builds `backups/YYYY-MM-DD/manifest.json` (per-table row counts + bytes), prunes dated backup dirs older than 8 weeks (file-by-file — never a recursive force delete), and on success stamps `backups/LATEST-OK.json`. Pruning only ever runs AFTER the new backup verified.
 
 ### 5. Confirm
 
@@ -49,7 +49,7 @@ The script: verifies every dump parses as a row array, FAILS on a table-count mi
 
 ### 6. Report — one line, plain English
 
-> "Backed up all N tables (X rows, Y MB) to backups/YYYY-MM-DD — verified and marked OK."
+> "Backed up N approved tables (X rows, Y MB) to backups/YYYY-MM-DD — verified and marked OK."
 
 ## Row-count sanity check
 
