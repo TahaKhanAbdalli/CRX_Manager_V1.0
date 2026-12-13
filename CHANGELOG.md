@@ -74,6 +74,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Secure customer financing account storage and backup (#3595)
 * Enforce follow-up scheduling page access (#3590)
 * Match the pre-PR Sol approval line as plain text (CodeQL) (#3642)
 * Use exact product text in the crop-program browser test (#3600)
