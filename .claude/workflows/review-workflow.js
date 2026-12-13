@@ -15,8 +15,38 @@ export const meta = {
 // actual code + live DB — never facts. A past grep-heuristic pass asserted ~6
 // problems that were ALL false once someone read the code (Returns "broken",
 // /notifications "orphan", "drop get_field_geojson" would have caused an outage).
+// Which database the review reads. Required: a run with no valid target does nothing
+// and returns BLOCKED, so it can never fall back to production by default.
+// The harness may pass args as a JSON-encoded string (see whole-codebase-audit.js).
+const TARGET = (() => {
+  let a = args
+  if (typeof a === 'string') {
+    try { a = JSON.parse(a) } catch {}
+  }
+  return a && typeof a === 'object' && !Array.isArray(a) ? a.target : a
+})()
+const STAGING_REF = 'fsnjredpmakbmhwowjjt'
+const STAGING = TARGET === 'staging'
+// Printed by scripts/staging-db-readonly.mjs only after the lock is written / a staging read succeeds.
+const LOCK_ON = `STAGING_LOCK_ON ${STAGING_REF}`
+const QUERY_OK = `STAGING_QUERY_OK ${STAGING_REF}`
+const DB = STAGING
+  ? {
+      name: 'the STAGING database',
+      how:
+        `the STAGING database ONLY, through Bash: \`node scripts/staging-db-readonly.mjs sql "<SELECT ...>"\` and \`node scripts/staging-db-readonly.mjs advisors security|performance\` (read-only, fixed to staging ${STAGING_REF}). ` +
+        'NEVER call any Supabase MCP tool (execute_sql, list_tables, get_advisors, ...): those reach PRODUCTION and are blocked during this review. ' +
+        `Every successful read prints "${QUERY_OK}". Quote that line in evidenceSummary after at least one successful staging read; without it your layer counts as BLOCKED (a layer that only reads code still runs one, e.g. \`sql "select 1"\`).`,
+      advisors: '`node scripts/staging-db-readonly.mjs advisors security` and `... advisors performance`',
+    }
+  : {
+      name: 'the live Supabase DB',
+      how: 'the live Supabase DB via Supabase MCP',
+      advisors: 'get_advisors for security + performance',
+    }
+
 const GROUND_RULE =
-  'TRUST NOTHING PRE-WRITTEN. The workflow map (docs/app-workflow-map.html), the documented lifecycles (docs/manual/ARCHITECTURE.md, docs/reference/database-schema.md), and prior docs/audits are leads to CONFIRM by reading actual code and querying the live Supabase DB — never facts. Return executionStatus=BLOCKED if any required code or live-DB evidence source is unavailable; an empty findings array is valid only with executionStatus=VERIFIED and a concrete evidenceSummary. A finding with no file:line, constraint name, or migration citation does not belong in the output. Explicitly separate "verified real" from "looked suspicious but checked out fine".'
+  `TRUST NOTHING PRE-WRITTEN. The workflow map (docs/app-workflow-map.html), the documented lifecycles (docs/manual/ARCHITECTURE.md, docs/reference/database-schema.md), and prior docs/audits are leads to CONFIRM by reading actual code and querying ${DB.how} — never facts. Return executionStatus=BLOCKED if any required code or database evidence source is unavailable; an empty findings array is valid only with executionStatus=VERIFIED and a concrete evidenceSummary. A finding with no file:line, constraint name, or migration citation does not belong in the output. Explicitly separate "verified real" from "looked suspicious but checked out fine".`
 
 const FINDINGS = {
   type: 'object',
@@ -76,6 +106,8 @@ function isCompleteLayerReview(review) {
     review &&
       review.executionStatus === 'VERIFIED' &&
       isNonEmptyString(review.evidenceSummary) &&
+      // A staging layer must show a successful staging read, not just name the ref.
+      (!STAGING || review.evidenceSummary.includes(QUERY_OK)) &&
       Array.isArray(review.findings) &&
       isNonEmptyString(review.summary)
   )
@@ -131,7 +163,7 @@ const LAYERS = [
     prompt:
       `Layer B — Lifecycle / state-machine integrity. ${GROUND_RULE}\n\n` +
       `For each entity — Quote, Order, Delivery, Invoice, Job, PurchaseOrder, Return, BlendTicket, Commission, CommissionPayment — do a 4-way reconciliation:\n` +
-      `1. Live CHECK constraint (query via Supabase MCP): SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid='<table>'::regclass AND contype='c';\n` +
+      `1. CHECK constraint in ${DB.name}: SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid='<table>'::regclass AND contype='c';\n` +
       `2. The documented lifecycle (docs/manual/ARCHITECTURE.md and docs/reference/database-schema.md).\n` +
       `3. The map SVG in docs/app-workflow-map.html.\n` +
       `4. The statuses the actual transition RPCs move between.\n\n` +
@@ -158,20 +190,48 @@ const LAYERS = [
     agentType: 'general-purpose',
     prompt:
       `Layer D — Business-logic invariant sweep. ${GROUND_RULE}\n\n` +
-      `Confirm the invariants that make the workflow safe to extend (query the live DB via Supabase MCP where stated):\n` +
+      `Confirm the invariants that make the workflow safe to extend (query ${DB.name} where stated):\n` +
       `- Money: no binary-float conversion, parsing, arithmetic, or rounding; new storage uses bigint cents; legacy PostgreSQL numeric-dollar storage is not an approved exception until exact numeric math, clean finite whole-cent values, and an active finite whole-cent CHECK are verified. Dirty or unconstrained columns remain findings.\n` +
       `- RLS: every table has RLS enabled + >=1 policy (cross-check live pg_policies against list_tables). The ONE intentional exception is profile_public_view (SECURITY DEFINER semantics) — do not flag it.\n` +
       `- Idempotency: every mutating RPC accepts p_idempotency_key AND actually reads/writes idempotency_keys (columns idempotency_key/operation/result).\n` +
       `- SECURITY DEFINER: every such function has SET search_path.\n` +
       `- Immutability: inventory_transactions (UPDATE+DELETE blocked) and financial_audit_log (append-only) still enforced.\n` +
       `- No function-overload collisions: SELECT proname, count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace GROUP BY proname HAVING count(*)>1; should be EMPTY.\n` +
-      `- Supabase advisors: run get_advisors for security + performance; fold any NEW findings in.\n` +
+      `- Supabase advisors: run ${DB.advisors}; fold any NEW findings in.\n` +
       `- updated_at: no UPDATE references updated_at on tables that lack it (payments, write_offs, delivery_items, finance_charges, prepay_applications, cycle_counts, cycle_count_items, financial_audit_log, idempotency_keys, receiving_records, commission_payment_items).\n\n` +
       `Return findings with file:line / constraint / advisor id. Put disproven leads in verifiedSafe.`,
   },
 ]
 
+if (TARGET !== 'staging' && TARGET !== 'production') {
+  log(`No valid target (got ${JSON.stringify(TARGET)}). Pass args {target: 'staging'} or {target: 'production'}. Nothing was run.`)
+  return blockedResult('review-workflow needs args.target "staging" or "production"; nothing was run.')
+}
+
+function blockedResult(reason) {
+  return {
+    confirmed: [], refuted: [], unverified: [], lowerSeverity: [], verifiedSafe: [],
+    blocked: [{ status: 'BLOCKED', layer: 'all', reason }],
+    layers: [], target: TARGET || null, overallStatus: 'BLOCKED', complete: false, clean: false,
+    counts: { blocker: 0, high: 0, med: 0, low: 0, refuted: 0, unverified: 0, blocked: 1 },
+  }
+}
+
 phase('Review')
+log(`Target: ${TARGET}${STAGING ? ` (${STAGING_REF})` : ''}.`)
+
+if (STAGING) {
+  // Lock out the production-bound Supabase MCP tools BEFORE any reviewer starts.
+  const pre = await agent(
+    'Run exactly this command with Bash from the repository root and return its full output verbatim, nothing else: node scripts/staging-db-readonly.mjs lock',
+    { label: 'preflight:staging-lock', phase: 'Review', effort: 'low' }
+  )
+  if (typeof pre !== 'string' || !pre.includes(LOCK_ON)) {
+    log('Staging lock not confirmed. Nothing was dispatched.')
+    return blockedResult(`Staging lock was not confirmed (expected "${LOCK_ON}"); no reviewer ran, so nothing could reach production.`)
+  }
+}
+
 log('Dispatching 4 review layers in parallel (graph, lifecycle, cross-entity, invariants).')
 
 const reviews = await parallel(
@@ -228,7 +288,7 @@ const verified = await parallel(
         agent(
           `A review layer flagged this ${f.severity} on CRX Manager:\n\n` +
             `Title: ${f.title}\nLocation: ${f.location || '(none given)'}\nDetail: ${f.detail}\n\n` +
-            `Your job is to REFUTE it. Read the actual code and query the live DB yourself. ` +
+            `Your job is to REFUTE it. Read the actual code and query ${DB.name} yourself (${STAGING ? 'only via node scripts/staging-db-readonly.mjs; Supabase MCP tools reach production and are blocked' : 'via Supabase MCP'}). ` +
             `Return VERIFIED only when concrete evidence confirms a real user-facing problem, REFUTED only when concrete evidence disproves it, ` +
             `and UNVERIFIED when tools, access, or evidence are missing. Uncertainty must never be reported as refuted.`,
           { schema: VERDICT, phase: 'Verify', label: `verify:${f.title.slice(0, 24)}#${n}` }
@@ -267,6 +327,7 @@ return {
   lowerSeverity, // MED/LOW reported as-is
   verifiedSafe, // leads the layers already self-disproved
   layers: LAYERS.map((l) => l.key),
+  target: TARGET,
   overallStatus,
   complete: overallStatus === 'VERIFIED',
   clean: overallStatus === 'VERIFIED' && confirmed.length === 0 && lowerSeverity.length === 0,
