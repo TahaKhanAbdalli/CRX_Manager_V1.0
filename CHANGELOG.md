@@ -22,6 +22,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* office review, Complete Job and My Day screen fixes (#3734)
 * member list always belongs to the open crew (#3718) (#3736)
 * finish the rare lost-reply reassignment cases (#3689) (#3721)
 * keep board results on the chosen filter; recover a lost-reply reassignment (#3542, #3543) (#3690)
