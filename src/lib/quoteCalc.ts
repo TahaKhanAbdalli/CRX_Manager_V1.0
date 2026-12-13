@@ -87,14 +87,14 @@ export function getConversionFactor(
 }
 
 /** Seed and each have no conversions, so their stock unit never falls back to unit_size. */
-function stockUnitOf(product: Product): string | null {
+export function stockUnitOf(product: Product): string | null {
   return product.product_form === 'seed' || product.product_form === 'each'
     ? product.inventory_unit
     : product.inventory_unit || product.unit_size;
 }
 
 /** A blank seed/each rate unit means the stock unit, never the 1-oz default. */
-function rateUnitOf(rateUnit: string | null | undefined, product: Product): string | null {
+export function rateUnitOf(rateUnit: string | null | undefined, product: Product): string | null {
   return (product.product_form === 'seed' || product.product_form === 'each') && !rateUnit?.trim()
     ? product.inventory_unit
     : rateUnit ?? null;

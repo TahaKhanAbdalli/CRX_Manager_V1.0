@@ -170,7 +170,7 @@ test('selecting the same product preserves the rate, incomplete unit, negotiated
   const unit = page.getByRole('button', { name: 'Rate unit' });
   const opener = page.getByRole('button', { name: product.name, exact: true });
   const save = page.getByRole('button', { name: 'Save draft', exact: true });
-  const sectionName = page.getByRole('textbox', { name: 'Section name', exact: true });
+  const sectionName = page.getByRole('combobox', { name: 'Section name', exact: true });
   const note = 'Deliver to north barn';
   const pageErrors: string[] = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));

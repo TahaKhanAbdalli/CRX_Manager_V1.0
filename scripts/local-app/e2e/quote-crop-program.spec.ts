@@ -83,7 +83,7 @@ async function startDraft(page: Page) {
 }
 
 const quoteCount = () => localSql(`SELECT count(*) FROM public.quotes WHERE customer_id = '${customerId}'`);
-const sections = (page: Page) => page.getByRole('textbox', { name: 'Section name' });
+const sections = (page: Page) => page.getByRole('combobox', { name: 'Section name' });
 const saveDraft = (page: Page) => page.getByRole('button', { name: 'Save draft', exact: true });
 const importButton = (page: Page) => page.getByRole('button', { name: 'Add a crop program', exact: true });
 const confirmButton = (dialog: Locator) => dialog.getByRole('button', { name: /^Add (?:to quote|\d+ products?)$/ });
@@ -643,7 +643,7 @@ test('an admin and owner rep can import and save, and a non-owner draft and a se
     await nonOwner.reload();
     await expect(importButton(nonOwner)).toBeDisabled();
     await expect(nonOwner.getByText("Only the quote's rep or an admin can add sections from a program.")).toBeVisible();
-    await expect(nonOwner.getByRole('button', { name: /Add a section/ })).toBeEnabled();
+    await expect(nonOwner.getByRole('button', { name: /Add a section/ })).toBeDisabled();
     await evidence('16-import-roles', { before, adminQuote, ownerDraft, afterNonOwner, sent, afterSentView, revised: storedQuote(id) });
   } finally {
     await owner.close();
