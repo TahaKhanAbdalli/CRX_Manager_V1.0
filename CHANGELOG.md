@@ -5,6 +5,7 @@ Releases of CRX Manager, newest first.
 ## v0.4.0 (2026-12-13)
 
 #### ✨ New Features
+* picker filters and Show more, below-section note, blank note hides Reset - PR 9 (#3568)
 * a switched product loads its own rate and says so (PR 8, B7) (#3567)
 * add a saved crop program to a quote as Just quoting sections (#3507)
 * Codex as a second staging lander (production stays off) (#3485)
