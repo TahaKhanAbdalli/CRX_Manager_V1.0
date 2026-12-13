@@ -20,6 +20,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* tell Sol to write money without a dollar sign (#3670)
 * searching a workflow run log is not the command it names (#3528)
 * a relinked product never keeps the old rate number (#3537) (#3549)
 * let Mason's recorded yes unlock Sol round 6 before a PR exists (#3330) (#3539)
