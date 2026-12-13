@@ -60,6 +60,7 @@ Releases of CRX Manager, newest first.
 * show product cost age on phone cards (#3345)
 
 #### 🧹 Refactors & Chore
+* quote upgrades ledger - #3662 follow-up merged (cycle 13) (#3747)
 * test draft sign-out and older browser support before review (#3741)
 * v0.4.0 release smoke chains for 16 uncovered functions (#3739)
 * loading and error lines match the rulebook; DESIGN.md names the Style D page title (#3735)
