@@ -9,6 +9,11 @@ export const releaseNotes: ReleaseNotes = {
   "version": "0.4.0",
   "date": "2026-12-13",
   "items": [
+    "Example from the local browser test (Burndown, 7 acres each line):",
+    "Section line: `Section total: $145.52 · $20.79 per acre`",
+    "Totals box: `Burndown ($20.79/acre)   $145.52`",
+    "A mixed-acre pass (100 and 80 acres) shows only `Section total: $2,063.14`.",
+    "Line prices, quote totals, saved quotes, holds and stock are unchanged.",
     "A confirm before a whole section disappears.",
     "Greyed-out Remove, Save as template or Roll over, each with its reason.",
     "After a removal, keyboard focus moves to the neighbouring section.",

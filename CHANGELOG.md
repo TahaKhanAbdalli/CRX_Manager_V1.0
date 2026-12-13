@@ -74,6 +74,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Quote Page Upgrades PR 10: per-acre quote PDF (Per Acre layout, pass $/acre) (#3650)
 * Document supplier PO team decisions and import and receipt findings (#3666)
 * Quote Page Upgrades PR 1: stop reps losing work (Remove section asks; template and rollover wait for Save) (#3657)
 * Supplier receiving — enforce usable PO receipts and label Short shipment notices (DB) (#3638)
