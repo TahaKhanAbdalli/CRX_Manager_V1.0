@@ -980,8 +980,8 @@
       "chain": "smoke-receiving-damage-receipts.sql",
       "container_only": true,
       "container_prover": "prove-receiving-damage-receipts-local.mjs",
-      "description": "CONTAINER ONLY: one saved multi-order receipt sends one damage notice per active admin, keeps the inbox read action, handles legacy references and refuses unauthorized sends.",
-      "covers": ["notify_damaged_receiving"],
+      "description": "CONTAINER ONLY: requires 20270424080000 and 20270424090000. Refused Short and damaged batches leave PO and stock unchanged. Saved Short lines send one Short Shipment Received alert per active admin with quantities and units. Good alone sends none. Covers read state, legacy references and notice retries.",
+      "covers": ["notify_damaged_receiving", "_require_usable_po_receipt", "receive_po_items_with_excess_notice", "receive_po_items"],
       "area": ["inventory", "lifecycle", "idempotency", "security"]
     },
     "remaining_money_inventory_hardening": {
