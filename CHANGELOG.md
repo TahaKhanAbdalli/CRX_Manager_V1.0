@@ -57,6 +57,7 @@ Releases of CRX Manager, newest first.
 * show product cost age on phone cards (#3345)
 
 #### 🧹 Refactors & Chore
+* Taha's six widths are the one list; tab count bubbles match the code (#3722)
 * prove downstream business results on every write path (#3687)
 * quote upgrades ledger - PR 1 landed, cycle 12 (#3668)
 * ledger cycle 10, PR 7 open for Taha (#3593)
