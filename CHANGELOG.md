@@ -21,6 +21,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* member list always belongs to the open crew (#3718) (#3736)
 * finish the rare lost-reply reassignment cases (#3689) (#3721)
 * keep board results on the chosen filter; recover a lost-reply reassignment (#3542, #3543) (#3690)
 * Step 0 uses PATH codex; build/hunt use the gate's Codex finder (#3693)
@@ -57,6 +58,7 @@ Releases of CRX Manager, newest first.
 * show product cost age on phone cards (#3345)
 
 #### 🧹 Refactors & Chore
+* loading and error lines match the rulebook; DESIGN.md names the Style D page title (#3735)
 * Taha's six widths are the one list; tab count bubbles match the code (#3722)
 * prove downstream business results on every write path (#3687)
 * quote upgrades ledger - PR 1 landed, cycle 12 (#3668)
