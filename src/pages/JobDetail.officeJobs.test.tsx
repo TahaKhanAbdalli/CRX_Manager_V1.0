@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 const { mockFrom, mockRpc, mockToast, sourceReadiness } = vi.hoisted(() => ({
@@ -162,7 +162,7 @@ const JOB = {
   applied_info: null,
 };
 
-function mountJob(job = JOB) {
+async function mountJob(job = JOB) {
   mockFrom.mockImplementation((table: string) => {
     if (table === 'jobs') return chain({ data: job, error: null });
     if (table === 'customers') return chain({ data: [{ id: 'cust-1', farm_name: 'Farm Alpha', assigned_tier: 1, is_active: true }], error: null });
@@ -170,21 +170,27 @@ function mountJob(job = JOB) {
     if (table === 'unit_conversions') return chain({ data: [{ id: 'gal', unit: 'Gal', factor_oz: 128, unit_type: 'liquid' }], error: null });
     return chain({ data: [], error: null });
   });
-  render(
-    <MemoryRouter initialEntries={['/jobs/job-1?tab=chemicals']}>
-      <Routes><Route path="/jobs/:id" element={<JobDetail />} /></Routes>
-    </MemoryRouter>,
-  );
+  // Save can appear enabled before the mocked label-policy and sourcing reads finish.
+  await act(async () => {
+    render(
+      <MemoryRouter initialEntries={['/jobs/job-1?tab=chemicals']}>
+        <Routes><Route path="/jobs/:id" element={<JobDetail />} /></Routes>
+      </MemoryRouter>,
+    );
+  });
+}
+
+async function clickSave() {
+  const button = screen.getByRole('button', { name: 'Save Changes' });
+  expect(button).toBeEnabled();
+  await act(async () => { fireEvent.click(button); });
 }
 
 async function saveJob() {
-  const button = await screen.findByRole('button', { name: 'Save Changes' });
-  // On a busy CI runner the page can still be loading here: wait until Save is enabled, and give the
-  // save more than the default second to reach save_job (#3087).
-  await waitFor(() => expect(button).toBeEnabled(), { timeout: 5000 });
-  fireEvent.click(button);
-  await waitFor(() => expect(mockRpc.mock.calls.some(([name]) => name === 'save_job')).toBe(true), { timeout: 5000 });
-  return mockRpc.mock.calls.find(([name]) => name === 'save_job')?.[1] as {
+  await clickSave();
+  const saves = mockRpc.mock.calls.filter(([name]) => name === 'save_job');
+  expect(saves).toHaveLength(1);
+  return saves[0][1] as {
     p_chemicals: Array<Record<string, unknown>>;
     p_job_payload: Record<string, unknown>;
   };
@@ -203,7 +209,7 @@ describe('JobDetail office job sourcing', () => {
   });
 
   it('fills a $20/gal catalog price when a vendor line switches to CRX stock and saves 2000 cents', async () => {
-    mountJob();
+    await mountJob();
     fireEvent.change(await screen.findByLabelText('Sourced from'), { target: { value: '' } });
 
     await waitFor(() => expect(screen.getByDisplayValue('2000')).toBeTruthy());
@@ -216,18 +222,7 @@ describe('JobDetail office job sourcing', () => {
       ...JOB,
       job_chemicals: [{ ...CHEMICAL, price_per_unit_cents: 2500 }],
     };
-    mockFrom.mockImplementation((table: string) => {
-      if (table === 'jobs') return chain({ data: handPricedJob, error: null });
-      if (table === 'customers') return chain({ data: [{ id: 'cust-1', farm_name: 'Farm Alpha', assigned_tier: 1, is_active: true }], error: null });
-      if (table === 'products') return chain({ data: [PRODUCT], error: null });
-      if (table === 'unit_conversions') return chain({ data: [{ id: 'gal', unit: 'Gal', factor_oz: 128, unit_type: 'liquid' }], error: null });
-      return chain({ data: [], error: null });
-    });
-    render(
-      <MemoryRouter initialEntries={['/jobs/job-1?tab=chemicals']}>
-        <Routes><Route path="/jobs/:id" element={<JobDetail />} /></Routes>
-      </MemoryRouter>,
-    );
+    await mountJob(handPricedJob);
     fireEvent.change(await screen.findByLabelText('Sourced from'), { target: { value: '' } });
 
     await waitFor(() => expect(screen.getByDisplayValue('2500')).toBeTruthy());
@@ -236,7 +231,7 @@ describe('JobDetail office job sourcing', () => {
   });
 
   it('bills a non-Customer vendor normally and shows no vendor-required message', async () => {
-    mountJob();
+    await mountJob();
     const suppliedCheckbox = await screen.findByRole('checkbox', { name: /Customer supplied/i }) as HTMLInputElement;
     // The box turns disabled and unticked only once the line sources finish loading (#3087).
     await waitFor(() => {
@@ -250,7 +245,7 @@ describe('JobDetail office job sourcing', () => {
 
   it('treats a source-less batch line as CRX stock without the old vendor-required message', async () => {
     sourceReadiness.chemicalSources = { available: true, sourcesByChemicalId: { 'jc-1': null } };
-    mountJob({
+    await mountJob({
       ...JOB,
       job_chemicals: [{ ...CHEMICAL, customer_supplied: true, price_per_unit_cents: 2000 }],
     });
@@ -266,7 +261,7 @@ describe('JobDetail office job sourcing', () => {
   });
 
   it('marks a batch save source-aware and sends the supplier on every line', async () => {
-    mountJob();
+    await mountJob();
     const args = await saveJob();
     expect(args.p_job_payload.chemicals_source_aware).toBe(true);
     // The wire form: one line, its saved supplier as a real value (undefined would vanish in JSON).
@@ -278,7 +273,7 @@ describe('JobDetail office job sourcing', () => {
   it('sends the ordinary line ID and customer-supplied tick without batch supplier fields', async () => {
     sourceReadiness.stockPath = { available: true, path: 'at_completion' };
     sourceReadiness.chemicalSources = { available: true, sourcesByChemicalId: { 'jc-1': null } };
-    mountJob({ ...JOB, job_chemicals: [{ ...CHEMICAL, customer_supplied: true }] });
+    await mountJob({ ...JOB, job_chemicals: [{ ...CHEMICAL, customer_supplied: true }] });
     const args = await saveJob();
     expect(Object.prototype.hasOwnProperty.call(args.p_job_payload, 'chemicals_source_aware')).toBe(false);
     expect(args.p_chemicals).toHaveLength(1);
@@ -289,43 +284,38 @@ describe('JobDetail office job sourcing', () => {
   it('locks the legacy Customer supplied tick until the stock path is known, then frees it on an at-completion job (lane A Sol MED)', async () => {
     sourceReadiness.stockPath = { available: false, path: null };
     sourceReadiness.chemicalSources = { available: true, sourcesByChemicalId: { 'jc-1': null } };
-    mountJob();
+    await mountJob();
     const locked = await screen.findByRole('checkbox', { name: /Customer supplied/i }) as HTMLInputElement;
     expect(locked).toBeDisabled();
     cleanup();
     sourceReadiness.stockPath = { available: true, path: 'at_completion' };
-    mountJob();
+    await mountJob();
     const free = await screen.findByRole('checkbox', { name: /Customer supplied/i }) as HTMLInputElement;
     await waitFor(() => expect(free).toBeEnabled());
   });
 
   async function expectSaveBlocked() {
-    const button = await screen.findByRole('button', { name: 'Save Changes' });
-    await waitFor(() => expect(button).toBeEnabled(), { timeout: 5000 });
-    // Save is refused while the label-rate policy still loads; click again until the page reaches the sourcing check.
-    await waitFor(() => {
-      fireEvent.click(button);
-      expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/sourcing details could not be loaded/));
-    }, { timeout: 5000 });
+    await clickSave();
+    expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/sourcing details could not be loaded/));
     expect(mockRpc.mock.calls.some(([name]) => name === 'save_job')).toBe(false);
   }
 
   it('blocks an all-CRX job whose stock path could not be read (lane A R1)', async () => {
     sourceReadiness.stockPath = { available: false, path: null };
     sourceReadiness.chemicalSources = { available: true, sourcesByChemicalId: { 'jc-1': null } };
-    mountJob();
+    await mountJob();
     await expectSaveBlocked();
   });
 
   it('blocks a batch job when the source read returns a line the job read did not (lane A R2)', async () => {
     sourceReadiness.chemicalSources = { available: true, sourcesByChemicalId: { 'jc-1': 'vendor-1', 'jc-extra': null } };
-    mountJob();
+    await mountJob();
     await expectSaveBlocked();
   });
 
   it('blocks a batch job when its saved suppliers could not be named (lane A R3)', async () => {
     sourceReadiness.vendorNamesAvailable = false;
-    mountJob();
+    await mountJob();
     await expectSaveBlocked();
   });
 });
