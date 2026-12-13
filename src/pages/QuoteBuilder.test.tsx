@@ -8287,7 +8287,7 @@ describe('QuoteBuilder load failures', () => {
         'Added "Pre-emerge corn (copy)" as Just quoting with 0 product lines. 2 lines left out: the product is turned off. Add a product to it before you save.'));
       expect(screen.getAllByRole('button', { name: /^Actions for section /, hidden: true })).toHaveLength(2);
       fireEvent.click(screen.getAllByRole('button', { name: /Save draft/ })[0]);
-      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
+      await waitFor(() => expect(screen.getByRole('region', { name: 'Problems to fix before saving', hidden: true })).toHaveTextContent(
         'Section "Pre-emerge corn (copy)" has no products. Add items or remove the section.'));
       expect(mockRpc).not.toHaveBeenCalledWith('save_quote', expect.anything());
     });

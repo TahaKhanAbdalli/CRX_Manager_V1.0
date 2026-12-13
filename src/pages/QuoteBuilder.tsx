@@ -78,7 +78,8 @@ import { formatMsrp } from '../lib/productMsrp';
 import BookingDrawLines, { type DrawRow } from '../components/quotes/BookingDrawLines';
 import RolloverClosePrompt from '../components/quotes/RolloverClosePrompt';
 import { BelowCostApprovalHandledError, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
-import { catalogPricePerAcre, computeQuoteTotals, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine, validateCommissionSplits } from '../lib/quoteCalc';
+import { catalogPricePerAcre, computeQuoteTotals, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine } from '../lib/quoteCalc';
+import { findQuoteSaveProblems, notSavedMessage, type SaveProblemTarget } from '../lib/quoteSaveCheck';
 import { buildCommissionSplitPatch, nextLoadedSplitSnapshot } from '../lib/commissionSplitConcurrency';
 import {
   buildRowVersionPatch,
@@ -2804,6 +2805,40 @@ export default function QuoteBuilder() {
       ? { ...i, acres_confirmed: true } : i)),
   })));
 
+  // The problem list the last refused Save opened. Recomputed as the rep types; it closes once clear.
+  const [saveProblemsFor, setSaveProblemsFor] = useState<string | null>(null);
+  const saveProblemsScope = `${id ?? ''}|${quoteId ?? ''}`;
+  const saveProblemsNow = () => findQuoteSaveProblems({
+    customerId,
+    customerLoadError,
+    commissionSplits: commissionSplit.splits,
+    sections,
+    productName: (item) => (item.product || products.find((p) => p.id === item.product_id))?.product_name,
+  });
+  const saveProblems = saveProblemsFor === saveProblemsScope ? saveProblemsNow() : [];
+  if (saveProblemsFor !== null && saveProblems.length === 0) setSaveProblemsFor(null);
+
+  const jumpTargetRef = useRef<SaveProblemTarget | null>(null);
+  const [jumpCount, setJumpCount] = useState(0);
+  const goToProblem = (target: SaveProblemTarget) => {
+    jumpTargetRef.current = target;
+    // Save can be pressed inside a pop-up: close it, or the list and the box stay hidden behind it.
+    setShowPreviewModal(false);
+    setPreviewPdfBlob(null);
+    setConfirmConvertOpen(false);
+    setConfirmBookAsOrderOpen(false);
+    setDuplicateOrderConfirmOpen(false);
+    if (target.kind === 'section' || target.kind === 'line') {
+      setActiveTab('products');
+      setCollapsedSections((prev) => {
+        const next = new Set(prev);
+        next.delete(target.sectionKey);
+        return next;
+      });
+    }
+    setJumpCount((n) => n + 1);
+  };
+
   const saveQuote = async (newStatus?: QuoteStatus): Promise<string | null> => {
     // Fail closed when the loaded quote is not the quote the URL names. The
     // skeleton normally hides the form for the whole transition, but a load that
@@ -2822,12 +2857,8 @@ export default function QuoteBuilder() {
       toast('error', DRAFT_EDIT_PERMISSION_MESSAGE);
       return null;
     }
-    if (!customerId) {
-      toast('error', customerLoadError ?? 'Please select a customer');
-      return null;
-    }
     // Never save a quote whose customer, section fields or product list did not load.
-    if (!selectedCustomer) {
+    if (customerId && !selectedCustomer) {
       toast('error', customerLoadError ?? 'The selected customer could not be loaded. Choose the customer again before saving.');
       return null;
     }
@@ -2852,73 +2883,19 @@ export default function QuoteBuilder() {
       return null;
     }
     if (!profile) return null;
+    // Every plain form problem at once (PR 5, E4), before any confirmation question.
+    const problems = saveProblemsNow();
+    if (problems.length > 0) {
+      setSaveProblemsFor(saveProblemsScope);
+      toast('error', notSavedMessage(problems.length));
+      goToProblem(problems[0].target);
+      return null;
+    }
+    // Only a missing customer makes this null, and that is listed above; this narrows the type.
+    if (!selectedCustomer) return null;
+    setSaveProblemsFor(null);
     const checkedAcres = uncheckedAcres(sections);
     if (!(await confirmAutoAcres())) return null;
-
-    // Validation: warn about empty sections
-    const emptySections = sections.filter((sec) => sec.items.length === 0 || sec.items.every((i) => !i.product_id));
-    if (emptySections.length > 0) {
-      toast('error', `Section "${emptySections[0].section_name}" has no products. Add items or remove the section.`);
-      return null;
-    }
-
-    // Validation: warn about items with zero quantity or price
-    for (const sec of sections) {
-      for (const item of sec.items) {
-        if (!item.product_id) continue;
-        // In units_direct mode, only total_units_needed is required
-        if (item.calc_mode === 'units_direct') {
-          if ((item.total_units_needed ?? 0) <= 0) {
-            const prod = item.product || products.find((p) => p.id === item.product_id);
-            toast('error', `"${prod?.product_name || 'An item'}" in "${sec.section_name}" has no units needed set.`);
-            return null;
-          }
-          continue;
-        }
-        // rate_acres mode: both rate and acres are required
-        if ((item.acres ?? 0) === 0 && (item.actual_rate ?? 0) === 0) {
-          const prod = item.product || products.find((p) => p.id === item.product_id);
-          toast('error', `"${prod?.product_name || 'An item'}" in "${sec.section_name}" has no rate or acres set.`);
-          return null;
-        }
-      }
-    }
-
-    // S2-1: Validate rate_unit is set for all items with a rate (rate_acres mode only)
-    for (const sec of sections) {
-      for (const item of sec.items) {
-        if (!item.product_id || item.calc_mode === 'units_direct') continue;
-        if ((item.actual_rate ?? 0) > 0 && !item.rate_unit) {
-          toast('error', 'Please select a rate unit for all items with a rate');
-          return null;
-        }
-      }
-    }
-
-    // S2-2: Validate rate and acres are both set when either is provided (rate_acres mode only)
-    for (const sec of sections) {
-      for (const item of sec.items) {
-        if (!item.product_id || item.calc_mode === 'units_direct') continue;
-        const hasRate = (item.actual_rate ?? 0) > 0;
-        const hasAcres = (item.acres ?? 0) > 0;
-        if (hasRate && !hasAcres) {
-          const prod = item.product || products.find((p) => p.id === item.product_id);
-          toast('error', `"${prod?.product_name || 'An item'}" in "${sec.section_name}" has a rate but no acres. Both are required.`);
-          return null;
-        }
-        if (hasAcres && !hasRate) {
-          const prod = item.product || products.find((p) => p.id === item.product_id);
-          toast('error', `"${prod?.product_name || 'An item'}" in "${sec.section_name}" has acres but no rate. Both are required.`);
-          return null;
-        }
-      }
-    }
-
-    const commissionSplitError = validateCommissionSplits(commissionSplit.splits);
-    if (commissionSplitError) {
-      toast('error', commissionSplitError);
-      return null;
-    }
 
     if (priceLocked) {
       const unconfirmed = sections.flatMap((sec) => sec.items).find((item) => {
@@ -5017,6 +4994,23 @@ export default function QuoteBuilder() {
   const formLocked = saving || converting || drawing || markingPresented || bookingAsOrder || creatingFromTemplate;
   const readOnly = isEditing && !canEdit;
   const editLocked = formLocked || readOnly;
+  // Scroll to a save problem and put the cursor in its box, once the form is unlocked again.
+  useEffect(() => {
+    const target = jumpTargetRef.current;
+    if (!target || formLocked || revising) return;
+    const elementId = target.kind === 'customer' ? 'quote-customer'
+      : target.kind === 'commission' ? 'quote-commission-split'
+      : target.kind === 'section' ? `quote-section-${target.sectionKey}`
+      : `quote-line-${target.itemKey}`;
+    const box = document.getElementById(elementId);
+    if (!box) return;
+    jumpTargetRef.current = null;
+    const field = target.kind === 'line' ? box.querySelector<HTMLElement>(`[aria-label="${target.field}"]`)
+      : target.kind === 'commission' ? box.querySelector<HTMLElement>('input, button')
+      : null;
+    box.scrollIntoView?.({ block: 'center' });
+    (field ?? box).focus({ preventScroll: true });
+  }, [jumpCount, formLocked, revising, collapsedSections, activeTab]);
   // Another rep can edit prices and booking confidence on a revised quote, but cannot add sections.
   const otherRepsQuote = isEditing && !isAdmin
     && (!profile?.id || loadedQuoteOwner?.quoteId !== id || loadedQuoteOwner?.createdBy !== profile.id);
@@ -5587,7 +5581,7 @@ export default function QuoteBuilder() {
           </div>
         </div>
         <div className="mt-3 grid grid-cols-1 gap-x-5 gap-y-4 border-t border-cream-dark pt-4 lg:grid-cols-2">
-          <div className="min-w-0">
+          <div id="quote-commission-split" tabIndex={-1} className="min-w-0 scroll-mt-24">
             <CommissionSplitEditor
               label="Commission split"
               value={commissionSplit}
@@ -6397,6 +6391,8 @@ export default function QuoteBuilder() {
                     return (
                       <article
                         key={item._key}
+                        id={`quote-line-${item._key}`}
+                        tabIndex={-1}
                         aria-label={line.prod ? `Line ${idx + 1}, ${line.prod.product_name}` : `Line ${idx + 1}`}
                         className="@container px-3 py-3.5 md:px-4 space-y-3"
                       >
@@ -6456,7 +6452,7 @@ export default function QuoteBuilder() {
                       {sec.items.map((item, idx) => {
                         const line = lineParts(item, idx + 1);
                         return (
-                          <tr key={item._key} className="border-t border-cream-dark align-top">
+                          <tr key={item._key} id={`quote-line-${item._key}`} tabIndex={-1} className="border-t border-cream-dark align-top">
                             <td className="py-3 pl-3 pr-1 pt-5 text-xs text-secondary tabular-nums md:pl-4">{idx + 1}</td>
                             <td className="py-3 px-1.5 break-words">{line.product}</td>
                             <td className="py-3 px-1.5">{line.rate}</td>
@@ -7569,6 +7565,28 @@ export default function QuoteBuilder() {
         confirmLabel="Create order anyway"
         variant="warning"
       />
+
+      {saveProblems.length > 0 && (
+        <div role="region" aria-label="Problems to fix before saving"
+          className={`sticky z-20 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 shadow-lg ${hasBottomBar ? 'bottom-[calc(7.5rem+env(safe-area-inset-bottom))]' : 'bottom-4'}`}>
+          <div className="flex items-center justify-between gap-3">
+            <p className="font-semibold">{notSavedMessage(saveProblems.length)}</p>
+            <button type="button" onClick={() => setSaveProblemsFor(null)} className="min-h-11 md:min-h-8 px-2 font-medium underline">
+              Hide
+            </button>
+          </div>
+          <ul className="max-h-24 overflow-y-auto">
+            {saveProblems.map((problem, index) => (
+              <li key={index}>
+                <button type="button" onClick={() => goToProblem(problem.target)}
+                  className="min-h-11 md:min-h-8 w-full text-left underline-offset-2 hover:underline">
+                  {problem.message}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* Phone: sticky above MobileBottomNav (min-h-11 + 1px border + safe area); -mx-4 undoes AppLayout main p-4.
           It sits in the page flow, so it never covers the last content. */}
