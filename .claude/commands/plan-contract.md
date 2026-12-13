@@ -47,6 +47,7 @@ Write `docs/plans/<YYYY-MM-DD>-<slug>-CONTRACT.md`, or add a "Behavior contract"
    - One concrete "When …, then …" line per material rule or risk, including the denied and failure cases that apply. There is no fixed count, but merge cases one test proves together and drop any that would not catch a plausible mistake.
    - Expected results come from the business rule, never from reading the new code.
    - Each case names its proof: a SQL test as the real caller, the exact query or RPC call against a real migrated database, or a browser check. It also names a safe place to run it: the local database or prover with test data, never mutating production data.
+   - **Downstream results.** For every affected write path and materially different case, name each business result that depends on the changed value or behavior. Prove the agreed result by running the real downstream reader on the record that path produced, even when the reader is unchanged. For a defect, first show that the assertion fails for the expected reason on the faulty version.
 
 **Open business decisions** go at the end: any unresolved choice about authority, lifecycle, audit, money, stock or what customers see. Each lists the options, the consequence of each, and a recommendation. A change that reverses a recorded Mason decision is always listed here, citing it. Technical choices stay with the agent or developer.
 
