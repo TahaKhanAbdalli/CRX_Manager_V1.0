@@ -5,6 +5,7 @@ Releases of CRX Manager, newest first.
 ## v0.4.0 (2026-12-14)
 
 #### ✨ New Features
+* Save lists every form problem at once and jumps to the first (PR 5, E4) (#3740)
 * Button meets the 44px phone / 40px desktop touch rule (#3742)
 * staging-only target with a production lockout (#3688)
 * picker filters and Show more, below-section note, blank note hides Reset - PR 9 (#3568)
