@@ -194,7 +194,7 @@ describe('Dispatched List', () => {
     expect(screen.getByText(/North 80 to Amy Applicator may not have finished/)).toBeInTheDocument();
   });
 
-  it('a deliberate different reassign after a lost reply gets its own key and replaces the kept one (#3543)', async () => {
+  it('a different assignee for the same location waits until the lost one is dismissed, then gets its own key (#3689)', async () => {
     h.listHandler.fn = () => Promise.resolve({ data: [h.row('1', 'North 80', 'app-bob', 'Bob Applicator')], error: null });
     h.dispatchHandler.fn = () => Promise.reject(new TypeError('Failed to fetch'));
     renderList();
@@ -209,10 +209,30 @@ describe('Dispatched List', () => {
     h.dispatchHandler.fn = () => Promise.resolve({ data: { dispatched: 1 }, error: null });
     fireEvent.change(pick, { target: { value: 'crew:crew-1' } });
     fireEvent.click(within(card).getByRole('button', { name: /Save/ }));
+    await waitFor(() => expect(stableToast.toast).toHaveBeenCalledWith('error', 'Finish or dismiss the unfinished reassignment of North 80 first.'));
+    expect(h.dispatchCalls).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: /Dismiss/ }));
+    fireEvent.click(within(card).getByRole('button', { name: /Save/ }));
     await waitFor(() => expect(h.dispatchCalls).toHaveLength(2));
     expect(h.dispatchCalls[1].p_idempotency_key).not.toBe(h.dispatchCalls[0].p_idempotency_key);
     await waitFor(() => expect(screen.queryByText(/may not have finished/)).not.toBeInTheDocument());
     expect(sessionStorage.length).toBe(0);
+  });
+
+  it('replacing a kept reassign too old to finish says so (#3689)', async () => {
+    sessionStorage.setItem('crx:pending-retry:dispatch-reassign:admin-1', JSON.stringify({
+      key: 'old-key', sentAt: Date.now() - 25 * 60 * 60 * 1000,
+      request: { actorId: 'admin-1', jobFieldId: 'jf-2', fieldName: 'South 40', choice: 'applicator:app-amy', licenseOverride: false },
+    }));
+    h.listHandler.fn = () => Promise.resolve({ data: [h.row('1', 'North 80', 'app-bob', 'Bob Applicator')], error: null });
+    renderList();
+    expect(await screen.findByText(/too long ago to finish safely/)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /Reassign/ }));
+    fireEvent.change(within(northCard()).getAllByRole('combobox').at(-1)!, { target: { value: 'applicator:app-amy' } });
+    fireEvent.click(within(northCard()).getByRole('button', { name: /Save/ }));
+    await waitFor(() => expect(h.dispatchCalls).toHaveLength(1));
+    expect(stableToast.toast).toHaveBeenCalledWith('info', expect.stringMatching(/older unfinished reassignment of South 40 was too old to finish/));
+    expect(h.dispatchCalls[0].p_idempotency_key).not.toBe('old-key');
   });
 
   it('a refused reassign keeps nothing to finish (#3543)', async () => {

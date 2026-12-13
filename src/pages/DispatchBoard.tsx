@@ -1181,6 +1181,11 @@ function usePendingReassign(performedBy: string) {
       return kept && !kept.expired
         && reassignScope(kept.request.jobFieldId, kept.request.choice, kept.request.licenseOverride) === scope ? kept.key : undefined;
     },
+    /** The key of a kept change that is too old to finish, if any. */
+    expiredKey: () => {
+      const kept = read();
+      return kept?.expired ? kept.key : undefined;
+    },
     /** The kept, still-finishable change for this location, if any. */
     unresolvedFor: (jobFieldId: string) => {
       const kept = read();
@@ -1192,14 +1197,24 @@ function usePendingReassign(performedBy: string) {
       if (kept?.expired) sync();
       return !!kept?.expired;
     },
-    /** Another location's unfinished change: it must be finished or dismissed first, never silently replaced. */
-    blockedBy: (jobFieldId: string) => {
+    /**
+     * Any other unfinished change, including a different assignee for the same location (its lost request
+     * could still land after a newer one, #3689): it must be finished or dismissed first, never replaced.
+     */
+    blockedBy: (scope: string) => {
       const kept = read();
-      return kept && !kept.expired && kept.request.jobFieldId !== jobFieldId ? kept.request : null;
+      return kept && !kept.expired
+        && reassignScope(kept.request.jobFieldId, kept.request.choice, kept.request.licenseOverride) !== scope
+        ? kept.request : null;
     },
-    /** False when the browser could not keep it: the caller must not send. */
-    keep: (key: string, request: PendingReassign) => {
+    /**
+     * False when the browser could not keep it: the caller must not send. Replacing a kept change too old to
+     * finish is reported through `onReplacedExpired`, never done silently (#3689).
+     */
+    keep: (key: string, request: PendingReassign, onReplacedExpired: (old: PendingReassign) => void) => {
+      const old = read();
       if (!savePendingRetry(name, key, request)) return false;
+      if (old?.expired) onReplacedExpired(old.request);
       sync();
       return true;
     },
@@ -1314,7 +1329,7 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
   // A reassign whose reply was lost survives a page reload here, so the same change is re-sent
   // with the same key: the server replays what it saved instead of writing it twice (#3543).
   const kept = usePendingReassign(performedBy);
-  const { keyFor: keptKeyFor, settleIfShown } = kept;
+  const { keyFor: keptKeyFor, expiredKey: keptExpiredKey, settleIfShown } = kept;
   // The scope of the write CURRENTLY in flight (or null). On a reload, fetchRows() clears
   // EVERY cached key EXCEPT this one — the only key that legitimately must survive a reload
   // is the outstanding write's, for its own post-commit-error retry; every other cached key
@@ -1328,12 +1343,13 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
     const keptKey = keptKeyFor(scope);
     if (keptKey) return keptKey;
     let key = reassignKeysRef.current.get(scope);
-    if (!key) {
+    // A key whose kept change is too old to finish must never be re-sent: its receipt may be gone (#3689).
+    if (!key || key === keptExpiredKey()) {
       key = generateIdempotencyKey('dispatch_job_locations', `${performedBy}:${scope}`);
       reassignKeysRef.current.set(scope, key);
     }
     return key;
-  }, [performedBy, keptKeyFor]);
+  }, [performedBy, keptKeyFor, keptExpiredKey]);
 
   /** Get (or mint once) the undispatch key for a specific row. */
   const getUndispatchKey = useCallback((jobFieldId: string): string => {
@@ -1452,15 +1468,15 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
     const pendingRequest: PendingReassign = {
       actorId: performedBy, jobFieldId: row.job_field_id, fieldName: row.field_name ?? null, choice, licenseOverride,
     };
-    const blocking = kept.blockedBy(row.job_field_id);
-    if (blocking) {
-      toast('error', `Finish or dismiss the unfinished reassignment of ${blocking.fieldName || 'another location'} first.`);
-      return;
-    }
     // Idempotency key scoped to the FULL intent (row + chosen assignee + override) so a
     // stale key from a committed-but-errored attempt can only replay the IDENTICAL intent,
     // never a changed assignee on the same row (Codex #37 final-6 MED).
     const scope = reassignScope(row.job_field_id, choice, licenseOverride);
+    const blocking = kept.blockedBy(scope);
+    if (blocking) {
+      toast('error', `Finish or dismiss the unfinished reassignment of ${blocking.fieldName || 'another location'} first.`);
+      return;
+    }
     setBusyId(row.job_field_id);
     // Mark THIS scope in flight so a concurrent fetchRows() (Reload / filter change)
     // preserves only this key, not a stale one (Codex #37 final-8/9). Cleared when the RPC resolves.
@@ -1473,7 +1489,8 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, isAdmin,
         crew_id: kind === 'crew' ? id : null,
       }];
       // Kept before sending: without it a lost reply could not be finished after a reload.
-      if (!kept.keep(key, pendingRequest)) {
+      if (!kept.keep(key, pendingRequest, (old) => toast('info',
+        `The older unfinished reassignment of ${old.fieldName || 'a location'} was too old to finish and was cleared. Check the list for what was saved.`))) {
         activeScopeRef.current = null;
         toast('error', 'This browser could not keep the change safely. Nothing was sent.');
         setBusyId(null);
