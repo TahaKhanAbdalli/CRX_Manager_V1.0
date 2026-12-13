@@ -47,6 +47,7 @@ import {
   Power,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { BEFORE_SIGN_OUT_EVENT } from '../../hooks/useUnsavedChanges';
 import { hasPageAccess, getPageKeyFromPath } from '../../lib/pagePermissions';
 import { getVisitCounts, getVisitCountKey, VISIT_COUNTS_CHANGED_EVENT } from '../../lib/recentPages';
 import { supabase } from '../../lib/db';
@@ -56,6 +57,7 @@ import { rolesForPage, type PagePath } from '../../appPages';
 import type { UserRole } from '../../types';
 import logoWhite from '../../assets/logo_3-01_(3).png';
 import SidebarLinkRow from './SidebarLinkRow';
+import ConfirmModal from '../ui/ConfirmModal';
 
 // --- Types ---
 
@@ -332,6 +334,14 @@ export default function Sidebar({ mobileOpen, onClose }: SidebarProps) {
   const location = useLocation();
   const userRole = profile?.role;
   const mobileDrawerRef = useRef<HTMLElement>(null);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
+
+  function requestSignOut() {
+    // Sign-out clears the session before React Router can warn the active editor.
+    const ready = window.dispatchEvent(new Event(BEFORE_SIGN_OUT_EVENT, { cancelable: true }));
+    onClose();
+    if (ready) setConfirmSignOut(true);
+  }
 
   // Flag-gated per-line split-billing nav link. OFF by default → link hidden, app unchanged.
   const [splitBillingEnabled, setSplitBillingEnabled] = useState(false);
@@ -759,7 +769,7 @@ export default function Sidebar({ mobileOpen, onClose }: SidebarProps) {
             </div>
           </div>
           <button
-            onClick={signOut}
+            onClick={requestSignOut}
             className="flex items-center gap-2 w-full px-3 py-2 text-sm text-gray-400
               hover:text-white hover:bg-white/5 rounded-lg transition-colors"
           >
@@ -834,7 +844,7 @@ export default function Sidebar({ mobileOpen, onClose }: SidebarProps) {
                 </div>
               </div>
               <button
-                onClick={signOut}
+                onClick={requestSignOut}
                 className="flex items-center gap-2 w-full px-3 py-2 text-sm text-gray-400
                   hover:text-white hover:bg-white/5 rounded-lg transition-colors"
               >
@@ -853,7 +863,7 @@ export default function Sidebar({ mobileOpen, onClose }: SidebarProps) {
                 </div>
               </div>
               <button
-                onClick={signOut}
+                onClick={requestSignOut}
                 aria-label="Sign out"
                 className="group relative flex items-center justify-center w-8 h-8 text-gray-400
                   hover:text-white hover:bg-white/5 rounded-lg transition-colors"
@@ -867,6 +877,20 @@ export default function Sidebar({ mobileOpen, onClose }: SidebarProps) {
           )}
         </div>
       </aside>
+      <ConfirmModal
+        open={confirmSignOut}
+        onClose={() => setConfirmSignOut(false)}
+        onConfirm={() => {
+          setConfirmSignOut(false);
+          if (window.dispatchEvent(new Event(BEFORE_SIGN_OUT_EVENT, { cancelable: true }))) {
+            void signOut();
+          }
+        }}
+        title="Sign out of CRX?"
+        message="Signing out applies to every open CRX tab. Unsaved edits will be lost. Saves already sent may still finish."
+        confirmLabel="Sign out"
+        cancelLabel="Keep working"
+      />
     </>
   );
 }

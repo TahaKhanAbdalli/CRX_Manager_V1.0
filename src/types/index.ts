@@ -718,6 +718,11 @@ export interface Customer {
   parent_customer?: Customer;
 }
 
+export type CustomerFinancingAccounts = Pick<
+  Database['public']['Tables']['customer_financing_accounts']['Row'],
+  'cfa_account_number' | 'john_deere_financial_account_number' | 'dll_account_number'
+>;
+
 /**
  * customer_credit_exposure(p_customer_id) result (migration 20261027030000). exposure_cents is the
  * sum of every rep's draft, unposted, posted and overdue invoice balances (negatives as 0), in
