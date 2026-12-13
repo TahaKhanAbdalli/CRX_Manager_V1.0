@@ -58,6 +58,7 @@ Releases of CRX Manager, newest first.
 * show product cost age on phone cards (#3345)
 
 #### 🧹 Refactors & Chore
+* v0.4.0 release smoke chains for 16 uncovered functions (#3739)
 * loading and error lines match the rulebook; DESIGN.md names the Style D page title (#3735)
 * Taha's six widths are the one list; tab count bubbles match the code (#3722)
 * prove downstream business results on every write path (#3687)
