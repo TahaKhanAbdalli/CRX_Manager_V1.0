@@ -21,6 +21,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* Step 0 uses PATH codex; build/hunt use the gate's Codex finder (#3693)
 * nine Sales Reports screen fixes (#3484 #3486 #3487 #3517-#3522) (#3686)
 * tell Sol to write money without a dollar sign (#3670)
 * searching a workflow run log is not the command it names (#3528)
