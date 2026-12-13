@@ -86,9 +86,9 @@
  * Exit codes: passthrough of codex's status; 124 on timeout (partial output kept).
  */
 import { spawnSync, execSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
 import { buildRunOverrides, DESKTOP_CONTROL_NOTE, NO_LIVE_TOOL_ARGS } from './lib/codex-computer-use.mjs'
+import { codexExecutable } from './write-codex-push-proof.mjs'
 
 function fail(msg, code = 2) {
   console.error(`[codex-build] ${msg}`)
@@ -124,23 +124,9 @@ try {
   repoRoot = process.cwd()
 }
 
-// Resolve the newest codex.exe under the version-hashed bin dir; fall back to PATH.
-function resolveCodex() {
-  const binDir = 'C:/Users/mason/AppData/Local/OpenAI/Codex/bin'
-  try {
-    if (existsSync(binDir)) {
-      const candidates = readdirSync(binDir)
-        .map((d) => join(binDir, d, 'codex.exe'))
-        .filter((p) => existsSync(p))
-        .map((p) => ({ p, m: statSync(p).mtimeMs }))
-        .sort((a, b) => b.m - a.m)
-      if (candidates.length) return candidates[0].p
-    }
-  } catch { /* fall through */ }
-  return 'codex' // PATH shim
-}
-
-const codex = resolveCodex()
+// Same binary the review gates use (Store app copy first); the AppData bin folders hold stale builds.
+let codex
+try { codex = codexExecutable() } catch { codex = 'codex' } // no app install: keep the old PATH fallback
 
 // Prompt on STDIN (codex reads instructions from stdin when no positional prompt is
 // given), so there is no argv length limit however large the file list grows.

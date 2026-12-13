@@ -24,12 +24,12 @@ If the CLI is missing or broken, use `/codex-cross-review` (a paste doc) instead
 ## Step 0: Resolve the CLI
 
 ```bash
-CODEX=$(ls -t /c/Users/mason/AppData/Local/OpenAI/Codex/bin/*/codex.exe 2>/dev/null | head -1)
+CODEX=$(command -v codex)
 [ -x "$CODEX" ] || { echo "Codex CLI not found — fall back to /codex-cross-review"; exit 1; }
 "$CODEX" --version
 ```
 
-Never hard-code the version-hash path.
+Use the `codex` on PATH, not the `AppData\Local\OpenAI\Codex\bin\*` folders: they hold old builds, and on 2026-12-13 the newest-folder pick was 0.167.0-alpha, which refused `gpt-6.3-astra`, while PATH `codex` was 0.177.1.
 
 ## Step 1: Pick the scope
 
