@@ -2655,6 +2655,44 @@ export type Database = {
           },
         ]
       }
+      customer_financing_accounts: {
+        Row: {
+          cfa_account_number: string | null
+          created_at: string
+          customer_id: string
+          dll_account_number: string | null
+          john_deere_financial_account_number: string | null
+          row_version: number
+          updated_at: string
+        }
+        Insert: {
+          cfa_account_number?: string | null
+          created_at?: string
+          customer_id: string
+          dll_account_number?: string | null
+          john_deere_financial_account_number?: string | null
+          row_version?: number
+          updated_at?: string
+        }
+        Update: {
+          cfa_account_number?: string | null
+          created_at?: string
+          customer_id?: string
+          dll_account_number?: string | null
+          john_deere_financial_account_number?: string | null
+          row_version?: number
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "customer_financing_accounts_customer_id_fkey"
+            columns: ["customer_id"]
+            isOneToOne: true
+            referencedRelation: "customers"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       customer_interactions: {
         Row: {
           callback_note_id: string | null

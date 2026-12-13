@@ -1,6 +1,8 @@
 import { useCallback, useEffect, type MutableRefObject } from 'react';
 import { useBlocker, type BlockerFunction } from 'react-router';
 
+export const BEFORE_SIGN_OUT_EVENT = 'crx:before-sign-out';
+
 /**
  * Hook to warn users when navigating away from a page with unsaved changes.
  * Uses React Router's useBlocker for in-app navigation and beforeunload for tab close.

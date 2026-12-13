@@ -15,7 +15,7 @@ import Badge, { statusToBadgeVariant } from '../components/ui/Badge';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { useBelowCostApproval } from '../contexts/BelowCostApprovalContext';
-import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
+import { BEFORE_SIGN_OUT_EVENT, useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useLatestRef } from '../hooks/useLatestRef';
 import { supabase, supabaseUntyped, assertRpcResult, checkMutationResult, hasRpcCode, RpcErrorCodes, sanitizeError } from '../lib/db';
@@ -60,6 +60,8 @@ import YearEndSummaryDialog from '../components/reports/YearEndSummaryDialog';
 import CustomerContacts, { CustomerInteractionsHistory } from '../components/customers/CustomerContacts';
 import LogInteractionModal from '../components/customers/LogInteractionModal';
 import CustomerFacts from '../components/customers/CustomerFacts';
+import CustomerFinancingSection from '../components/customers/CustomerFinancingSection';
+import { hasPageAccess } from '../lib/pagePermissions';
 import CustomerPrepCard from '../components/customers/CustomerPrepCard';
 import CustomerSearchPicker from '../components/customers/CustomerSearchPicker';
 import CustomerDocuments from '../components/customers/CustomerDocuments';
@@ -327,6 +329,8 @@ export default function CustomerDetail() {
 
   // Track dirty state for unsaved changes warning
   const [isDirty, setIsDirty] = useState(false);
+  const [financingDirty, setFinancingDirty] = useState(false);
+  const [financingSaving, setFinancingSaving] = useState(false);
   const initialLoadDone = useRef(false);
   // Set when the user picks a tier, so the Settings default never overwrites their choice.
   const tierChosenRef = useRef(false);
@@ -340,7 +344,21 @@ export default function CustomerDetail() {
   const suppressDirtyUntilReloadSettlesRef = useRef(false);
   // Lets the navigate() right after a successful save past the prompt (see useUnsavedChanges).
   const skipUnsavedPromptRef = useRef(false);
-  const blocker = useUnsavedChanges(isDirty, skipUnsavedPromptRef);
+  const blocker = useUnsavedChanges(isDirty || financingDirty || financingSaving, skipUnsavedPromptRef);
+
+  useEffect(() => {
+    if (!isDirty && !financingDirty && !financingSaving && blocker.state === 'blocked') blocker.reset();
+  }, [blocker, isDirty, financingDirty, financingSaving]);
+
+  useEffect(() => {
+    if (!financingSaving) return;
+    function checkFinancingBeforeSignOut(event: Event) {
+      event.preventDefault();
+      toast('warning', 'Wait for the financing save to finish before signing out.');
+    }
+    window.addEventListener(BEFORE_SIGN_OUT_EVENT, checkFinancingBeforeSignOut);
+    return () => window.removeEventListener(BEFORE_SIGN_OUT_EVENT, checkFinancingBeforeSignOut);
+  }, [financingSaving, toast]);
 
   // The tab loader below guards its writes with a sequence number, but the PRIMARY
   // record needs the same discipline and did not have it. The per-customer reads
@@ -1508,6 +1526,16 @@ export default function CustomerDetail() {
     );
   }
 
+  const commissionSplits = customer.default_commission_split?.splits;
+  const canEditFinancing = profile?.is_active && (
+    profile.role === 'admin' || profile.role === 'office'
+    || (profile.role === 'sales_rep' && customer.id === id
+      && hasPageAccess(profile.role, profile.denied_pages, 'customers')
+      && Array.isArray(commissionSplits)
+      && commissionSplits.some((split) => typeof split?.recipient_user_id === 'string'
+        && split.recipient_user_id.trim().toLowerCase() === profile.id))
+  );
+
   const handleGenerateSummary = async (season: number, options: YearEndSummaryOptions) => {
     if (!id || isNew) return;
     setSummaryLoading(true);
@@ -1777,7 +1805,8 @@ export default function CustomerDetail() {
           </SectionCard>
 
           {/* Billing terms, moved out of Contact. Who can edit each field is unchanged: tier, credit limit and
-              discount are admin-only (Mason 2026-11-01); the rest save with Save Changes like any other field. */}
+              discount are admin-only (Mason 2026-11-01). Financing account numbers have their own save button.
+              The other billing fields save with Save Changes. */}
           <SectionCard id="customer-billing" icon={<Receipt className="w-5 h-5" />} title="Billing">
             <div className="space-y-4 p-4 sm:p-5">
               {!isAdmin && (
@@ -1902,6 +1931,18 @@ export default function CustomerDetail() {
                   />
                 </div>
               </div>
+              {canEditFinancing && (
+                isNew ? (
+                  <p className="text-sm text-secondary">Save the customer to add financing account numbers.</p>
+                ) : id && (
+                  <CustomerFinancingSection
+                    key={profile.id + ':' + id}
+                    customerId={id}
+                    onDirtyChange={setFinancingDirty}
+                    onSavingChange={setFinancingSaving}
+                  />
+                )
+              )}
             </div>
           </SectionCard>
 
@@ -2614,6 +2655,8 @@ export default function CustomerDetail() {
 
       <UnsavedChangesModal
         open={blocker.state === 'blocked'}
+        disableLeave={financingSaving}
+        message={financingSaving ? 'Financing account numbers are being saved. Wait for the save to finish before leaving.' : undefined}
         onStay={() => blocker.reset?.()}
         onLeave={() => blocker.proceed?.()}
       />
