@@ -214,7 +214,7 @@ Gently rounded, never sharp and never bubbly. Buttons, inputs and icon buttons u
 All shared pieces live in `src/components/ui/` and `src/components/layout/`. Use them before writing new markup.
 
 ### Buttons (`Button`)
-- **Variants:** primary (crx-green, white text, small shadow), secondary (white with a gray border), ghost (text only, gray hover fill), danger (red-600). Sizes sm, md (default) and lg.
+- **Variants:** primary (crx-green, white text, small shadow), secondary (white with a gray border), ghost (text only, gray hover fill), danger (red-600). Sizes sm, md (default) and lg. md is at least 44px tall below 768px and 40px above, lg at least 44px, meeting the touch rule; sm (about 32px) is for dense desktop rows only, and `.phone-touch` lifts it to 44px on phone screens.
 - **States:** colour transitions over 150ms; disabled is 50% opacity; `loading` swaps the icon for a spinner. Pass `showChevron` only on a button that goes to another page or the next step; Save and other in-place actions never show the › arrow.
 
 ### Status badges (`Badge`)

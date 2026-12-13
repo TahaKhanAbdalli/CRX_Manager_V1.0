@@ -1,0 +1,3 @@
+## 2026-12-13 - Buttons meet the touch-target rule by default
+
+The rules say controls are at least 44px tall below 768px and 40px above, but the standard `Button` (`src/components/ui/Button.tsx`) came out about 36px at its default size. The default (md) size now has a minimum height of 44px on phones and 40px on desktop, and lg a minimum of 44px. The small size stays compact for dense desktop rows; `.phone-touch` still lifts it to 44px on phone screens. Many screens already added `min-h-11` by hand; on desktop those buttons now follow the 40px rule. Nothing a button does changes, only its minimum height.

@@ -59,6 +59,15 @@ describe('Button', () => {
     expect(screen.getByRole('button').className).toContain('px-4 py-2');
   });
 
+  // Touch targets: 44px below 768px and 40px above for md; lg is 44px; sm stays compact for dense desktop rows.
+  it('gives md and lg buttons the touch-target minimum heights', () => {
+    render(<><Button>Medium</Button><Button size="lg">Large</Button><Button size="sm">Small</Button></>);
+    const md = screen.getByRole('button', { name: 'Medium' }).className.split(/\s+/);
+    expect(md).toEqual(expect.arrayContaining(['min-h-11', 'md:min-h-10']));
+    expect(screen.getByRole('button', { name: 'Large' }).className.split(/\s+/)).toContain('min-h-11');
+    expect(screen.getByRole('button', { name: 'Small' }).className).not.toContain('min-h-');
+  });
+
   it('applies sm size', () => {
     render(<Button size="sm">Small</Button>);
     expect(screen.getByRole('button').className).toContain('px-3 py-1.5');

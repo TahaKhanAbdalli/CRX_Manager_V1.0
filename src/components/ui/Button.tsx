@@ -24,10 +24,12 @@ const variantClasses: Record<Variant, string> = {
     'bg-red-600 text-white hover:bg-red-700 active:bg-red-800 shadow-sm',
 };
 
+// Touch targets (docs/workflows/UI_PATTERNS.md, Controls and feedback): 44px below 768px and 40px above for the full-size
+// buttons. sm stays compact for dense desktop rows, like Dropdown size sm; on phone screens .phone-touch lifts it to 44px.
 const sizeClasses: Record<Size, string> = {
   sm: 'px-3 py-1.5 text-sm gap-1.5',
-  md: 'px-4 py-2 text-sm gap-2',
-  lg: 'px-5 py-2.5 text-base gap-2',
+  md: 'px-4 py-2 text-sm gap-2 min-h-11 md:min-h-10',
+  lg: 'px-5 py-2.5 text-base gap-2 min-h-11',
 };
 
 const Button = forwardRef<HTMLButtonElement, ButtonProps>(
