@@ -311,23 +311,26 @@ BEGIN
   -- A received line is immutable. The supported partially-received edit is an
   -- unchanged received line plus a new/unreceived line; its remainder must be
   -- included immediately.
-  v_items := jsonb_build_array(
+  SELECT jsonb_build_array(
     jsonb_build_object(
-      'id', v_po_item,
-      'product_id', v_product,
-      'product_name', v_product_name,
-      'quantity_ordered', 12,
-      'unit_cost_cents', 100,
-      'unit_size', v_unit_size
+      'id', line.id,
+      'product_id', line.product_id,
+      'product_name', line.product_name,
+      'quantity_ordered', line.quantity_ordered,
+      'unit_cost_cents', line.unit_cost_cents,
+      'unit_size', line.unit_size
     ),
     jsonb_build_object(
       'product_id', v_product,
       'product_name', v_product_name,
       'quantity_ordered', 2,
       'unit_cost_cents', 100,
-      'unit_size', v_unit_size
+      'unit_size', line.unit_size
     )
-  );
+  )
+  INTO STRICT v_items
+  FROM public.purchase_order_items line
+  WHERE line.id = v_po_item;
   PERFORM public.save_purchase_order(
     v_po,
     jsonb_build_object(
@@ -473,7 +476,7 @@ BEGIN
   INSERT INTO public.purchase_order_items (purchase_order_id,product_id,quantity_ordered,quantity_received,unit_cost,unit_size)
     VALUES (v_damage_po,v_product,2,0,1.00,v_unit_size) RETURNING id INTO v_damage_line;
   v_result := public.receive_po_items(jsonb_build_array(jsonb_build_object(
-    'po_item_id',v_damage_line,'quantity',1,'condition','damaged')),v_admin,'smk-s9-damage-receipt-' || v_suffix);
+    'po_item_id',v_damage_line,'quantity',1,'condition','short')),v_admin,'smk-s9-damage-receipt-' || v_suffix);
   v_damage_key := 'damaged-receiving:' || v_damage_po || ':' || encode(extensions.digest(convert_to(
     array_to_json(ARRAY[v_result -> 'receiving_record_ids' ->> 0])::text, 'UTF8'), 'sha256'), 'hex');
 
