@@ -169,8 +169,23 @@ describe('generateReportPdf', () => {
     const textCalls = mockDoc.text.mock.calls;
     const hasSub = textCalls.some(
       (args: unknown[]) => args[0] === 'Q1 2026 Summary'
+        || (Array.isArray(args[0]) && args[0].includes('Q1 2026 Summary'))
     );
     expect(hasSub).toBe(true);
+  });
+
+  it('wraps a long vendor and search subtitle before the report table', async () => {
+    mockDoc.splitTextToSize.mockImplementation((text: string) =>
+      text.startsWith('Vendor:') ? ['Vendor: long supplier name', 'Search: matching vendor and product'] : [text]
+    );
+    const subtitle = 'Vendor: a very long supplier name | Search: matching vendor and product';
+    await generateReportPdf(makeOptions({ subtitle }));
+    mockDoc.splitTextToSize.mockImplementation((text: string) => [text]);
+    const calls = mockDoc.text.mock.calls;
+    expect(calls).toContainEqual([['Vendor: long supplier name', 'Search: matching vendor and product'], expect.any(Number), expect.any(Number)]);
+    const subtitleCall = calls.find((call) => Array.isArray(call[0]) && call[0].includes('Search: matching vendor and product'));
+    const tableStart = (mockAutoTable.mock.calls[0][1] as { startY: number }).startY;
+    expect(tableStart).toBeGreaterThan(Number(subtitleCall?.[2]));
   });
 
   it('renders date range when provided', async () => {
@@ -369,7 +384,8 @@ describe('generateReportPdf: quote PDF design', () => {
     await generateReportPdf(makeQuotesReport(4));
     const [, , , logoTop, , logoH] = mockDoc.addImage.mock.calls[0] as number[];
     const title = drawnText.find((d) => d.text === 'Quotes');
-    const subtitle = drawnText.find((d) => d.text === '4 quote(s) selected');
+    const subtitle = drawnText.find((d) => d.text === '4 quote(s) selected'
+      || (Array.isArray(d.text) && d.text.includes('4 quote(s) selected')));
     expect(title).toBeDefined();
     expect(subtitle).toBeDefined();
     expect(title!.y).toBeGreaterThan(logoTop + logoH);

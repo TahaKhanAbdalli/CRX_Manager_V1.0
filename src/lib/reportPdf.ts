@@ -87,7 +87,9 @@ export async function generateReportPdf(options: ReportPdfOptions) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.setTextColor(...QUOTE_MUTED);
-    doc.text(options.subtitle, margin, y);
+    const subtitleLines = doc.splitTextToSize(options.subtitle, contentW) as string[];
+    doc.text(subtitleLines, margin, y);
+    y += Math.max(0, subtitleLines.length - 1) * 11;
   }
   y += 12;
 

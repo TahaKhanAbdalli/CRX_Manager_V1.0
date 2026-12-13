@@ -127,6 +127,7 @@ describe('QuickReceivePanel Product identity', () => {
               po_item_id: 'po-item-for-b',
               purchase_order_id: 'po-b',
               po_number: 'PO-B',
+              unit_size: 'Case',
               quantity_allocated: 3,
               unit_cost: 25,
             }],
@@ -277,6 +278,9 @@ describe('QuickReceivePanel Product identity', () => {
       expect(mocks.toast.mock.calls.filter(([kind]) => kind === 'success')).toEqual([]);
       expect(mocks.toast.mock.calls.filter(([kind]) => kind === 'error')).toEqual([]);
       await waitFor(() => expect(downloadReceivingPdf).toHaveBeenCalledTimes(1));
+      expect(downloadReceivingPdf).toHaveBeenCalledWith(expect.objectContaining({
+        items: [expect.objectContaining({ unit_size: 'Case', stock_unit: 'GAL', quantity_received: 3 })],
+      }));
       const receivingCalls = mocks.rpc.mock.calls.filter(([name]) => name === 'receive_po_items');
       expect(receivingCalls).toHaveLength(1);
       const args = receivingCalls[0][1] as { p_idempotency_key: string };
