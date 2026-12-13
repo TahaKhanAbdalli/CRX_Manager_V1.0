@@ -6943,7 +6943,7 @@ describe('QuoteBuilder', () => {
       expect(screen.getByRole('button', { name: 'Actions for line 1 in Products' })).toBeDisabled();
       expect(screen.queryByRole('button', { name: /Add product/ })).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /Add a section/ })).not.toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: /Add a note for this section/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Add note (above|below) products/ })).not.toBeInTheDocument();
       expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
 
       const collapse = screen.getByRole('button', { name: 'Collapse section' });
@@ -7082,6 +7082,236 @@ describe('QuoteBuilder', () => {
         p_sections: Array<{ items: Array<{ id: string | null; notes: string | null }> }>;
       };
       expect(saveArgs.p_sections[0].items[0]).toMatchObject({ id: 'item-1', notes: 'Apply before rain' });
+    });
+
+    // A draft whose one line's product carries a default note, with optional section and line patches.
+    function serveNoted(itemPatch: Record<string, unknown> = {}, sectionPatch: Record<string, unknown> = {}) {
+      const fixture = makeQuoteFixture('draft', 7);
+      const product = { ...fixture.product, quoting_notes: 'Shake well' };
+      mockFrom.mockImplementation((table: string) => buildChain({
+        data: table === 'quotes' ? fixture.quote
+          : table === 'quote_sections' ? [{ ...fixture.section, ...sectionPatch }]
+            : table === 'quote_items' ? [{ ...fixture.item, product, ...itemPatch }]
+              : table === 'customers' ? [QUOTE_FIXTURE_CUSTOMER]
+                : table === 'products' ? [product]
+                  : [],
+        error: null,
+      }));
+      renderQuoteBuilder(fixture.quote.id);
+    }
+
+    it('E9: a blanked line note hides Reset note; the open editor offers Use default note, which restores it', async () => {
+      serveNoted({ notes: 'Custom' });
+      await loaded();
+      expect(screen.getByRole('button', { name: 'Reset note' })).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Actions for line 1 in Products' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /note$/ }));
+      const note = await screen.findByRole('textbox', { name: 'Line note' });
+      fireEvent.change(note, { target: { value: '' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+      expect(screen.queryByRole('button', { name: 'Reset note' })).not.toBeInTheDocument();
+      expect(screen.queryByText(/^Note:/)).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Actions for line 1 in Products' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /note$/ }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Use default note' }));
+      expect(screen.getByRole('textbox', { name: 'Line note' })).toHaveValue('Shake well');
+      expect(screen.queryByRole('button', { name: 'Use default note' })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+      expect(screen.getByText('Note: Shake well')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Reset note' })).not.toBeInTheDocument();
+    });
+
+    it('B5: no below-section note box without a saved section_notes', async () => {
+      serveNoted();
+      await loaded();
+      expect(screen.queryByRole('textbox', { name: 'Note printed below this section' })).not.toBeInTheDocument();
+    });
+
+    it('B5: a blank below-section note from an older quote still shows its box', async () => {
+      serveNoted({}, { section_notes: '' });
+      await loaded();
+      expect(screen.getByRole('textbox', { name: 'Note printed below this section' })).toHaveValue('');
+      expect(screen.queryByRole('button', { name: 'Add note below products' })).not.toBeInTheDocument();
+    });
+
+    it('B5: the note printed below a section can be edited or removed, and the PDF gets the change', async () => {
+      serveNoted({}, { section_notes: 'Old rollover note' });
+      await loaded();
+      const box = screen.getByRole('textbox', { name: 'Note printed below this section' });
+      expect(box).toHaveValue('Old rollover note');
+      const pdfSections = () => (mockGenerateQuotePdf.mock.calls.at(-1) as unknown as [{ sections: Array<{ section_notes?: string }> }])[0].sections;
+      const closePreview = async () => {
+        fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Preview and send' })).not.toBeInTheDocument());
+      };
+
+      // Clearing the text keeps the box, so the rep can retype.
+      fireEvent.change(box, { target: { value: '' } });
+      expect(screen.getByRole('textbox', { name: 'Note printed below this section' })).toBe(box);
+      fireEvent.change(box, { target: { value: 'Edited below note' } });
+      fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+      await screen.findByRole('dialog', { name: 'Preview and send' });
+      await waitFor(() => expect(mockGenerateQuotePdf).toHaveBeenCalled());
+      expect(pdfSections()[0].section_notes).toBe('Edited below note');
+      await closePreview();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Remove the note printed below this section' }));
+      expect(screen.queryByRole('textbox', { name: 'Note printed below this section' })).not.toBeInTheDocument();
+      const callsBefore = mockGenerateQuotePdf.mock.calls.length;
+      fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+      await screen.findByRole('dialog', { name: 'Preview and send' });
+      await waitFor(() => expect(mockGenerateQuotePdf.mock.calls.length).toBeGreaterThan(callsBefore));
+      expect(pdfSections()[0].section_notes).toBeUndefined();
+    });
+
+    // Mason 2026-12-12: each section offers a note above and a note below its products, each edited where it prints.
+    const saveSectionsOf = async () => {
+      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'save_quote'
+        ? { data: { quote_id: 'quote-draft-7', row_version: 8, item_ids: {} }, error: null }
+        : { data: null, error: null }));
+      mockRpc.mockClear();
+      fireEvent.click(screen.getByRole('button', { name: /Save draft/ }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
+      return (mockRpc.mock.calls.find(([name]) => name === 'save_quote')?.[1] as {
+        p_sections: Array<{ section_notes: string | null; section_header_notes: string | null }>;
+      }).p_sections[0];
+    };
+    const noteBox = (where: 'above' | 'below') => screen.queryByRole('textbox', { name: `Note printed ${where} this section` });
+    const addNote = (where: 'above' | 'below') => screen.queryByRole('button', { name: `Add note ${where} products` });
+
+    it('a new section offers both notes; each opens its box on its own side of the products', async () => {
+      mockFrom.mockImplementation(() => buildChain({ data: [], error: null }));
+      renderQuoteBuilder();
+      const above = await screen.findByRole('button', { name: 'Add note above products' });
+      expect(addNote('below')).toBeInTheDocument();
+
+      fireEvent.click(above);
+      const aboveBox = noteBox('above')!;
+      await waitFor(() => expect(aboveBox).toHaveFocus());
+      expect(addNote('above')).not.toBeInTheDocument();
+      fireEvent.click(addNote('below')!);
+      const belowBox = noteBox('below')!;
+      expect(addNote('below')).not.toBeInTheDocument();
+      // Above box, then the section's products ("No products yet"), then the below box.
+      const empty = screen.getByText(/No products yet/);
+      expect(aboveBox.compareDocumentPosition(empty) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(empty.compareDocumentPosition(belowBox) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('typed notes save to their own fields; Clear keeps the box, Remove closes it and saves none, and it can be added again', async () => {
+      serveNoted();
+      await loaded();
+      fireEvent.click(addNote('above')!);
+      fireEvent.change(noteBox('above')!, { target: { value: 'Apply before 10am' } });
+      fireEvent.click(addNote('below')!);
+      fireEvent.change(noteBox('below')!, { target: { value: 'Keep from freezing' } });
+      // The products sit between the two boxes.
+      const line = screen.getAllByRole('spinbutton', { name: 'Price per unit' })[0];
+      expect(noteBox('above')!.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(line.compareDocumentPosition(noteBox('below')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(await saveSectionsOf()).toMatchObject({ section_header_notes: 'Apply before 10am', section_notes: 'Keep from freezing' });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Clear the note printed above this section' }));
+      expect(noteBox('above')).toHaveValue('');
+      expect(noteBox('above')).toHaveFocus();
+      fireEvent.click(screen.getByRole('button', { name: 'Remove the note printed below this section' }));
+      expect(noteBox('below')).not.toBeInTheDocument();
+      expect(addNote('below')).toBeInTheDocument();
+      expect(addNote('above')).not.toBeInTheDocument();
+      expect(await saveSectionsOf()).toMatchObject({ section_header_notes: null, section_notes: null });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Remove the note printed above this section' }));
+      expect(noteBox('above')).not.toBeInTheDocument();
+      fireEvent.click(addNote('below')!);
+      expect(noteBox('below')).toHaveValue('');
+      fireEvent.change(noteBox('below')!, { target: { value: 'Re-added' } });
+      expect(await saveSectionsOf()).toMatchObject({ section_header_notes: null, section_notes: 'Re-added' });
+    });
+
+    it('Customer view offers no new section notes; a saved one still shows', async () => {
+      serveNoted({}, { section_header_notes: 'Apply before 10am' });
+      await loaded();
+      expect(addNote('below')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /Customer view/ }));
+      expect(addNote('above')).not.toBeInTheDocument();
+      expect(addNote('below')).not.toBeInTheDocument();
+      expect(noteBox('above')).toHaveValue('Apply before 10am');
+    });
+
+    it('a line note says it will not print when the chosen PDF layout has no Notes column', async () => {
+      serveNoted({ notes: 'Custom' });
+      await loaded();
+      // No layouts load in this test, so the built-in default (no Notes column) applies.
+      expect(screen.getByText('Not on the PDF: the chosen layout has no Notes column.')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /Customer view/ }));
+      expect(screen.queryByText(/Not on the PDF/)).not.toBeInTheDocument();
+    });
+
+    // A new quote whose product list is `catalog`, with the picker open on a blank line.
+    async function openPickerWith(catalog: Array<Record<string, unknown>>) {
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'products' ? catalog : [], error: null }));
+      renderQuoteBuilder();
+      await waitFor(() => expect(mockFrom).toHaveBeenCalledWith('products'));
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      fireEvent.click(await screen.findByRole('button', { name: 'Add one' }));
+      fireEvent.click(await screen.findByRole('button', { name: /Select product/ }));
+      const search = await screen.findByPlaceholderText('Search by name, SKU, category, or vendor...');
+      return { search, dialog: search.closest('[role="dialog"]') as HTMLElement };
+    }
+    const pickerRows = (dialog: HTMLElement) => within(dialog).queryAllByRole('button', { name: /^Item / });
+
+    it('P2: the product picker shows 50 rows, Show 50 more adds the rest, and a new search starts at 50 again', async () => {
+      const catalog = Array.from({ length: 60 }, (_, i) => ({ id: `p-${i + 1}`, product_name: `Item ${i + 1}`, is_active: true, tier1_price: 1 }));
+      const { search, dialog } = await openPickerWith(catalog);
+      await waitFor(() => expect(pickerRows(dialog)).toHaveLength(50));
+      const more = within(dialog).getByRole('button', { name: 'Show 50 more (10 left)' });
+      fireEvent.click(more);
+      expect(pickerRows(dialog)).toHaveLength(60);
+      expect(within(dialog).queryByRole('button', { name: /^Show 50 more/ })).not.toBeInTheDocument();
+      await waitFor(() => expect(pickerRows(dialog).at(-1)).toHaveFocus());
+
+      fireEvent.change(search, { target: { value: 'Item' } });
+      expect(pickerRows(dialog)).toHaveLength(50);
+      expect(within(dialog).getByRole('button', { name: 'Show 50 more (10 left)' })).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Show 50 more (10 left)' }));
+      expect(pickerRows(dialog)).toHaveLength(60);
+      fireEvent.change(search, { target: { value: 'nothing like this' } });
+      expect(within(dialog).getByText('No products found')).toBeInTheDocument();
+      // Back to an earlier search: it starts at 50 again, not the 60 shown before.
+      fireEvent.change(search, { target: { value: 'Item' } });
+      expect(pickerRows(dialog)).toHaveLength(50);
+    });
+
+    it('E5: category toggles filter the picker (Fertilizer = any fertilizer), combine with search, and All restores', async () => {
+      const catalog = [
+        ['Item Herb', 'Herbicide'], ['Item Foliar', 'Foliar Fertilizer'], ['Item Liquid', 'Liquid Fertilizer'],
+        ['Item Dry', 'Dry Water Soluble Fertilizer'], ['Item Seed', 'Seed Treatment'], ['Item Bio', 'Biological'],
+      ].map(([product_name, category], i) => ({ id: `p-${i}`, product_name, category, is_active: true, tier1_price: 1 }));
+      const { search, dialog } = await openPickerWith(catalog);
+      const names = () => pickerRows(dialog).map((row) => catalog.find((p) => row.textContent?.startsWith(p.product_name))?.product_name);
+      const toggle = (name: string) => within(within(dialog).getByRole('group', { name: 'Product category' })).getByRole('button', { name });
+      await waitFor(() => expect(pickerRows(dialog)).toHaveLength(6));
+      expect(toggle('All')).toHaveAttribute('aria-pressed', 'true');
+
+      fireEvent.click(toggle('Fertilizer'));
+      expect(toggle('Fertilizer')).toHaveAttribute('aria-pressed', 'true');
+      expect(toggle('All')).toHaveAttribute('aria-pressed', 'false');
+      expect(names()).toEqual(['Item Foliar', 'Item Liquid', 'Item Dry']);
+
+      fireEvent.change(search, { target: { value: 'liquid' } });
+      expect(names()).toEqual(['Item Liquid']);
+      fireEvent.change(search, { target: { value: 'bio' } });
+      expect(within(dialog).getByText('No products found in Fertilizer. Try All.')).toBeInTheDocument();
+      fireEvent.change(search, { target: { value: '' } });
+
+      fireEvent.click(toggle('Seed treatment'));
+      expect(names()).toEqual(['Item Seed']);
+      fireEvent.click(toggle('All'));
+      expect(names()).toHaveLength(6);
     });
 
     // Found at 768 px: the sr-only "Line actions" header is absolutely positioned; without a positioned
