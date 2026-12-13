@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/db';
+import { USABLE_RECEIVING_HELP } from '../lib/usableReceiving';
 
 const STORAGE_KEY = 'crx_hide_getting_started';
 
@@ -494,16 +495,16 @@ export default function GettingStarted() {
           subtitle="Ordering from vendors and tracking what's received"
         >
           <GuideStep num={1} title="Create a PO">
-            <p>Go to <strong>Supplier POs → New PO</strong>. Select the vendor, add products with quantities and unit costs. Save as Draft, then <strong>&quot;Submit&quot;</strong> when ready to send.</p>
+            <p>Go to <strong>Supplier POs → New PO</strong>. Choose a vendor and complete each product line, including unit costs if shown. Use <strong>Save as Draft</strong> to finish later or <strong>Submit PO</strong> to open the order for receiving.</p>
           </GuideStep>
           <GuideStep num={2} title="Receive items">
-            <p>When a shipment arrives, open the PO and click <strong>&quot;Receive Items&quot;</strong>. Enter actual quantities received, select condition (good / damaged / short), and add lot numbers if applicable. Damaged items trigger automatic notifications.</p>
+            <p>Open the PO and click <strong>Receive Items</strong>. {USABLE_RECEIVING_HELP} Add lot numbers where applicable and review the quantities before confirming.</p>
           </GuideStep>
           <GuideStep num={3} title="Track outstanding items">
-            <p>Use the <strong>&quot;Outstanding Items&quot;</strong> tab on the Supplier POs page to see everything still on order across all vendors — no need to open each PO individually. Filter by vendor, export to CSV or PDF.</p>
+            <p>Use <strong>Outstanding Items</strong> on the Supplier POs page to see linked products still due on submitted and partially received orders. Filter by vendor or product and export the results to CSV or PDF.</p>
           </GuideStep>
           <GuideStep num={4} title="Quick Receive (alternative)">
-            <p>For fast-paced receiving, use <strong>Quick Receive</strong> (under Receiving in the sidebar). Scan or search products, enter quantities, and the system auto-matches to the oldest open PO.</p>
+            <p>In <strong>Receiving → Quick Receive</strong>, search for products and enter usable quantities. Click <strong>Review &amp; Match</strong> and check how much goes to each open PO before confirming. Receive separate lots of the same product one at a time.</p>
           </GuideStep>
           <Tip>The <strong>Receiving Log</strong> keeps a full audit trail of everything received. You can reverse a receiving record if there was an error.</Tip>
           <Tip>Use <strong>&quot;Import from PDF&quot;</strong> on the PO list page to auto-extract items from supplier invoices via OCR.</Tip>

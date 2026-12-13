@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ReceivingLogPanel from '../components/receiving/ReceivingLogPanel';
@@ -80,22 +80,65 @@ describe('role audit controls', () => {
     const panel = () => <MemoryRouter><ReceivingLogPanel /></MemoryRouter>;
     const view = render(panel());
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Select Invented Product' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-    const confirmation = { name: 'Delete 1 receiving record?' };
+    fireEvent.click(screen.getByRole('button', { name: 'Reverse Receipts' }));
+    const confirmation = { name: 'Reverse 1 receiving record?' };
     expect(screen.getByRole('heading', confirmation)).toBeInTheDocument();
 
     mocks.role = 'sales_rep';
     view.rerender(panel());
     expect(screen.getByRole('button', { name: 'Export CSV' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Download PDF' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reverse Receipts' })).toBeNull();
     expect(screen.queryByRole('heading', confirmation)).toBeNull();
 
     mocks.role = 'admin';
     view.rerender(panel());
-    expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reverse Receipts' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', confirmation)).toBeNull();
     expect(mocks.rpc).not.toHaveBeenCalledWith('reverse_receiving_record', expect.anything());
+  });
+
+  it('shares receiving log search and selection across desktop and phone', async () => {
+    mocks.from.mockReturnValue({
+      select: () => ({ in: () => ({ eq: () => ({ order: async () => ({ data: [], error: null }) }) }) }),
+    });
+    const receipt = {
+      vendor: 'Invented Vendor', received_at: '2026-11-25T12:00:00Z', quantity_received: 1, condition: 'good',
+    };
+    mocks.rpc.mockImplementation(async (name: string) => ({
+      data: name === 'get_receiving_log' ? [
+        { ...receipt, id: 'first', po_number: 'PO-FIRST', product_name: 'First Product', lot_number: 'LOT-1' },
+        { ...receipt, id: 'second', po_number: 'PO-SECOND', product_name: 'Second Product', lot_number: 'LOT-2' },
+      ] : { items_received_today: 0, items_received_this_week: 0, items_received_this_month: 0, items_received_ytd: 0 },
+      error: null,
+    }));
+
+    render(<MemoryRouter><ReceivingLogPanel /></MemoryRouter>);
+    const desktop = within(screen.getByTestId('receiving-log-desktop-table'));
+    const desktopSearch = desktop.getByRole('textbox', { name: /Search by PO/ });
+    const phoneSearch = screen.getByRole('searchbox', { name: 'Search receiving log' });
+    await desktop.findByText('First Product');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select First Product' }));
+    expect(screen.getByText('1 selected')).toBeInTheDocument();
+
+    fireEvent.change(desktopSearch, { target: { value: 'no match' } });
+    expect(phoneSearch).toHaveValue('no match');
+    expect(screen.queryByRole('button', { name: 'Select All' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reverse Receipts' })).not.toBeInTheDocument();
+
+    fireEvent.change(phoneSearch, { target: { value: 'LOT-2' } });
+    expect(desktopSearch).toHaveValue('LOT-2');
+    expect(desktop.queryByText('First Product')).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: 'Select First Product' })).not.toBeInTheDocument();
+    fireEvent.click(desktop.getByRole('button', { name: 'Select All' }));
+    expect(screen.getByRole('checkbox', { name: 'Select Second Product' })).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Reverse Receipts' }));
+    const dialog = screen.getByRole('alertdialog', { name: 'Reverse 1 receiving record?' });
+    expect(within(dialog).getByText(/earlier reversals stay applied/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reverse Receipt' }));
+    await waitFor(() => expect(mocks.rpc.mock.calls.filter(([name]) => name === 'reverse_receiving_record')).toEqual([
+      ['reverse_receiving_record', expect.objectContaining({ p_record_id: 'second' })],
+    ]));
   });
 
   it('keeps the crop editor busy until its audit write finishes', async () => {

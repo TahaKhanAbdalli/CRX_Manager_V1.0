@@ -1,10 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import NotificationsPanel from './NotificationsPanel';
+import type { Notification } from '../../types';
 
-const notification = {
+const notification: Notification = {
   id: 'notification-1',
+  user_id: 'user-1',
+  notification_type: 'delivery_assigned',
+  related_entity_type: null,
+  related_entity_id: null,
+  created_by: null,
   title: 'Your delivery was assigned',
   message: 'A delivery is ready to review.',
   created_at: '2026-12-01T12:00:00Z',
@@ -13,6 +19,7 @@ const notification = {
 
 const mocks = vi.hoisted(() => ({
   profile: { id: 'user-1', role: 'admin' },
+  notificationList: [] as Notification[],
   update: vi.fn(),
   delete: vi.fn(),
   matchMutation: vi.fn(),
@@ -34,7 +41,7 @@ vi.mock('../../lib/db', async (importOriginal) => ({
         const query = {
           eq: () => query,
           order: () => query,
-          limit: async () => ({ data: [notification], error: null }),
+          limit: async () => ({ data: mocks.notificationList, error: null }),
         };
         return query;
       },
@@ -46,13 +53,18 @@ vi.mock('../../lib/db', async (importOriginal) => ({
 
 async function openBell(role: string) {
   mocks.profile.role = role;
-  render(<MemoryRouter><NotificationsPanel /></MemoryRouter>);
+  const router = createMemoryRouter([{ path: '*', element: <NotificationsPanel /> }], {
+    initialEntries: ['/purchase-orders'],
+  });
+  render(<RouterProvider router={router} />);
   fireEvent.click(screen.getByRole('button', { name: /Notifications,/ }));
-  await screen.findByText(notification.title);
+  await screen.findByText(mocks.notificationList[0].title);
+  return router;
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.notificationList = [notification];
   mocks.matchMutation.mockReturnValue({ select: async () => ({ data: [notification], error: null }) });
   mocks.update.mockReturnValue({ eq: mocks.matchMutation });
   mocks.delete.mockReturnValue({ eq: mocks.matchMutation });
@@ -75,5 +87,29 @@ describe('NotificationsPanel permissions', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(mocks.delete).toHaveBeenCalledOnce());
     expect(mocks.matchMutation).toHaveBeenCalledWith('id', notification.id);
+  });
+});
+
+describe('NotificationsPanel purchase order links', () => {
+  it.each([
+    { id: 'po-41', path: '/purchase-orders/po-41', expanded: 'false' },
+    { id: null, path: '/purchase-orders', expanded: 'true' },
+  ])('marks a Short shipment notice as read and leaves the browser at $path', async ({ id, path, expanded }) => {
+    const notice = {
+      ...notification,
+      title: 'Short Shipment Received',
+      message: 'A delivery had fewer usable items than ordered.',
+      notification_type: 'po_damaged_received',
+      related_entity_type: 'purchase_order',
+      related_entity_id: id,
+    };
+    mocks.notificationList = [notice];
+    const router = await openBell('admin');
+
+    fireEvent.click(screen.getByRole('button', { name: /Short Shipment Received/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe(path));
+    expect(screen.getByRole('button', { name: /Notifications,/ })).toHaveAttribute('aria-expanded', expanded);
+    expect(mocks.update).toHaveBeenCalledWith({ is_read: true });
+    expect(mocks.matchMutation).toHaveBeenCalledWith('id', notice.id);
   });
 });

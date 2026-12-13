@@ -207,7 +207,7 @@ describe('Section 9 AP and receiving intent binding', () => {
     expect(purchaseOrderDetail).toContain('const disposition = await receiveIntent.classifyFailure(error)');
     expect(purchaseOrderDetail).toContain("disposition === 'definitive'");
     expect(purchaseOrderDetail).toContain('Retry Exact Receiving');
-    expect(purchaseOrderDetail).toContain('disabled={receiveIntent.isIntentLocked}');
+    expect(purchaseOrderDetail).toContain('disabled={saving || receiveIntent.isIntentLocked}');
     expect(idempotency).toContain("candidate.message === 'IDEMPOTENCY_INTENT_MISMATCH'");
 
     expect(newVendorBill).toContain("getIdempotencyMismatchResult(error, 'create_vendor_bill')");
@@ -254,7 +254,7 @@ describe('Section 9 AP and receiving intent binding', () => {
     );
     expect(purchaseOrderReceive.indexOf('const lockedRequest = receiveIntent.unresolvedIntent;'))
       .toBeLessThan(purchaseOrderReceive.indexOf('const itemsPayload = items'));
-    expect(purchaseOrderReceive).toContain('request = await receiveIntent.beginIntent(lockedRequest);');
+    expect(purchaseOrderReceive).toContain('request = await receiveIntent.beginIntent(lockedRequest, receiveIntent.reviewedRequest);');
     expect(vendorBillDetail).toContain('voidPaymentIdem.getKeyFor(voidPaymentScope)');
     expect(vendorBillDetail).toContain('voidPaymentIdem.resetKeyFor(voidPaymentScope)');
     expect(vendorBillDetail).toContain('voidIdem.getKeyFor(voidBillScope)');

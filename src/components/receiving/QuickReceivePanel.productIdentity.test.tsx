@@ -8,6 +8,7 @@ import { downloadReceivingPdf } from '../../lib/receivingPdf';
 import { notifyDamagedReceiving } from '../../lib/notificationTriggers';
 
 const mocks = vi.hoisted(() => ({
+  balance: vi.fn(),
   rpc: vi.fn(),
   toast: vi.fn(),
 }));
@@ -43,7 +44,7 @@ const siblings = [
 
 function productQuery(rows: unknown[] = siblings) {
   const builder: Record<string, unknown> = {};
-  for (const method of ['select', 'eq', 'order', 'range']) builder[method] = vi.fn(() => builder);
+  for (const method of ['select', 'eq', 'in', 'order', 'range']) builder[method] = vi.fn(() => builder);
   builder.then = (resolve: (value: unknown) => void) =>
     Promise.resolve({ data: rows, error: null }).then(resolve);
   return builder;
@@ -90,7 +91,10 @@ vi.mock('../../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../../lib/db')>('../../lib/db');
   return { ...actual, supabase: {
     // Only Main Warehouse is an active warehouse (KI-85).
-    from: vi.fn((table: string) => productQuery(table === 'warehouses' ? [{ name: 'Main Warehouse' }] : siblings)),
+    from: vi.fn((table: string) => {
+      if (table === 'purchase_order_items') return mocks.balance();
+      return productQuery(table === 'warehouses' ? [{ name: 'Main Warehouse' }] : siblings);
+    }),
     rpc: mocks.rpc,
   } };
 });
@@ -105,6 +109,7 @@ describe('QuickReceivePanel Product identity', () => {
   afterEach(() => vi.restoreAllMocks());
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.balance.mockReturnValue(productQuery([{ id: 'first', quantity_ordered: 10, quantity_received: 0 }, { id: 'second', quantity_ordered: 15, quantity_received: 0 }]));
     vi.mocked(Sentry.captureException).mockReset();
     window.sessionStorage.clear();
     window.localStorage.clear();
@@ -134,6 +139,82 @@ describe('QuickReceivePanel Product identity', () => {
       }
       return { data: null, error: new Error(`Unexpected RPC ${name}`) };
     });
+  });
+
+  it.each(['split', 'reversed', 'server', 'override', 'filled', 'stale', 'missing', 'leave'])('sends Short only on partial allocations for %s', async (scenario) => {
+    const split = scenario === 'split' || scenario === 'reversed';
+    mocks.rpc.mockResolvedValueOnce({ data: [{
+      product_id: 'product-b', product_name: 'Same Name', quantity_requested: 13, quantity_unmatched: 0,
+      has_multiple_costs: !split, allocations: [
+        { po_item_id: 'first', po_number: 'PO-A', unit_size: 'case', po_remaining_before: 10, quantity_allocated: 10, unit_cost: 10 },
+        { po_item_id: 'second', po_number: 'PO-B', po_remaining_before: split ? 6 : scenario === 'filled' ? 13 : 15,
+          quantity_allocated: 3, unit_cost: split ? 10 : 20 },
+      ],
+    }], error: null });
+    const { unmount } = render(<MemoryRouter><QuickReceivePanel /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Product' }));
+    fireEvent.click(await screen.findByRole('button', { name: /select product/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /SKU-B.*Family B/i }));
+    fireEvent.change(screen.getByRole('spinbutton', { name: /quantity received/i }), { target: { value: '13' } });
+    fireEvent.click(screen.getByRole('button', { name: /expand details/i }));
+    fireEvent.change(screen.getByRole('option', { name: 'Short' }).parentElement!, { target: { value: 'short' } });
+    fireEvent.click(screen.getByRole('button', { name: /review & match/i }));
+    if (!split) fireEvent.click(await screen.findByRole('radio', { name: /PO-B/ }));
+    const confirm = await screen.findByRole('button', { name: /confirm & receive/i });
+    expect(screen.getByText(/13 total received/i)).toBeInTheDocument();
+    if (split) expect(screen.getByText(/PO unit.*case.*stock unit.*GAL.*without conversion/i)).toBeInTheDocument();
+    if (scenario === 'reversed') {
+      mocks.balance.mockReturnValue(productQuery([
+        { id: 'first', quantity_ordered: 12, quantity_received: 0 },
+        { id: 'second', quantity_ordered: 6, quantity_received: 0 },
+      ]));
+      fireEvent.click(confirm);
+      expect(await screen.findByRole('alert')).toHaveTextContent(/balance changed/i);
+      expect(confirm).toBeDisabled();
+      expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items', expect.anything());
+      return;
+    }
+    if (scenario === 'server') {
+      mocks.rpc.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'RECEIVING_SHORT_FILLS_LINE: stale' } });
+      fireEvent.click(confirm);
+      expect(await screen.findByRole('alert')).toHaveTextContent(/check the current PO balance/i);
+      expect(confirm).toBeDisabled();
+      return;
+    }
+    if (scenario === 'filled') {
+      expect(screen.getByRole('alert')).toHaveTextContent(/choose Good.*balance/i);
+      expect(confirm).toBeDisabled();
+      return;
+    }
+    if (scenario === 'leave') {
+      fireEvent.click(confirm);
+      unmount();
+      await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/closed before.*sent/i)));
+      expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items', expect.anything());
+      return;
+    }
+    if (scenario === 'stale' || scenario === 'missing') {
+      mocks.balance.mockReturnValue(productQuery(scenario === 'missing' ? [] : [
+        { id: 'second', quantity_ordered: 15, quantity_received: 2 },
+      ]));
+      fireEvent.click(confirm);
+      expect(await screen.findByRole('alert')).toHaveTextContent(scenario === 'missing' ? /could not verify/i : /balance changed/i);
+      expect(confirm).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: /back to edit/i }));
+      fireEvent.change(screen.getByRole('option', { name: 'Good' }).parentElement!, { target: { value: 'good' } });
+      fireEvent.click(screen.getByRole('button', { name: /review & match/i }));
+      expect(await screen.findByRole('button', { name: /confirm & receive/i })).toBeEnabled();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items', expect.anything());
+      return;
+    }
+    fireEvent.click(confirm);
+    await screen.findByRole('button', { name: 'Receive Another Shipment' });
+    const payload = mocks.rpc.mock.calls.find(([name]) => name === 'receive_po_items')?.[1].p_items;
+    expect(payload).toMatchObject(scenario === 'split' ? [
+      { po_item_id: 'first', quantity: 10, condition: 'good' },
+      { po_item_id: 'second', quantity: 3, condition: 'short' },
+    ] : [{ po_item_id: 'second', quantity: 13, condition: 'short' }]);
   });
 
   it.each([false, true])('distinguishes siblings and receives only the returned PO allocation, cleanup blocked=%s', async (cleanupBlocked) => {
@@ -249,14 +330,19 @@ describe('QuickReceivePanel Product identity', () => {
     }
   });
 
-  it.each([false, true])('restores and retries the saved receipt with a skipped first product: %s', async (skippedFirst) => {
+  it.each([
+    { skippedFirst: false, condition: 'short', duplicate: false },
+    { skippedFirst: true, condition: 'short', duplicate: false },
+    { skippedFirst: false, condition: 'damaged', duplicate: false },
+    { skippedFirst: false, condition: 'good', duplicate: true },
+  ])('reconciles saved receipts with condition $condition, duplicate=$duplicate, skip=$skippedFirst', async ({ skippedFirst, condition, duplicate }) => {
     const sourceItem = {
       key: 'frozen-line',
       product_id: 'product-b',
       product_name: 'Same Name',
       sku: 'SKU-B',
       quantity: 3,
-      condition: 'damaged',
+      condition,
       lot_number: '',
       notes: '',
     };
@@ -267,20 +353,23 @@ describe('QuickReceivePanel Product identity', () => {
       quantity_unmatched: 0,
       has_multiple_costs: true,
       allocations: [{
+        po_item_id: 'po-other', purchase_order_id: 'other', po_number: 'PO-OTHER', po_vendor: 'Vendor B',
+        quantity_allocated: 1, unit_cost: 20, po_remaining_before: 1, po_remaining_after: 0,
+      }, {
         po_item_id: 'po-item-frozen',
         purchase_order_id: 'po-frozen',
         po_number: 'PO-FROZEN',
         po_vendor: 'Vendor B',
-        quantity_allocated: 3,
+        quantity_allocated: 2,
         unit_cost: 25,
-        po_remaining_before: 3,
-        po_remaining_after: 0,
+        po_remaining_before: 5,
+        po_remaining_after: 3,
       }],
     };
     const frozenPayload = [{
       po_item_id: 'po-item-frozen',
       quantity: 3,
-      condition: 'damaged',
+      condition,
       lot_number: null,
       notes: null,
       storage_location: 'Main Warehouse',
@@ -303,7 +392,7 @@ describe('QuickReceivePanel Product identity', () => {
       intentIdentity: JSON.stringify({
         p_allow_over_receive: false,
         p_items: [{
-          condition: 'damaged',
+          condition,
           lot_number: null,
           notes: null,
           po_item_id: 'po-item-frozen',
@@ -323,7 +412,7 @@ describe('QuickReceivePanel Product identity', () => {
         matchResults: skippedFirst
           ? [{ ...frozenMatch, product_id: 'skipped-product', quantity_unmatched: 3, allocations: [] }, frozenMatch]
           : [frozenMatch],
-        sourceItems: [sourceItem],
+        sourceItems: duplicate ? [sourceItem, { ...sourceItem, key: 'duplicate-line', lot_number: 'Other lot' }] : [sourceItem],
       },
     };
     // A real reload retains both durable stores. localStorage renders the
@@ -338,7 +427,20 @@ describe('QuickReceivePanel Product identity', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: /retry exact receiving/i }));
+    const retry = await screen.findByRole('button', { name: /retry exact receiving/i });
+    if (condition === 'damaged' || duplicate) {
+      expect(retry).toBeDisabled();
+      if (condition === 'damaged') expect(screen.getByText(/no longer accepted \(damaged\)/i)).toBeInTheDocument();
+      expect(screen.getByText(/check receiving history with an admin/i)).toBeInTheDocument();
+      fireEvent.click(retry);
+      expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items', expect.anything());
+      expect(window.localStorage.getItem(storageKey)).toContain('"status":"pending"');
+      return;
+    }
+    expect(screen.getByRole('radio', { name: /PO-FROZEN.*Short/i })).toBeChecked();
+    expect(screen.getByRole('radio', { name: /PO-OTHER/ })).not.toBeChecked();
+    expect(screen.queryByText(/remaining · Good/i)).not.toBeInTheDocument();
+    fireEvent.click(retry);
 
     await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith(
       'receive_po_items',
@@ -351,7 +453,68 @@ describe('QuickReceivePanel Product identity', () => {
     expect(await screen.findByText(/successfully received 1 item allocation/i)).toBeInTheDocument();
     await waitFor(() => expect(window.localStorage.getItem(storageKey)).toContain('"status":"resolved"'));
     expect(downloadReceivingPdf).not.toHaveBeenCalled();
-    expect(notifyDamagedReceiving).toHaveBeenCalledWith('PO-FROZEN', [expect.objectContaining({ condition: 'damaged', quantity: 3 })], 'po-frozen', ['receiving-b']);
+    expect(mocks.balance).not.toHaveBeenCalled();
+    expect(notifyDamagedReceiving).toHaveBeenCalledWith('PO-FROZEN', [expect.objectContaining({ condition: 'short', quantity: 3 })], 'po-frozen', ['receiving-b']);
+  });
+
+  it.each(['Ea', 'Gal'])('checks fractional %s before matching', async (unit) => {
+    const originalUnit = siblings[1].inventory_unit;
+    siblings[1].inventory_unit = unit;
+    try {
+      render(<MemoryRouter><QuickReceivePanel /></MemoryRouter>);
+      fireEvent.click(await screen.findByRole('button', { name: 'Add Product' }));
+      fireEvent.click(await screen.findByRole('button', { name: /select product/i }));
+      fireEvent.click(await screen.findByRole('button', { name: /SKU-B.*Family B/i }));
+      fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity received' }), { target: { value: '1.5' } });
+      fireEvent.click(screen.getByRole('button', { name: /Review & Match/ }));
+      if (unit === 'Ea') {
+        expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('Enter a whole number'));
+        expect(mocks.rpc).not.toHaveBeenCalledWith('match_quick_receive_items', expect.anything());
+      } else {
+        await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('match_quick_receive_items',
+          expect.objectContaining({ p_items: [expect.objectContaining({ product_id: 'product-b', quantity: 1.5 })] })));
+      }
+    } finally {
+      siblings[1].inventory_unit = originalUnit;
+    }
+  });
+
+  it('holds unfinished or repeated product rows before requesting a match', async () => {
+    render(<MemoryRouter><QuickReceivePanel /></MemoryRouter>);
+    const add = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Add Product' }));
+      fireEvent.click(await screen.findByRole('button', { name: /select product/i }));
+      fireEvent.click((await screen.findAllByRole('button', { name: /SKU-B.*Family B/i })).at(-1)!);
+    };
+
+    await add();
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity received' }), { target: { value: '3' } });
+    await add();
+    const review = screen.getByRole('button', { name: 'Review & Match (2 items)' });
+    fireEvent.click(review);
+    expect(mocks.toast).toHaveBeenCalledWith('error', 'Enter a quantity greater than zero for "Same Name".');
+    const quantities = screen.getAllByRole('spinbutton', { name: 'Quantity received' });
+    fireEvent.change(quantities[1], { target: { value: '4' } });
+    fireEvent.click(review);
+    expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('receive separate lots one at a time'));
+    expect(quantities.map((input) => (input as HTMLInputElement).value)).toEqual(['3', '4']);
+    expect(mocks.rpc).not.toHaveBeenCalledWith('match_quick_receive_items', expect.anything());
+  });
+
+  it('locks quantity, vendor and product changes while the match is pending', async () => {
+    mocks.rpc.mockImplementationOnce(() => new Promise(() => {}));
+    render(<MemoryRouter><QuickReceivePanel /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Product' }));
+    fireEvent.click(await screen.findByRole('button', { name: /select product/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /SKU-B.*Family B/i }));
+    const quantity = screen.getByRole('spinbutton', { name: 'Quantity received' });
+    fireEvent.change(quantity, { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Review & Match (1 item)' }));
+
+    expect(quantity).toBeDisabled();
+    expect(screen.getByPlaceholderText('Enter or select vendor...')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Add Product' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Remove line item' })).toBeDisabled();
   });
 
   it.each(['foreign', 'corrupt'])('allows Back to Edit under a %s saved-request lock without receiving or clearing it', async (kind) => {
@@ -481,8 +644,8 @@ describe('QuickReceivePanel Product identity', () => {
     fireEvent.change(screen.getByRole('spinbutton', { name: /quantity received/i }), { target: { value: '3' } });
     fireEvent.click(screen.getByRole('button', { name: /review & match \(1 item\)/i }));
     fireEvent.click(await screen.findByRole('radio', { name: /PO-LOW/ }));
-    expect(screen.getByText(/receives 2; skips 1/)).toBeInTheDocument();
-    expect(screen.getByText(/1 units exceed what the picked PO line has left/)).toBeInTheDocument();
+    expect(screen.getByText(/receives 2 GAL; skips 1 GAL/)).toBeInTheDocument();
+    expect(screen.getByText(/1 GAL exceed what the picked PO line has left/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /confirm & receive/i })).toBeDisabled();
     fireEvent.click(screen.getByRole('radio', { name: /skip the extra units/i }));
     fireEvent.click(screen.getByRole('button', { name: /confirm & receive/i }));

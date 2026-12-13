@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -18,8 +18,9 @@ import Button from '../ui/Button';
 import Badge from '../ui/Badge';
 import { useToast } from '../ui/Toast';
 import { useAuth } from '../../contexts/AuthContext';
-import { sanitizeError, supabase, assertRpcResult } from '../../lib/db';
+import { hasRpcCode, RpcErrorCodes, sanitizeError, supabase, assertRpcResult } from '../../lib/db';
 import {
+  UNCERTAIN_MUTATION_INTENT_CONFLICT,
   UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE,
   UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE,
   useUncertainMutationIntent,
@@ -32,8 +33,9 @@ import { notifyDamagedReceiving } from '../../lib/notificationTriggers';
 import { formatUSD as fmt } from '../../lib/money';
 import type {
   Product,
-  ReceivingCondition,
   QuickReceiveItem,
+  UsableReceivingCondition,
+  QuickReceiveAllocation,
   QuickReceiveMatchResult,
 } from '../../types';
 import { ProductOptionDetails, type ProductOptionPresentationModel } from '../products/ProductOptionPresentation';
@@ -42,8 +44,14 @@ import { PRODUCT_COLUMNS } from '../../lib/costFields';
 import { fetchAllRows, pageWithList } from '../../lib/pagedRead';
 import ClearExpiredIntentButton from '../ClearExpiredIntentButton';
 import { toSentryError } from '../../lib/sentryError';
+import { wholeItemMessage } from '../../lib/units';
+import { blockedRetryMessage, receiptUnitWarning, receivingUnit, checkShortBalances, CHANGED_RECEIPT_HELP, ENDED_RECEIPT_HELP, isUsableReceivingCondition, USABLE_RECEIVING_CONDITIONS, USABLE_RECEIVING_HELP } from '../../lib/usableReceiving';
 
 type PickerProduct = Product & ProductOptionPresentationModel;
+type QuickReceiveDraft = Omit<QuickReceiveItem, 'quantity' | 'condition'> & {
+  quantity: number | null;
+  condition: UsableReceivingCondition;
+};
 
 type QuickReceivePayloadItem = {
   po_item_id: string;
@@ -69,13 +77,41 @@ let keyCounter = 0;
 function nextKey() {
   return `qr_${++keyCounter}`;
 }
-const CONDITIONS: { value: ReceivingCondition; label: string }[] = [
-  { value: 'good', label: 'Good' },
-  { value: 'damaged', label: 'Damaged' },
-  { value: 'short', label: 'Short' },
-  { value: 'wrong_product', label: 'Wrong Product' },
-  { value: 'mixed', label: 'Mixed' },
-];
+function isStartedLine(item: QuickReceiveDraft) {
+  return item.product_id || item.quantity !== null || item.condition !== 'good' || item.lot_number.trim() || item.notes.trim();
+}
+
+function validateReceiveRows(
+  items: QuickReceiveDraft[],
+  products: PickerProduct[],
+  inputs: NodeListOf<HTMLInputElement> | undefined,
+): { sourceItems: QuickReceiveItem[] } | { error: string } {
+  const sourceItems: QuickReceiveItem[] = [];
+  const seenProducts = new Set<string>();
+  for (const [index, item] of items.entries()) {
+    const badInput = inputs?.[index]?.validity.badInput;
+    if (!isStartedLine(item) && !badInput) continue;
+    if (!item.product_id) return { error: `Choose a product for line ${index + 1}.` };
+    const quantity = item.quantity ?? 0;
+    if (badInput || !Number.isFinite(quantity) || quantity <= 0) {
+      return { error: `Enter a quantity greater than zero for "${item.product_name}".` };
+    }
+    if (seenProducts.has(item.product_id)) {
+      return { error: `"${item.product_name}" appears more than once. Enter it once and receive separate lots one at a time.` };
+    }
+    const product = products.find((candidate) => candidate.id === item.product_id);
+    const unit = receivingUnit(product);
+    const message = wholeItemMessage(item.product_name, unit, quantity);
+    if (message) return { error: message };
+    seenProducts.add(item.product_id);
+    sourceItems.push({ ...item, quantity });
+  }
+  return { sourceItems };
+}
+
+function quickRetryMessage(request: QuickReceiveIntent | null) {
+  return blockedRetryMessage(request?.itemsPayload, request?.sourceItems);
+}
 
 const conditionVariant = (c: string): 'success' | 'error' | 'warning' | 'default' => {
   if (c === 'good') return 'success';
@@ -129,7 +165,8 @@ export default function QuickReceivePanel() {
   const [vendor, setVendor] = useState('');
   const [storageLocation, setStorageLocation] = useState('Main Warehouse');
   const activeWarehouses = useActiveWarehouses();
-  const [items, setItems] = useState<QuickReceiveItem[]>([]);
+  const [items, setItems] = useState<QuickReceiveDraft[]>([]);
+  const fieldsRef = useRef<HTMLFieldSetElement>(null);
   const [expandedItems, setExpandedItems] = useState<Set<string>>(new Set());
   const [products, setProducts] = useState<PickerProduct[]>([]);
   // The product list failed to load: no item can be added or matched until a reload.
@@ -145,7 +182,18 @@ export default function QuickReceivePanel() {
   const [productQuery, setProductQuery] = useState('');
 
   /* ─── step 2 state ─── */
-  const [matchResults, setMatchResults] = useState<QuickReceiveMatchResult[] | null>(null);
+  const [matchReview, setMatchReview] = useState<{
+    results: QuickReceiveMatchResult[];
+    sourceItems: QuickReceiveItem[];
+    blockedRetry?: string | null;
+    balanceError?: string;
+    recovered?: boolean;
+  } | null>(null);
+  const matchResults = matchReview?.results;
+  const recoveryEnded = matchReview?.recovered && !receiveIntent.isIntentLocked;
+  const staleBalance = !receiveIntent.isIntentLocked && matchReview?.balanceError;
+  const reviewRef = useRef<HTMLParagraphElement>(null);
+  const blockedRetry = quickRetryMessage(receiveIntent.unresolvedIntent) || matchReview?.blockedRetry;
   const [matching, setMatching] = useState(false);
   const [overrides, setOverrides] = useState<Record<string, string>>({}); // productId -> poItemId
   const [unmatchedActions, setUnmatchedActions] = useState<Record<string, 'skip'>>({});
@@ -156,21 +204,48 @@ export default function QuickReceivePanel() {
   };
 
   /* ─── step 3 / submission ─── */
+  // A price override sends the requested quantity to one line, capped at its capacity.
+  const allocationCondition = (match: QuickReceiveMatchResult, allocation: QuickReceiveAllocation, condition: string) => {
+    const frozen = receiveIntent.unresolvedIntent?.itemsPayload.find(item => item.po_item_id === allocation.po_item_id);
+    if (frozen) return frozen.condition;
+    const quantity = match.has_multiple_costs ? match.quantity_requested : allocation.quantity_allocated;
+    return condition === 'short' && quantity < allocation.po_remaining_before ? 'short' : 'good';
+  };
+  const needsGood = (match: QuickReceiveMatchResult) => {
+    if (receiveIntent.isIntentLocked || !match.allocations.length) return false;
+    const source = matchReview?.sourceItems.find(item => item.product_id === match.product_id);
+    if (source?.condition !== 'short') return false;
+    const selected = match.has_multiple_costs
+      ? match.allocations.filter(a => a.po_item_id === overrides[match.product_id])
+      : match.allocations;
+    return selected.length > 0 && selected.every(a => allocationCondition(match, a, source.condition) === 'good');
+  };
   const [saving, setSaving] = useState(false);
   const [receiveCount, setReceiveCount] = useState(0);
   const [receiptCleanupFailed, setReceiptCleanupFailed] = useState(false);
 
   useEffect(() => {
     const recovered = receiveIntent.unresolvedIntent;
-    if (!recovered) return;
+    if (!recovered || saving) return;
     setVendor(recovered.vendor);
     setStorageLocation(recovered.storageLocation);
-    setItems(recovered.sourceItems);
-    setMatchResults(recovered.matchResults);
-    setOverrides({});
+    const blocked = quickRetryMessage(recovered);
+    setMatchReview({
+      recovered: true,
+      results: recovered.matchResults,
+      sourceItems: recovered.sourceItems,
+      blockedRetry: blocked,
+    });
+    const selected: Record<string, string> = {};
+    for (const match of recovered.matchResults) {
+      if (!match.has_multiple_costs) continue;
+      const chosen = match.allocations.find(a => recovered.itemsPayload.some(item => item.po_item_id === a.po_item_id));
+      if (chosen) selected[match.product_id] = chosen.po_item_id;
+    }
+    setOverrides(selected);
     setUnmatchedActions({});
     setStep('review');
-  }, [receiveIntent.unresolvedIntent]);
+  }, [receiveIntent.unresolvedIntent, saving]);
 
   /* ─── load products + vendors ─── */
   useEffect(() => {
@@ -221,7 +296,7 @@ export default function QuickReceivePanel() {
         product_id: '',
         product_name: '',
         sku: null,
-        quantity: 0,
+        quantity: null,
         condition: 'good',
         lot_number: '',
         notes: '',
@@ -238,7 +313,7 @@ export default function QuickReceivePanel() {
     });
   };
 
-  const updateItem = (key: string, field: keyof QuickReceiveItem, value: string | number) => {
+  const updateItem = <K extends keyof QuickReceiveDraft>(key: string, field: K, value: QuickReceiveDraft[K]) => {
     setItems((prev) =>
       prev.map((i) => (i.key === key ? { ...i, [field]: value } : i))
     );
@@ -276,20 +351,27 @@ export default function QuickReceivePanel() {
     );
   });
 
-  /* ─── valid items for review ─── */
-  const validItems = items.filter((i) => i.product_id && i.quantity > 0);
+  const startedCount = items.filter(isStartedLine).length;
 
   /* ═══════════════════════════════════════════════════════════════════
      STEP 2: Match items to open POs
   ═══════════════════════════════════════════════════════════════════ */
   const handleReview = async () => {
-    if (validItems.length === 0) {
+    if (matching || productsFailed || productsLoading) return;
+    const validated = validateReceiveRows(items, products, fieldsRef.current?.querySelectorAll('input[type="number"]'));
+    if ('error' in validated) {
+      toast('error', validated.error);
+      return;
+    }
+    const { sourceItems } = validated;
+    if (sourceItems.length === 0) {
       toast('error', 'Add at least one product with a quantity');
       return;
     }
+    setProductSearchOpen(null);
     setMatching(true);
     try {
-      const payload = validItems.map((i) => ({
+      const payload = sourceItems.map((i) => ({
         product_id: i.product_id,
         quantity: i.quantity,
         lot_number: i.lot_number || null,
@@ -299,21 +381,33 @@ export default function QuickReceivePanel() {
         p_vendor: vendor || undefined,
       });
       if (error) throw error;
-      setMatchResults(assertRpcResult<QuickReceiveMatchResult[]>(data, 'match_quick_receive_items'));
+      const results = assertRpcResult<QuickReceiveMatchResult[]>(data, 'match_quick_receive_items');
+      if (receiveIntent.getUnresolvedIntent()) {
+        toast('warning', 'A saved receipt needs review. Check receiving history before matching another shipment.');
+        return;
+      }
+      setMatchReview(current => current?.recovered ? current : { results, sourceItems });
       setOverrides({});
       setUnmatchedActions({});
       setStep('review');
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'match_quick_receive_items' } });
       toast('error', sanitizeError(err));
+    } finally {
+      setMatching(false);
     }
-    setMatching(false);
   };
 
   /* ═══════════════════════════════════════════════════════════════════
      STEP 3: Confirm & receive
   ═══════════════════════════════════════════════════════════════════ */
   const submitQuickReceive = async (request: QuickReceiveIntent) => {
+    // Another tab can claim the same payload before this tab prepares its request.
+    const blocked = quickRetryMessage(request);
+    if (blocked) {
+      toast('error', blocked);
+      return;
+    }
     const wasLockedReplay = receiveIntent.isIntentLocked;
     // Captured BEFORE the call: resolveIntent() below retires this intent, so
     // asking for the key again afterwards can mint a different one. The damaged
@@ -401,6 +495,8 @@ export default function QuickReceivePanel() {
               candidate.allocations.some((allocation) => allocation.po_item_id === item.po_item_id)
             );
             return {
+              unit_size: receivingUnit(products.find(product => product.id === match?.product_id),
+                match?.allocations.find(a => a.po_item_id === item.po_item_id)?.unit_size) || undefined,
               product_name: match?.product_name || 'Unknown',
               quantity_received: item.quantity,
               condition: item.condition,
@@ -421,6 +517,7 @@ export default function QuickReceivePanel() {
   };
 
   const handleConfirmReceive = async () => {
+    if (staleBalance) return;
     if (receiveIntent.isForeignIntentLocked) {
       toast('error', UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE);
       return;
@@ -432,10 +529,14 @@ export default function QuickReceivePanel() {
     if (!profile) return;
 
     let request = receiveIntent.unresolvedIntent;
+    if (blockedRetry) {
+      toast('error', blockedRetry);
+      return;
+    }
     if (!receiveIntent.isIntentLocked) setReceiptCleanupFailed(false);
     if (request) {
       try {
-        request = await receiveIntent.beginIntent(request);
+        request = await receiveIntent.beginIntent(request, receiveIntent.reviewedRequest);
       } catch (error) {
         Sentry.captureException(toSentryError(error), {
           extra: { context: 'coordinate_quick_receive_retry' },
@@ -446,7 +547,8 @@ export default function QuickReceivePanel() {
         return;
       }
     } else {
-      if (!matchResults) return;
+      if (!matchReview || matchReview.recovered) return;
+      const { results: matchResults, sourceItems } = matchReview;
 
       // Defense in depth: refuse to submit if any price-variance product is missing an explicit PO choice.
       const unresolvedVariance = matchResults.find(
@@ -469,8 +571,13 @@ export default function QuickReceivePanel() {
       }
 
       const itemsPayload: QuickReceivePayloadItem[] = [];
+      const filledBySplit: string[] = [];
+      if (matchResults.some(needsGood)) {
+        toast('error', 'Choose Good for filled lines. Short requires a remaining balance.');
+        return;
+      }
       for (const match of matchResults) {
-        const sourceItem = validItems.find((item) => item.product_id === match.product_id);
+        const sourceItem = sourceItems.find((item) => item.product_id === match.product_id);
         if (!sourceItem) continue;
         if (match.allocations.length === 0 && unmatchedActions[match.product_id] === 'skip') continue;
         if (match.allocations.length === 0 && !unmatchedActions[match.product_id]) continue;
@@ -480,21 +587,22 @@ export default function QuickReceivePanel() {
           // Never more than the chosen line has left: Quick Receive never over-receives (KI-85).
           const chosen = match.allocations.find((allocation) => allocation.po_item_id === manualOverride);
           const quantity = Math.min(match.quantity_requested, chosen?.po_remaining_before ?? 0);
-          if (quantity <= 0) continue;
+          if (!chosen || quantity <= 0) continue;
           itemsPayload.push({
             po_item_id: manualOverride,
             quantity,
-            condition: sourceItem.condition,
+            condition: allocationCondition(match, chosen, sourceItem.condition),
             lot_number: sourceItem.lot_number || null,
             notes: sourceItem.notes || null,
             storage_location: storageLocation,
           });
         } else {
+          if (sourceItem.condition === 'short') filledBySplit.push(...match.allocations.map(a => a.po_item_id));
           for (const allocation of match.allocations) {
             itemsPayload.push({
               po_item_id: allocation.po_item_id,
               quantity: allocation.quantity_allocated,
-              condition: sourceItem.condition,
+              condition: allocationCondition(match, allocation, sourceItem.condition),
               lot_number: sourceItem.lot_number || null,
               notes: sourceItem.notes || null,
               storage_location: storageLocation,
@@ -509,6 +617,15 @@ export default function QuickReceivePanel() {
       }
 
       try {
+        const balanceError = await checkShortBalances(itemsPayload, filledBySplit);
+        if (!reviewRef.current) {
+          toast('warning', 'Quick Receive closed before this receipt was sent. Check the Receiving Log before entering it again.');
+          return;
+        }
+        if (balanceError) {
+          setMatchReview(current => current === matchReview ? { ...matchReview, balanceError } : current);
+          return;
+        }
         request = await receiveIntent.beginIntent({
           itemsPayload,
           performedBy: profile.id,
@@ -516,9 +633,13 @@ export default function QuickReceivePanel() {
           vendor,
           storageLocation,
           matchResults,
-          sourceItems: validItems,
-        });
+          sourceItems,
+        }, receiveIntent.reviewedRequest);
       } catch (error) {
+        if (error instanceof Error && error.message === UNCERTAIN_MUTATION_INTENT_CONFLICT) {
+          setMatchReview(current => current === matchReview ? { ...matchReview, balanceError: CHANGED_RECEIPT_HELP } : current);
+          return;
+        }
         Sentry.captureException(toSentryError(error), {
           extra: { context: 'persist_quick_receive_intent' },
         });
@@ -527,7 +648,10 @@ export default function QuickReceivePanel() {
       }
     }
 
-    setSaving(true);
+    if (!reviewRef.current) {
+      toast('warning', 'Quick Receive closed during receipt preparation. Check receiving history and the saved request before entering goods again.');
+      return;
+    }
     try {
       await submitQuickReceive(request);
     } catch (error: unknown) {
@@ -540,10 +664,21 @@ export default function QuickReceivePanel() {
         setReceiveCount(request.itemsPayload.length);
         setStep('success');
       } else if (disposition === 'definitive') {
+        if (hasRpcCode(error, RpcErrorCodes.RECEIVING_SHORT_FILLS_LINE)) {
+          setMatchReview(current => current && { ...current, balanceError: sanitizeError(error) });
+        }
         toast('error', sanitizeError(error));
       } else {
         toast('warning', 'The receipt may already be recorded. Retry the locked request unchanged to reconcile it.');
       }
+    }
+  };
+
+  const receiveWithPendingState = async () => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await handleConfirmReceive();
     } finally {
       setSaving(false);
     }
@@ -558,7 +693,7 @@ export default function QuickReceivePanel() {
     setStep('add_items');
     setItems([]);
     setExpandedItems(new Set());
-    setMatchResults(null);
+    setMatchReview(null);
     setOverrides({});
     setUnmatchedActions({});
     setReceiveCount(0);
@@ -591,14 +726,14 @@ export default function QuickReceivePanel() {
         )}
       </div>
       <p className="text-sm text-secondary -mt-2">
-        Receive shipments without knowing the PO number. Enter vendor + products and we'll match to open POs automatically.
+        Match products to open POs automatically. {USABLE_RECEIVING_HELP}
       </p>
 
       {/* ═══════════════════════════════════════════════════════════════
          STEP 1: ADD ITEMS
       ═══════════════════════════════════════════════════════════════ */}
       {step === 'add_items' && (
-        <>
+        <fieldset ref={fieldsRef} disabled={matching} className="min-w-0 space-y-4">
           {/* Vendor + Storage */}
           <Card>
             <CardHeader title="Shipment" accent="Info" />
@@ -725,11 +860,10 @@ export default function QuickReceivePanel() {
                           type="number"
                           inputMode="decimal"
                           aria-label="Quantity received"
-                          value={item.quantity || ''}
-                          onChange={(e) =>
-                            updateItem(item.key, 'quantity', parseFloat(e.target.value) || 0)
-                          }
+                          value={item.quantity ?? ''}
+                          onChange={(e) => updateItem(item.key, 'quantity', e.target.value === '' ? null : Number(e.target.value))}
                           min="0"
+                          step="any"
                           placeholder="Qty"
                           className="min-h-11 w-full px-3 py-2.5 text-base md:text-sm text-center font-medium border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
                         />
@@ -766,10 +900,13 @@ export default function QuickReceivePanel() {
                           <label className="block text-xs font-medium text-secondary mb-1">Condition</label>
                           <select
                             value={item.condition}
-                            onChange={(e) => updateItem(item.key, 'condition', e.target.value)}
+                            onChange={(e) => {
+                              const condition = e.target.value;
+                              if (isUsableReceivingCondition(condition)) updateItem(item.key, 'condition', condition);
+                            }}
                             className="min-h-11 w-full px-3 py-2.5 text-base md:text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-crx-green/30 focus:border-crx-green"
                           >
-                            {CONDITIONS.map((c) => (
+                            {USABLE_RECEIVING_CONDITIONS.map((c) => (
                               <option key={c.value} value={c.value}>
                                 {c.label}
                               </option>
@@ -794,7 +931,7 @@ export default function QuickReceivePanel() {
                             type="text"
                             value={item.notes}
                             onChange={(e) => updateItem(item.key, 'notes', e.target.value)}
-                            placeholder="Any issues..."
+                            placeholder="Lot or delivery notes"
                             className="min-h-11 w-full px-3 py-2.5 text-base md:text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-crx-green/30 focus:border-crx-green"
                           />
                         </div>
@@ -811,31 +948,39 @@ export default function QuickReceivePanel() {
                 <Button
                   onClick={handleReview}
                   showChevron
-                  disabled={matching || validItems.length === 0 || productsFailed}
+                  disabled={matching || productsLoading || productsFailed}
                   icon={<PackageCheck className="w-4 h-4" />}
                 >
-                  {matching ? 'Matching...' : `Review & Match (${validItems.length} item${validItems.length !== 1 ? 's' : ''})`}
+                  {matching ? 'Matching...' : `Review & Match (${startedCount} item${startedCount !== 1 ? 's' : ''})`}
                 </Button>
               </div>
             )}
           </Card>
-        </>
+        </fieldset>
       )}
 
       {/* ═══════════════════════════════════════════════════════════════
          STEP 2: REVIEW ALLOCATIONS
       ═══════════════════════════════════════════════════════════════ */}
-      {step === 'review' && matchResults && (
+      {step === 'review' && recoveryEnded && !saving && (
+        <div className="space-y-4">
+          <p role="alert">{ENDED_RECEIPT_HELP}</p>
+          <Button onClick={() => window.location.reload()}>Reload receiving</Button>
+        </div>
+      )}
+      {step === 'review' && !recoveryEnded && matchReview && matchResults && (
         <>
           <Card>
             <CardHeader title="PO" accent="Matching Results" />
-            <p className="text-sm text-secondary mt-1 mb-4">
+            <p ref={reviewRef} className="text-sm text-secondary mt-1 mb-4">
               Review how products were matched to open Purchase Orders. Adjust if needed.
             </p>
             {receiveIntent.isIntentLocked && (
               <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
                 {receiveIntent.isForeignIntentLocked
                   ? UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE
+                  : blockedRetry
+                  ? blockedRetry
                   : receiveIntent.isRetryExpired
                   ? UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE
                   : receiptCleanupFailed
@@ -847,7 +992,10 @@ export default function QuickReceivePanel() {
 
             <div className="space-y-4">
               {matchResults.map((match) => {
-                const sourceItem = validItems.find((i) => i.product_id === match.product_id);
+                const sourceItem = matchReview.sourceItems.find((i) => i.product_id === match.product_id);
+                const product = products.find(product => product.id === match.product_id);
+                const unit = receivingUnit(product) || 'units';
+                const allocationUnit = (a: QuickReceiveAllocation) => receivingUnit(product, a.unit_size) || unit;
                 const hasUnmatched = skippedUnits(match) > 0;
                 const allUnmatched = match.allocations.length === 0;
 
@@ -873,7 +1021,7 @@ export default function QuickReceivePanel() {
                       <div>
                         <p className="font-medium text-nav-dark">{match.product_name}</p>
                         <p className="text-xs text-secondary">
-                          {match.quantity_requested} units received
+                          {match.quantity_requested} {match.allocations.some(a => receiptUnitWarning(a.unit_size, product?.inventory_unit)) ? 'total' : unit} received
                           {sourceItem?.lot_number && (
                             <span className="ml-2 font-mono bg-gray-100 px-1.5 py-0.5 rounded">
                               Lot: {sourceItem.lot_number}
@@ -882,7 +1030,7 @@ export default function QuickReceivePanel() {
                         </p>
                       </div>
                       <div className="flex gap-2">
-                        {sourceItem && sourceItem.condition !== 'good' && (
+                        {allUnmatched && sourceItem && sourceItem.condition !== 'good' && (
                           <Badge variant={conditionVariant(sourceItem.condition)}>
                             {sourceItem.condition.replace(/_/g, ' ')}
                           </Badge>
@@ -898,6 +1046,11 @@ export default function QuickReceivePanel() {
                     </div>
 
                     {/* Allocations */}
+                    {needsGood(match) && (
+                      <p role="alert" className="mb-2 text-sm text-red-700">
+                        Go back to edit and choose Good for {match.product_name}. Short requires a remaining balance.
+                      </p>
+                    )}
                     {match.allocations.length > 0 && !match.has_multiple_costs && (
                       <div className="space-y-2">
                         {match.allocations.map((alloc) => (
@@ -913,12 +1066,16 @@ export default function QuickReceivePanel() {
                               <span className="text-xs text-secondary ml-2">
                                 {alloc.po_vendor}
                               </span>
+                              <span className="block text-xs text-amber-800">{receiptUnitWarning(alloc.unit_size, product?.inventory_unit)}</span>
                             </div>
                             <span className="text-sm font-mono text-nav-dark">
-                              {alloc.quantity_allocated} units
+                              {alloc.quantity_allocated} {allocationUnit(alloc)}
+                              {sourceItem?.condition === 'short' && (
+                                allocationCondition(match, alloc, sourceItem.condition) === 'short' ? ' · Short' : ' · Good'
+                              )}
                             </span>
                             <span className="text-xs text-secondary">
-                              ({alloc.po_remaining_after} left on PO)
+                              ({alloc.po_remaining_after} {allocationUnit(alloc)} left on PO)
                             </span>
                           </div>
                         ))}
@@ -929,9 +1086,9 @@ export default function QuickReceivePanel() {
                     {match.has_multiple_costs && match.allocations.length > 0 && (
                       <div className="space-y-2">
                         <p className="text-xs font-medium text-amber-700 mb-2">
-                          ⚠ Same product on multiple POs at different prices. Pick the correct PO:
+                          {receiveIntent.isIntentLocked ? 'Saved PO selection' : '⚠ Same product on multiple POs at different prices. Pick the correct PO:'}
                         </p>
-                        {!overrides[match.product_id] && (
+                        {!receiveIntent.isIntentLocked && !overrides[match.product_id] && (
                           <p className="text-xs font-medium text-red-600 mb-1">
                             Required — pick one to enable Confirm.
                           </p>
@@ -952,7 +1109,7 @@ export default function QuickReceivePanel() {
                                 name={`override_${match.product_id}`}
                                 value={alloc.po_item_id}
                                 checked={overrides[match.product_id] === alloc.po_item_id}
-                                disabled={receiveIntent.isIntentLocked}
+                                disabled={saving || receiveIntent.isIntentLocked}
                                 onChange={() => {
                                   setOverrides((prev) => ({
                                     ...prev,
@@ -967,6 +1124,7 @@ export default function QuickReceivePanel() {
                                 <span className="text-sm font-medium text-nav-dark">
                                   {alloc.po_number}
                                 </span>
+                                <span className="block text-xs text-amber-800">{receiptUnitWarning(alloc.unit_size, product?.inventory_unit)}</span>
                                 {isAdmin && (
                                   <span className="text-sm ml-2 font-mono">
                                     @ {fmt(alloc.unit_cost ?? 0)}/unit
@@ -984,10 +1142,13 @@ export default function QuickReceivePanel() {
                                 )}
                               </div>
                               <span className="text-xs text-secondary">
-                                {alloc.po_remaining_before} remaining
-                                {alloc.po_remaining_before < match.quantity_requested && (
+                                {alloc.po_remaining_before} {allocationUnit(alloc)} remaining
+                                {overrides[match.product_id] === alloc.po_item_id && sourceItem?.condition === 'short' && (
+                                  allocationCondition(match, alloc, sourceItem.condition) === 'short' ? ' · Short' : ' · Good'
+                                )}
+                                {(!receiveIntent.isIntentLocked || overrides[match.product_id] === alloc.po_item_id) && alloc.po_remaining_before < match.quantity_requested && (
                                   <span className="block text-amber-700">
-                                    receives {alloc.po_remaining_before}; skips {match.quantity_requested - alloc.po_remaining_before}
+                                    receives {alloc.po_remaining_before} {allocationUnit(alloc)}; skips {match.quantity_requested - alloc.po_remaining_before} {allocationUnit(alloc)}
                                   </span>
                                 )}
                               </span>
@@ -1005,8 +1166,8 @@ export default function QuickReceivePanel() {
                           <div className="flex-1">
                             <p className="text-sm font-medium text-amber-800">
                               {allUnmatched
-                                ? `No open PO found for ${match.quantity_unmatched} units`
-                                : `${skippedUnits(match)} units exceed ${overrides[match.product_id] ? 'what the picked PO line has left' : 'open PO capacity'}`}
+                                ? `No open PO found for ${match.quantity_unmatched} ${unit}`
+                                : `${skippedUnits(match)} ${unit} exceed ${overrides[match.product_id] ? 'what the picked PO line has left' : 'open PO capacity'}`}
                             </p>
                             <div className="mt-2 space-y-1.5">
                               {/* Quick Receive never over-receives: that needs an admin and a reason on the PO page. */}
@@ -1019,7 +1180,7 @@ export default function QuickReceivePanel() {
                                     unmatchedActions[match.product_id] === 'skip' ||
                                     (allUnmatched && !unmatchedActions[match.product_id])
                                   }
-                                  disabled={receiveIntent.isIntentLocked}
+                                  disabled={saving || receiveIntent.isIntentLocked}
                                   onChange={() =>
                                     setUnmatchedActions((prev) => ({
                                       ...prev,
@@ -1042,6 +1203,11 @@ export default function QuickReceivePanel() {
           </Card>
 
           {/* Action buttons */}
+          {staleBalance && (
+            <p role="alert" className="mb-3 text-sm text-red-700">
+              {staleBalance} Go back to edit and match the products again.
+            </p>
+          )}
           {(() => {
             const hasUnresolvedVariance = matchResults.some(
               (m) => m.has_multiple_costs && m.allocations.length > 0 && !overrides[m.product_id],
@@ -1050,7 +1216,7 @@ export default function QuickReceivePanel() {
             const hasUnresolvedUnmatched = matchResults.some(
               (m) => m.allocations.length > 0 && skippedUnits(m) > 0 && !unmatchedActions[m.product_id],
             );
-            const blocked = !receiveIntent.isIntentLocked && (hasUnresolvedVariance || hasUnresolvedUnmatched);
+            const blocked = !receiveIntent.isIntentLocked && (hasUnresolvedVariance || hasUnresolvedUnmatched || matchResults.some(needsGood));
             const blockReason = hasUnresolvedVariance
               ? 'Pick a PO for each price-variance product before continuing.'
               : hasUnresolvedUnmatched
@@ -1061,13 +1227,13 @@ export default function QuickReceivePanel() {
                 <Button
                   variant="secondary"
                   onClick={() => setStep('add_items')}
-                  disabled={receiveIntent.isIntentLocked && !receiveIntent.isForeignIntentLocked}
+                  disabled={saving || (receiveIntent.isIntentLocked && !receiveIntent.isForeignIntentLocked)}
                 >
                   ← Back to Edit
                 </Button>
                 <Button
-                  onClick={handleConfirmReceive}
-                  disabled={receiveIntent.isForeignIntentLocked || receiveIntent.isRetryExpired || saving || blocked}
+                  onClick={receiveWithPendingState}
+                  disabled={receiveIntent.isForeignIntentLocked || receiveIntent.isRetryExpired || !!blockedRetry || !!staleBalance || saving || blocked}
                   icon={<PackageCheck className="w-4 h-4" />}
                   title={blockReason}
                 >
@@ -1125,7 +1291,7 @@ export default function QuickReceivePanel() {
       {/* ═══════════════════════════════════════════════════════════════
          PRODUCT SEARCH MODAL
       ═══════════════════════════════════════════════════════════════ */}
-      {productSearchOpen && (
+      {productSearchOpen && !matching && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg">
             <div className="p-5 border-b border-gray-100">

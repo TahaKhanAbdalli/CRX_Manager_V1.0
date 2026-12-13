@@ -28,7 +28,7 @@ describe('ReceivingHubLineCards', () => {
 
     expect(screen.getByTestId('receiving-hub-mobile-cards')).toHaveClass('md:hidden');
     expect(screen.getByText('River Valley Supply')).toBeInTheDocument();
-    expect(screen.getByText('75 remaining')).toBeInTheDocument();
+    expect(screen.getByText('75 gal remaining')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Receive Atrazine 4L from River Valley Supply' })).toHaveClass('min-h-11');
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
   });

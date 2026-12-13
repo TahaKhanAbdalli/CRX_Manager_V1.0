@@ -230,7 +230,8 @@ When the flag is true, the row surfaces on `/integrity-cleanup` under the "Phant
 ## Purchase Order Lifecycle
 
 ### Status values
-`draft`, `submitted`, `partially_received`, `fully_received`, `cancelled`.
+`draft`, `submitted`, `partially_received`, `fully_received`, `cancelled`, `closed`.
+Close Short ends a partially received order when no more goods are expected. It removes the remainder from On Order. Reversing a receipt on a closed order does not reopen it.
 The normal path is `draft` → `submitted` → `fully_received`, passing through `partially_received` only when the PO is received in more than one shipment (one `receive_po_items()` call that receives everything goes straight to `fully_received`). `cancelled` is a separate end state, not a step after `fully_received`.
 
 ### Tables
@@ -276,6 +277,8 @@ The normal path is `draft` → `submitted` → `fully_received`, passing through
 - `src/pages/PurchaseOrderDetail.tsx` — PO detail with receive modal
 
 ### Receiving flow
+Record only usable goods. Choose **Good** for an expected shipment, including a planned partial delivery. Choose **Short** if fewer usable goods arrived than expected. A Short receipt must leave a balance. Quick Receive marks filled lines Good and partial lines Short for that product. If all selected lines fill, choose Good. One notice lists the Short lines and opens the first affected PO. Set aside damaged, wrong or mixed goods and use **Create Task** on the PO to report them. With no usable goods, create the task without recording a receipt. Historical conditions remain visible. For an incorrect receipt, an admin reviews the history and reverses the receipt before recording the corrected amount where allowed.
+
 1. Open a submitted PO
 2. Click "Receive Items" to open the two-step receive modal
 3. For each item: enter quantity received, condition, lot number, notes, storage location
@@ -296,6 +299,7 @@ Crop RX operates from Main Warehouse only; more warehouses are planned, so the `
 4. In the same migration as the transfer RPC, lift the KI-85 Main-only guard in `receive_po_items` and `manual_inventory_add` (`20261102220000`) to accept any active warehouse.
 
 ### Quick Receive (shortcut)
+- Enter each product once per review. Record separate lots or conditions in separate receipts. Check the remaining balance between receipts. The same product may still be allocated across several open orders.
 - 3-step wizard: select vendor + products -> auto-match to oldest open POs -> confirm
 - Uses `match_quick_receive_items()` RPC to automatically allocate items to the right POs
 - Never over-receives: extra units beyond the open POs are skipped; an admin over-receives on the PO page with a reason. When a product is on several POs at different prices, the PO you pick receives at most what that line has left, and you must confirm skipping the rest before Confirm works
