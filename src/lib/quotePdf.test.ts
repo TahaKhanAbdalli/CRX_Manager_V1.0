@@ -95,6 +95,7 @@ function makeQuoteData(overrides: Record<string, unknown> = {}) {
         items: [
           {
             product_name: 'Atrazine 4L',
+            calc_mode: 'rate_acres' as const,
             actual_rate: 2,
             rate_unit: 'QT',
             acres: 100,
@@ -155,6 +156,25 @@ describe('generateQuotePdf', () => {
   it('returns a jsPDF document', async () => {
     const doc = await generateQuotePdf(makeQuoteData());
     expect(doc).toBe(mockDoc);
+  });
+
+  it('prints Manual quantity only in the Rate cell of a hand-entered line (#3596)', async () => {
+    const section = makeQuoteData().sections[0];
+    const manual = {
+      ...section.items[0], calc_mode: 'units_direct' as const, actual_rate: 1, rate_unit: 'Gal',
+      inventory_unit: 'Gal', total_units_needed: 7, price_per_unit: 7.25, total_price: 50.75,
+    };
+    const data = makeQuoteData({ sections: [{ ...section, items: [manual, section.items[0]] }] });
+    await generateQuotePdf(data);
+    const table = vi.mocked((await import('jspdf-autotable')).default);
+    expect(table.mock.calls[0][1].body).toEqual([
+      [manual.product_name, 'Manual quantity', '100', '7 Gal', '$7.25/Gal', '$50.75'],
+      [manual.product_name, '2 QT', '100', '6.25 Gallon', '$18.50/Gallon', '$115.63'],
+    ]);
+
+    resetDoc();
+    await generateQuotePdf(data, ['product', 'qty']);
+    expect(await allPrintedStrings()).not.toContain('Manual quantity');
   });
 
   it('renders the company header', async () => {
