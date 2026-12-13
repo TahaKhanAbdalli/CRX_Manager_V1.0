@@ -5,6 +5,7 @@ Releases of CRX Manager, newest first.
 ## v0.4.0 (2026-12-14)
 
 #### ✨ New Features
+* Button meets the 44px phone / 40px desktop touch rule (#3742)
 * staging-only target with a production lockout (#3688)
 * picker filters and Show more, below-section note, blank note hides Reset - PR 9 (#3568)
 * a switched product loads its own rate and says so (PR 8, B7) (#3567)
