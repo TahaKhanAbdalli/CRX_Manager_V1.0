@@ -23,6 +23,11 @@ typography:
     fontSize: "1.5rem"
     fontWeight: 600
     lineHeight: 1.2
+  page-title-large:
+    fontFamily: "Barlow Semi Condensed, sans-serif"
+    fontSize: "2.25rem"
+    fontWeight: 700
+    lineHeight: 1.25
   section-title:
     fontFamily: "Barlow Semi Condensed, sans-serif"
     fontSize: "1.125rem"
@@ -168,7 +173,8 @@ Badges and toasts use fixed Tailwind 3 pairs: emerald for success/paid/completed
 **Character:** a condensed, slightly agricultural-industrial heading face over a neutral, highly legible UI sans. Headings stay compact so long record names fit; body text stays plain.
 
 ### Hierarchy
-- **Page title** (Barlow 600, 1.5rem): one per page through `PageHeader`; the phone top bar uses 1.125rem rising to 1.25rem on desktop. Sanctioned exception: the Quotes list builds the same markup by hand, because on phones its title and New quote share one row.
+- **Style D page title** (Barlow 700, 2.25rem): `PageHeader large`, used by every new screen and every screen rebuilt in Style D (`docs/workflows/UI_PATTERNS.md` › Style D).
+- **Page title** (Barlow 600, 1.5rem): screens not yet moved to Style D, one per page through `PageHeader`; the phone top bar uses 1.125rem rising to 1.25rem on desktop. Sanctioned exception: the Quotes list builds the same markup by hand, because on phones its title and New quote share one row.
 - **Section title** (Barlow 600, 1.125rem): card headers (`CardHeader`).
 - **Modal title** (Barlow 600, `text-xl` rising to `md:text-2xl`): the `Modal` heading.
 - **Accent word** (Barlow 300, crx-green): the second half of a split heading.

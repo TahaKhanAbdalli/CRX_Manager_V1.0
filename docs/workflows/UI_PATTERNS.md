@@ -260,8 +260,8 @@ import { Plus, Edit, Trash2, Search } from 'lucide-react';
 - Tables: use the shared DataTable/table components
 - Modals: use the shared Modal component
 - Forms: standard controlled inputs with `useState`
-- Loading states: show a spinner or skeleton while `loading === true`
-- Error states: show error message in red text
+- Loading states: skeleton rows shaped like the content (`Skeleton.tsx`) while `loading === true`, never a lone spinner in the middle of a page (Controls and feedback › Empty, loading)
+- Error states: a failed read shows `LoadFailedState` (next line); a failed action shows an error `Toast`; a field error is red-600 text in the field's helper line
 - A list whose read failed: show `LoadFailedState` (from `src/components/ui/EmptyState.tsx`, with Try again), or pass `loadError` and `onRetry` to `DataTable`/`EditableDataTable`. Never let a failed read fall through to the empty "No … found" message.
 
 ---
