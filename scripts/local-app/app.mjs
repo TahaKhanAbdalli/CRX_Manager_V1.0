@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import {
   API_PORT, API_URL, APP_PORT, APP_URL, DB_PORT, DB_URL_PREFIX, DB_URL_SUFFIX, ISSUER, PROJECT, Refused, TEST_EMAIL,
   IS_SALES_GAUNTLET, IS_DOC_BYTES, IS_SCREEN_WALK, PROFILE_NAME, STATE_FOLDER, REP_EMAIL, OTHER_REP_EMAIL,
-  assertAppPortIsLoopback, assertCleanEnvironment, assertExtraAppPort, assertFinishedBuild, assertFrontendIsOurs, assertLocalDockerEndpoint, assertLocalState, assertLoopbackBindings, assertWalkthroughLaneResourcesAreEmpty, assertOwnedApiDbListeners, assertWalkthroughGatewayIdentity, allTcpListeners, portIsOpen, sameComposePath,
+  assertAppPortIsLoopback, assertCleanEnvironment, assertExtraAppPort, assertFinishedBuild, assertFrontendIsOurs, assertLocalDockerEndpoint, assertLocalState, assertLoopbackBindings, assertWalkthroughLaneResourcesAreEmpty, assertOwnedApiDbListeners, assertWalkthroughGatewayIdentity, allTcpListeners, portIsOpen, sameComposePath, testResultsDir,
 } from './target.mjs';
 import { schemaFingerprint as computeSchemaFingerprint } from './schema-fingerprint.mjs';
 import { acquireLaneLock, runWalkthroughCommand } from './lane-lock.mjs';
@@ -625,8 +625,8 @@ async function runBrowserTest(spec) {
     CRX_LOCAL_APP_TEST_RUN: runId,
     ...(mapSwapFakeMapboxToken() ? { CRX_MAP_SWAP_FAKE_MAPBOX_TOKEN: mapSwapFakeMapboxToken() } : {}),
   }));
-  const artifacts = `scripts/local-app/${STATE_FOLDER}/test-results/${runId}`;
-  const report = JSON.parse(readFileSync(path.join(ROOT, artifacts, 'playwright.json'), 'utf8'));
+  const artifacts = path.join(testResultsDir(ROOT), runId);
+  const report = JSON.parse(readFileSync(path.join(artifacts, 'playwright.json'), 'utf8'));
   if (!hasPassingBrowserTest(report.suites)) throw new Refused('No browser test passed. A skipped or expected-failure run is not walkthrough proof.');
   return { build, startedAt, artifacts };
 }
