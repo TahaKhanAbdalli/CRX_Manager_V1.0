@@ -236,4 +236,36 @@ assert.equal(badCheckLinks([failRun, failStatus, okRun]),
   "  bad check links:\n    - test: https://github.com/o/r/actions/runs/9/job/1\n    - Vercel: https://vercel.com/x");
 assert.match(formatBlock(7, { title: "t", statusCheckRollup: [failRun] }, { nodes: [] }, "NO SOL NEEDED: x", null),
   /1 bad \(test\)\n  bad check links:\n    - test: https:\/\/github\.com/);
+// Final Opus review line (ship.md › Final Opus review): shared logic, a warning, never a READY signal.
+{
+  const { finalOpusLine } = await import("./pr-readiness.mjs");
+  const H = "d".repeat(40);
+  const rec = `Final Opus review: head: ${H} | model: claude-opus-5-5 | effort: high | scope: whole PR diff vs origin/staging | verdict: CLEAN | findings: none | unresolved: none`;
+  const view = (proof, over = {}) => ({ body: `## Proof\n${proof}\n`, headRefOid: H, headRefName: "ship/x", commits: [], ...over });
+  const line = (proof, over = {}, files = ["src/x.ts"], cleanReceipt = () => true) => finalOpusLine({ view: view(proof, over), files, cleanReceipt });
+  assert.equal(line(`Builder: Codex Terra\n${rec}`), "  final Opus review: recorded for this head (self-reported; not proof)");
+  assert.equal(line("Builder: Claude only"), "  final Opus review: not needed (Builder says Claude only)");
+  assert.equal(line("", { author: { login: "TahaKhanAbdalli" } }), "  final Opus review: not needed (Taha's own PR)");
+  assert.match(line("Builder: Claude only", { commits: [{ oid: H, messageHeadline: "x", messageBody: "built by Terra" }] }), /WARNING - .*a commit message says a Codex model built or wrote code/, "readiness-only commit hint");
+  // Opus review LOW 2 (2026-12-13): naming a reviewer in a commit is not authorship.
+  assert.equal(line("Builder: Claude only", { commits: [{ oid: H, messageHeadline: "Fix Luna round 1 and Sol findings", messageBody: "Codex review comments addressed" }] }),
+    "  final Opus review: not needed (Builder says Claude only)", "a reviewer name alone is not a commit hint");
+  // Opus review LOW 6 (2026-12-13): the main back-merge is outside the pilot, so no misleading "no Builder line".
+  assert.equal(line("", { headRefName: "main" }), "  final Opus review: not needed (back-merge from main)");
+  // Opus review LOW 1 (2026-12-13): the PR template's ordinary comments above Proof no longer warn.
+  assert.equal(finalOpusLine({ view: view(`Builder: Codex Terra\n${rec}`, { body: `<!-- PRs go to \`staging\` (squash). -->\n## What this does\n\n## Staging proof\n<!-- After it's merged,\nadd the line below. -->\nStaging proof: <link>\n\n## Proof\nBuilder: Codex Terra\n${rec}\n` }), files: ["src/x.ts"], cleanReceipt: () => true }),
+    "  final Opus review: recorded for this head (self-reported; not proof)");
+  assert.match(line(`Builder: Codex Terra\n${rec}\n\n## Proof\nBuilder: Claude only`), /WARNING - the description has more than one Proof heading/);
+  assert.equal(line("", { author: { login: "someone-else" } }), "  final Opus review: not needed (not Mason's PR; the pilot covers his)");
+  assert.equal(line("Builder: Codex Terra", {}, ["docs/a.md"]), "  final Opus review: not needed (docs only)");
+  // The coordinator's four quiet results now warn through readiness too.
+  assert.match(line(`Builder: Codex Terra\n${rec.replace("claude-opus-5-5", "claude-sonnet-5-5").replace("high", "low")}`), /WARNING - .*`model` is not `claude-opus-5-5`.*`effort` is not `high`/);
+  assert.match(line(`Builder: Codex Terra\nFinal Opus review: head: ${H} | verdict: SETTLED`), /WARNING - .*no `findings` field/);
+  assert.match(line(`Builder: Codex Terra\nBuilder: Claude\n${rec}`), /WARNING - `## Proof` has more than one `Builder:` line/);
+  assert.match(line("Builder: Codex Terra", {}, [{ filename: "docs/d.md", previous_filename: "src/app.ts" }]), /WARNING - .*no column-one `Final Opus review:` line/);
+  assert.match(line(`Builder: Codex Terra\n${rec}`, {}, null), /WARNING - the PR's file list was not read/);
+  assert.match(line(`Builder: Codex Terra\n${rec}`, {}, ["src/x.ts"], () => false), /WARNING - no clean Opus receipt/);
+  assert.match(line(`Builder: Codex Terra\n${rec.replace("CLEAN", "SETTLED").replace("findings: none", "findings: 1 LOW fixed")}`), /CHECK BY HAND - .*real output/, "SETTLED is a check-by-hand line, never recorded");
+}
+
 console.log("pr-readiness.test: all assertions passed");

@@ -1393,7 +1393,7 @@ try {
       `every listed protected file is protected by the regex too: ${file}`,
     );
   }
-  assert.equal(PROTECTED_HARNESS_FILES.length, 28, "the protected file list has one entry per alternative in PROTECTED_HARNESS_SOURCE");
+  assert.equal(PROTECTED_HARNESS_FILES.length, 29,"the protected file list has one entry per alternative in PROTECTED_HARNESS_SOURCE");
   // session-context-reminder writes the rules every later Codex session starts from,
   // so Codex may not edit it either.
   for (const file of [".claude/hooks/session-context-reminder.mjs", ".claude\\hooks\\session-context-reminder.mjs", ".claude/hooks/../hooks/session-context-reminder.mjs"]) {
@@ -4195,6 +4195,46 @@ try {
       `TRANSCRIPT BASEOID: local origin/main=${stale.base.slice(0, 12)} ` +
       `githubBase=${githubBase.slice(0, 12)} -> behind head with an earlier-base proof blocked=${staleAttempt.blocked}`
     );
+
+    // Final Opus review warning (Mason, 2026-12-13 pilot) on Codex's real staging merge route: printed on stderr at
+    // the allow point from the PR read and file list the gate already made, never changing the verdict.
+    {
+      const record = (verdict, findings) => `Final Opus review: head: ${stale.sha} | model: claude-opus-5-5 | effort: high | scope: whole PR diff vs origin/staging | verdict: ${verdict} | findings: ${findings} | unresolved: none`;
+      const withBody = (body) => JSON.stringify({ ...JSON.parse(prAt(githubBase)), number: 123, body });
+      const prFiles = "modified\tsrc/components/Label.tsx\t";
+      const merge = (body, files = prFiles) => {
+        const written = [];
+        const real = process.stderr.write;
+        process.stderr.write = (chunk, ...rest) => { written.push(String(chunk)); return true; };
+        let verdict;
+        try {
+          verdict = evaluateProductionAction({ toolName: "PowerShell", toolInput: { command: `gh pr merge 123 --squash${PIN}` },
+            repoDir: stale.repo, nowMs: now, prFiles: files, runGh: () => withBody(body) });
+        } finally { process.stderr.write = real; }
+        return { verdict, notice: written.filter((s) => /FINAL OPUS REVIEW/.test(s)).join("") };
+      };
+      const missing = merge("## Proof\nBuilder: Codex Terra\n");
+      assert.equal(missing.verdict.blocked, false, `the warning never refuses a merge the gates allow: ${missing.verdict.reason || ""}`);
+      assert.match(missing.notice, /^CODEX PRODUCTION GATE: FINAL OPUS REVIEW WARNING for #123 .*a later check may still refuse the merge.*no column-one `Final Opus review:` line.*not permission to land/);
+      const settled = merge(`## Proof\nBuilder: Codex Terra\n${record("SETTLED", "1 LOW follow-up #1")}\n`);
+      assert.equal(settled.verdict.blocked, false);
+      assert.match(settled.notice, /FINAL OPUS REVIEW CHECK BY HAND for #123 .*real output/, "a SETTLED record is always a check-by-hand notice");
+      // In memory only, pinned at source: the notice closure makes no Git or GitHub call and reads no receipt.
+      const allowedBody = /const allowed = \(\) => \{([\s\S]*?)\n  \};/.exec(readFileSync(new URL("./production-action-guard.mjs", import.meta.url), "utf8"))?.[1] ?? "";
+      assert.ok(allowedBody.includes("finalOpusReviewCheck") && !/runGh|runGit|execFileSync|spawnSync|cleanReceipt|commits/.test(allowedBody),
+        "the notice adds no Git or GitHub call and reads no receipt or commit messages");
+      // The gate reads only what it holds in memory: no receipt (readiness alone checks that), no commit messages.
+      assert.equal(merge(`## Proof\nBuilder: Codex Terra\n${record("CLEAN", "none")}\n`).notice, "", "a complete CLEAN record prints nothing; the gate reads no receipt");
+      assert.match(merge(`## Proof\nBuilder: Codex Terra\n${record("CLEAN", "1 HIGH pending")}\n`).notice, /says CLEAN but `findings` is not `none`/, "a contradictory CLEAN warns");
+      assert.match(merge(`## Proof\nBuilder: Codex Terra\n${record("CLEAN", "none")}\n`, "").notice, /file list was not read/, "an unread file list warns");
+      assert.equal(merge("## Proof\nBuilder: Claude only\n").notice, "", "Claude-only code needs no final Opus review");
+      assert.match(merge("## Proof\nBuilder: Claude only\n\n## Proof\nBuilder: Codex Terra\n").notice, /more than one Proof heading/, "two Proof sections warn");
+      // An existing refusal is unchanged: a rewritten base still denies, warning or not.
+      const rewritten = git(stale.repo, ["commit-tree", `${githubBase}^{tree}`, "-m", "main rewritten"]);
+      const denied = evaluateProductionAction({ toolName: "PowerShell", toolInput: { command: `gh pr merge 123 --squash${PIN}` },
+        repoDir: stale.repo, nowMs: now, prFiles, runGh: () => JSON.stringify({ ...JSON.parse(prAt(rewritten)), body: "## Proof\nBuilder: Codex\n" }) });
+      assert.equal(denied.blocked, true, "a merge the gate refused before is still refused");
+    }
 
     // A main with no shared history (rewritten) voids it. The ancestry rule itself
     // is proven case by case on proofValidForMerge in pr-merge-guard.test.mjs.

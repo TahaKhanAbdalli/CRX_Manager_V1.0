@@ -80,6 +80,7 @@ import { ownerHoldProblem } from "../../.claude/hooks/pr-owner-hold-lib.mjs";
 import { isAppRepoPath } from "../../.claude/hooks/app-repo-identity.mjs";
 import { ownerAcceptedForPr, usesCarriedSkip } from "../../.claude/hooks/sol-accept-lib.mjs";
 import { missingPrePushReviews, prePushReviewRefusal, receiptDirFor } from "../../.claude/hooks/review-receipt-lib.mjs";
+import { finalOpusReviewCheck, finalOpusWarning } from "../../.claude/hooks/final-opus-review-lib.mjs";
 
 // Sol HIGH finding (2026-08-14, write-scope review): with the Supabase connector
 // write-enabled, ANY mutating Supabase tool Codex can reach is a route to
@@ -138,7 +139,7 @@ const NODE_REPL_TOOL = /(?:^|__)node[_-]?repl(?:__|$)/i;
 // (#1948): imported at startup, and the claim decides whether a push or merge is refused.
 // `taha-lane-lib` joined 2026-11-22: imported at startup, and it decides whether a
 // merge in Taha's areas is refused without Taha's Approve on the head (no end date).
-const PROTECTED_HARNESS_SOURCE = String.raw`(?:\.claude[\\/]hooks[\\/](?:codex-push-(?:guard|lib)|codex-bot-review-lib|review-proof-guard|live-testdata-lib|sol-risk-lib|coderabbit-skip-lib|sol-accept-lib|teammate-comments-lib|followups-lib|read-only-search-lib|app-repo-identity|session-context-reminder|pr-claim-lib|registry-freshness-lib|taha-lane-lib|review-receipt-lib|pr-owner-hold-lib)\.mjs|\.codex[\\/]hooks[\\/](?:production-action-guard|codex-hook-adapter)\.mjs|scripts[\\/](?:run-claude-review|write-codex-push-proof|write-apply-proofs|overnight-codex-gate|apply-live-testdata-maintenance-20260812)\.mjs|package\.json|\.claude[\\/]settings\.json|\.codex[\\/]hooks\.json)`;
+const PROTECTED_HARNESS_SOURCE = String.raw`(?:\.claude[\\/]hooks[\\/](?:codex-push-(?:guard|lib)|codex-bot-review-lib|review-proof-guard|live-testdata-lib|sol-risk-lib|coderabbit-skip-lib|sol-accept-lib|teammate-comments-lib|followups-lib|read-only-search-lib|app-repo-identity|session-context-reminder|pr-claim-lib|registry-freshness-lib|taha-lane-lib|review-receipt-lib|pr-owner-hold-lib|final-opus-review-lib)\.mjs|\.codex[\\/]hooks[\\/](?:production-action-guard|codex-hook-adapter)\.mjs|scripts[\\/](?:run-claude-review|write-codex-push-proof|write-apply-proofs|overnight-codex-gate|apply-live-testdata-maintenance-20260812)\.mjs|package\.json|\.claude[\\/]settings\.json|\.codex[\\/]hooks\.json)`;
 const PROTECTED_HARNESS_PATH_RE = new RegExp(String.raw`(?:^|[\\/])${PROTECTED_HARNESS_SOURCE}$`, "i");
 const PROTECTED_HARNESS_FRAGMENT_RE = new RegExp(`(?<![\\w.-])${PROTECTED_HARNESS_SOURCE}(?![\\w.-])`, "i");
 // The same set, spelled out, for the glob matcher below: a wildcard token has
@@ -167,6 +168,7 @@ export const PROTECTED_HARNESS_FILES = Object.freeze([
   ".claude/hooks/taha-lane-lib.mjs",
   ".claude/hooks/review-receipt-lib.mjs", // Codex pre-push review warning (2026-12-04)
   ".claude/hooks/pr-owner-hold-lib.mjs", // [HOLD FOR MASON] check, now that Codex lands staging PRs (2026-12-10)
+  ".claude/hooks/final-opus-review-lib.mjs", // final Opus review warning at the staging merge (2026-12-13)
   ".codex/hooks/production-action-guard.mjs",
   ".codex/hooks/codex-hook-adapter.mjs",
   "scripts/run-claude-review.mjs",
@@ -803,6 +805,17 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
   // Staging-first: main takes only the release and hotfixes, merged by Taha or Mason (sol-risk-lib.mjs).
   const notAgents = agentMergeProblem(base, normalize(pullRequest.headRefName));
   if (notAgents) return denied(`CODEX PRODUCTION GATE: this merge is refused: ${notAgents}.`);
+  // Final Opus review warning (final-opus-review-lib.mjs, mirror of pr-merge-guard.mjs): notice only, printed at
+  // the allow points below from data already in memory (no Git or GitHub call); it never denies and is never read
+  // as permission.
+  let laneFiles = null;
+  const allowed = () => {
+    try {
+      const result = finalOpusReviewCheck({ body: pullRequest.body, headSha: pullRequest.headRefOid, headRefName: pullRequest.headRefName, author: pullRequest.author?.login, files: laneFiles });
+      process.stderr.write(finalOpusWarning("CODEX PRODUCTION GATE", pullRequest.number, result));
+    } catch { /* notice only: never turns an allow into a refusal */ }
+    return { blocked: false, advisoryRequest: request };
+  };
   if (base === "staging") {
     const backMerge = mainCommitsInPrOnGitHub({ stagingSha: pullRequest.baseRefOid, headSha: pullRequest.headRefOid, repo: request.repo, gh: (args) => runGh(args, repoDir) });
     if (backMerge) return denied(`CODEX PRODUCTION GATE: this merge into staging is refused: ${backMerge}.`);
@@ -818,7 +831,7 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
       tahaApproved: ({ exactHead }) => tahaApprovedOnGitHub({ repo: request.repo, gh: (args) => runGh(args, repoDir), pullRequest: lanePr, headSha: pullRequest.headRefOid, exactHead }),
       headSha: pullRequest.headRefOid,
       tellTaha: (body) => tellTahaOnGitHub({ repo: request.repo, gh: (args) => runGh(args, repoDir), pullRequest: lanePr, body }),
-      files: prFilesOnGitHub({ repo: request.repo, gh: (args) => runGh(args, repoDir), number: lanePr, headSha: pullRequest.headRefOid }),
+      files: (laneFiles = prFilesOnGitHub({ repo: request.repo, gh: (args) => runGh(args, repoDir), number: lanePr, headSha: pullRequest.headRefOid })),
       dirs: skipStateDirs([repoDir]),
       now: nowMs, // undefined → the lib's own Date.now() default
       notice: (text) => process.stderr.write(text),
@@ -888,7 +901,7 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
       repo: request.repo,
       gh: (args) => runGh(args, repoDir),
     });
-    if (!risk.risky) return { blocked: false, advisoryRequest: request };
+    if (!risk.risky) return allowed();
     return denied(`${mainVerdict.reason}\n\nSol is required because ${risk.reason} (docs/reference/sol-required-paths.md; Mason, 2026-10-30).`);
   }
   if (mainVerdict.blocked) return mainVerdict;
@@ -902,7 +915,7 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
   // merge would proceed with failed CI, an objection, or no proof. The caller
   // collects this request and runs every advisory only after EVERY merge in
   // the command has cleared its hard gates, under one shared deadline.
-  return { blocked: false, advisoryRequest: request };
+  return allowed();
 }
 
 // The Codex GitHub App's own review — mirror of pr-merge-guard.mjs.
