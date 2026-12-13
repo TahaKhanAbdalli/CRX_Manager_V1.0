@@ -152,6 +152,9 @@ the version these steps are proven on.
 | `node --test scripts/local-app/target.test.mjs` | Runs the refusal tests. Port 5199 must be free. |
 
 Sign in with `LOCAL_TEST_EMAIL` and `LOCAL_TEST_PASSWORD` from `scripts/local-app/.state/local.env`.
+That is the admin. The same file holds one login for every other role: `LOCAL_REP_*` (sales rep),
+`LOCAL_APPLICATOR_*`, `LOCAL_DRIVER_*` and `LOCAL_OFFICE_*` (`_EMAIL` and `_PASSWORD`). An older file gets them
+added by the next command, and `seed` or `rebuild` creates the users. The sales and doc-bytes lanes keep their own users.
 That folder is generated, git-ignored and holds local keys only. Never copy it into a PR or a report.
 
 There is one test copy per computer, and the last `rebuild` owns it. `start`, `seed` and `test` refuse a

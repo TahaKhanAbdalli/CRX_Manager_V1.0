@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { commandExitCode, test as runTest, testedRevision, waitForWalkthroughFrontendStop, walkthroughStackIsRunning } from './app.mjs';
 import {
   API_PORT, API_URL, APP_PORT, APP_URL, DB_PORT, DB_URL_PREFIX, DB_URL_SUFFIX, ISSUER, Refused,
-  IS_SALES_GAUNTLET, IS_SCREEN_WALK, PROJECT,
+  IS_DOC_BYTES, IS_SALES_GAUNTLET, IS_SCREEN_WALK, PROJECT, ROLE_LOGINS,
   sameComposePath, assertAppPortIsLoopback, assertCleanEnvironment, assertExtraAppPort, assertFinishedBuild, assertFrontendIsOurs, assertLocalDockerEndpoint, assertLocalState, assertLoopbackBindings, assertWalkthroughLaneResourcesAreEmpty, assertOwnedApiDbListeners, assertWalkthroughGatewayIdentity, allTcpListeners,
   denyInsideCheckout, fetchSafePort, testResultsDir,
 } from './target.mjs';
@@ -63,6 +63,7 @@ const goodState = () => ({
     LOCAL_REP_EMAIL: 'rep@crx-sales-gauntlet.test', LOCAL_REP_PASSWORD: '0123456789abcdef01234567',
     LOCAL_OTHER_REP_EMAIL: 'other-rep@crx-sales-gauntlet.test', LOCAL_OTHER_REP_PASSWORD: 'abcdef0123456789abcdef01',
   } : {}),
+  ...Object.fromEntries(ROLE_LOGINS.flatMap(({ key, email }) => [[`LOCAL_${key}_EMAIL`, email], [`LOCAL_${key}_PASSWORD`, 'fedcba9876543210fedcba98']])),
 });
 
 describe('isolated sales profile', () => {
@@ -357,6 +358,17 @@ describe('inherited environment', () => {
 
 describe('saved settings', () => {
   it('accepts what the test app generates', () => assert.doesNotThrow(() => assertLocalState(goodState())));
+  it('gives the main lane a login for every role', () => {
+    if (IS_SALES_GAUNTLET || IS_DOC_BYTES) return;
+    assert.deepEqual(ROLE_LOGINS.map(({ role }) => role).sort(), ['applicator', 'driver', 'office', 'sales_rep']);
+    assert.ok(ROLE_LOGINS.every(({ email }) => email.endsWith('@crx-local-app.test')));
+  });
+  for (const { key } of ROLE_LOGINS) {
+    it(`refuses a ${key.toLowerCase()} login it did not generate`, () => {
+      assert.throws(() => assertLocalState({ ...goodState(), [`LOCAL_${key}_EMAIL`]: 'someone@example.com' }), Refused);
+      assert.throws(() => assertLocalState({ ...goodState(), [`LOCAL_${key}_PASSWORD`]: 'short' }), Refused);
+    });
+  }
   for (const [name, change] of [
     ['a production API address', { LOCAL_API_URL: PROD_URL }],
     ['a production database address', { LOCAL_DB_URL: PROD_DB }],
