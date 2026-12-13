@@ -76,6 +76,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Local browser tests: write results outside the checkout (#3673)
 * Pilot log: quote PR 10 per-acre PDF contract (#3669)
 * Require a final Opus review for Codex-built staging changes (#3630)
 * Delivery remainders change only through the delivery functions (#3636) (#3667)

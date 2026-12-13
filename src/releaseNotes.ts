@@ -9,6 +9,7 @@ export const releaseNotes: ReleaseNotes = {
   "version": "0.4.0",
   "date": "2026-12-13",
   "items": [
+    "Nothing in the app. Only local test tooling changes.",
     "Example from the local browser test (Burndown, 7 acres each line):",
     "Section line: `Section total: $145.52 · $20.79 per acre`",
     "Totals box: `Burndown ($20.79/acre)   $145.52`",
