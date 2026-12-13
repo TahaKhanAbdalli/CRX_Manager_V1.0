@@ -81,6 +81,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Local test app: seed repairs drifted test logins (#3696)
 * Local test app: saved login for every role (#3691)
 * Local browser tests: write results outside the checkout (#3673)
 * Pilot log: quote PR 10 per-acre PDF contract (#3669)
