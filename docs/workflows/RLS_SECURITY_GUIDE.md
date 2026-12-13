@@ -363,7 +363,7 @@ to show was stale: live also pins the actor.
 | deliveries | Admin / Sales Rep / Driver (assigned) | Admin / Sales Rep | Admin / Sales Rep / Driver (assigned, while in_progress or completed) | Admin |
 | delivery_items | Admin / Sales Rep / Driver (assigned) | Admin / Sales Rep | Admin | Admin / Sales Rep |
 | delivery_photos | Admin / Sales Rep / Driver (assigned) | Admin / Sales Rep / active Driver (assigned) | Admin | Admin |
-| delivery_remainders | Admin / Sales Rep / Driver (assigned to the original delivery) | Admin / Sales Rep | Admin / Sales Rep | Admin |
+| delivery_remainders | Admin / Sales Rep / Driver (assigned to the original delivery) | Admin (direct; since `20270426130000`, #3636, sales reps add and change remainders only through the delivery and follow-up functions) | Admin (direct; same) | Admin |
 | commissions | Admin / Sales Rep (own recipient) | Admin | Admin | Admin |
 | payments | Admin / Sales Rep | - (RPC only, since `20260714223000`) | - (RPC only) | - (RPC only) |
 | team_notes | All authenticated | Own created_by (active profile) | Own created_by / Admin | Admin |
