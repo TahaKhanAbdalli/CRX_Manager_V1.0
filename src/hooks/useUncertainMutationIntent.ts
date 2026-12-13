@@ -489,6 +489,7 @@ async function coordinateDurableRecord<T>(
   localMirror: DurableMutationIntentRecord<T> | null = null,
   ownAttemptRequestVersion: string | null = null,
   expectedIdempotencyKey?: string,
+  requireFreshAfter?: string | null,
 ): Promise<{ record: DurableMutationIntentRecord<T>; conflict: boolean }> {
   const db = await openDurableIntentDb();
   try {
@@ -511,6 +512,13 @@ async function coordinateDurableRecord<T>(
           : stored
             ? blockedDurableRecord(options)
             : localMirror ?? proposed;
+        // A peer can start and finish a receipt while the caller rechecks balances.
+        // Compare inside the same transaction that would create the new request.
+        if (requireFreshAfter !== undefined && existing !== proposed
+          && (existing.status !== 'resolved' || existing.requestVersion !== requireFreshAfter)) {
+          result = { record: existing, conflict: true };
+          return;
+        }
         if (
           expectedIdempotencyKey !== undefined
           && (existing.status !== 'pending' || existing.idempotencyKey !== expectedIdempotencyKey)
@@ -1001,7 +1009,7 @@ export function useUncertainMutationIntent<T>(options?: DurableMutationIntentOpt
   // new request would carry a new key and could apply the mutation twice.
   const beginIntentNow = useCallback(async (
     intent: T,
-    beginOptions?: { requireIdempotencyKey?: string },
+    beginOptions?: { requireIdempotencyKey?: string; requireFreshAfter?: string | null },
   ): Promise<T> => {
     activateCurrentIdentity(true);
     const requiredKey = beginOptions?.requireIdempotencyKey;
@@ -1063,6 +1071,7 @@ export function useUncertainMutationIntent<T>(options?: DurableMutationIntentOpt
           mirrorRecord,
           attemptRecordRef.current?.requestVersion ?? null,
           requiredKey,
+          beginOptions?.requireFreshAfter,
         );
         writeDurableRecord(storageKey, coordinated.record);
         if (coordinated.conflict) {
@@ -1090,7 +1099,7 @@ export function useUncertainMutationIntent<T>(options?: DurableMutationIntentOpt
   }, [acknowledgmentKey, activateCurrentIdentity, applyRecord, getIntentIdentityRef, options, scope, storageKey, surface]);
 
   const beginIntent = useCallback(
-    (intent: T, beginOptions?: { requireIdempotencyKey?: string }): Promise<T> =>
+    (intent: T, beginOptions?: Parameters<typeof beginIntentNow>[1]): Promise<T> =>
       inPrepareTurn(storageKey, () => beginIntentNow(intent, beginOptions)),
     [beginIntentNow, storageKey],
   );
@@ -1359,6 +1368,13 @@ export function useUncertainMutationIntent<T>(options?: DurableMutationIntentOpt
 
   return {
     beginIntent,
+    // Capture the render that staff confirmed. Own attempts already keep their
+    // original key on replay. Peer retries must still match the displayed key.
+    reviewedRequest: lockedRequest
+      ? savedAttempt?.requestVersion === lockedRequest.requestVersion
+        ? undefined
+        : { requireIdempotencyKey: lockedRequest.idempotencyKey }
+      : { requireFreshAfter: initialRecord?.status === 'resolved' ? initialRecord.requestVersion : null },
     getIdempotencyKey,
     resolveIntent,
     classifyFailure,

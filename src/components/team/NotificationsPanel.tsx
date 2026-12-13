@@ -9,6 +9,7 @@ import { useToast } from '../ui/Toast';
 import { useRealtimeNotifications } from '../../hooks/useRealtimeSubscription';
 import { useNavigate } from 'react-router-dom';
 import { toSentryError } from '../../lib/sentryError';
+import { notificationRoute } from '../../lib/notificationRoutes';
 
 export default function NotificationsPanel() {
   const { profile } = useAuth();
@@ -168,13 +169,14 @@ export default function NotificationsPanel() {
   const handleNotificationClick = (notification: Notification) => {
     if (!notification.is_read) void markAsRead(notification.id);
 
-    if (notification.related_entity_type === 'team_note' && notification.related_entity_id) {
-      setIsOpen(false);
-      navigate(`/team-board?note=${notification.related_entity_id}`);
-    } else if (notification.notification_type === 'delivery_issue_reported'
-      && notification.related_entity_type === 'delivery' && notification.related_entity_id) {
-      setIsOpen(false);
-      navigate(`/deliveries/${notification.related_entity_id}`);
+    const { related_entity_type: type, related_entity_id: id, notification_type } = notification;
+    if (type === 'team_note' || type === 'purchase_order'
+      || (type === 'delivery' && notification_type === 'delivery_issue_reported')) {
+      const route = notificationRoute(type, id);
+      if (route) {
+        setIsOpen(false);
+        navigate(route);
+      }
     }
   };
 

@@ -207,10 +207,9 @@ test('Whole-item follow-ups: adjust, count, return and receive refuse 0.5 Ea wit
   const received = line.locator('input[type="number"]').first();
   await received.fill('0.5');
   await dialog.getByRole('button', { name: /^Review/ }).click();
-  await dialog.getByRole('button', { name: 'Confirm & Receive' }).click();
+  await expect(dialog.getByRole('button', { name: 'Confirm & Receive' })).toHaveCount(0);
   await expect(page.getByText(SENTENCE).first()).toBeVisible({ timeout: 10000 });
   await page.screenshot({ path: test.info().outputPath('4-receive-refused.png'), fullPage: true });
-  await dialog.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(received).toHaveValue('0.5');
   expect(localSql(`SELECT count(*) FROM public.receiving_records WHERE product_id = ${ID('product')}`)).toBe('0');
   await received.fill('1');

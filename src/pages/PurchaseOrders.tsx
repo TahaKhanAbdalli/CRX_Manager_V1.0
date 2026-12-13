@@ -1,6 +1,6 @@
 import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { parseLocalDate } from '../lib/dateUtils';
+import { localToday, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import {
   Plus,
   Upload,
@@ -32,13 +32,26 @@ import { purchaseOrderCentsToDollars, purchaseOrderLineTotalCents } from '../lib
 import { downloadReportPdf, type ReportPdfColumn } from '../lib/reportPdf';
 import { sanitizeError } from '../lib/errorSanitizer';
 import { Sentry } from '../lib/sentry';
+import { toSentryError } from '../lib/sentryError';
+import { receiptUnitWarning, receivingUnit, sumReceiptQuantities } from '../lib/usableReceiving';
 import BulkPOImport from '../components/purchase-orders/BulkPOImport';
 import { SkeletonTable, SkeletonCard } from '../components/ui/Skeleton';
 import type { PurchaseOrder } from '../types';
 import { PURCHASE_ORDER_COLUMNS, withAdminCosts } from '../lib/costFields';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
+import { applyTableSearchSort } from '../lib/tableSearchSort';
 
 const CANCELLABLE = ['draft', 'submitted'];
+const PO_SEARCH_KEYS = ['po_number', 'vendor'];
+const OUTSTANDING_SEARCH_KEYS = ['product_name', 'vendor', 'po_number'];
+const isCancellable = (po: PurchaseOrder) => CANCELLABLE.includes(po.status);
+const isOverdue = (date: string | null, today: string) => !!date && date < today;
+const formatPdfDate = (date: unknown) => fmtDateCSV(date) || '-';
+const formatSubmittedDate = (date: unknown) =>
+  formatPdfDate(typeof date === 'string' && date.includes('T') ? todayInBusinessTz(new Date(date)) : date);
+// Display only. Avoid subtraction artifacts without rounding tiny open quantities to zero.
+const quantityFormat = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 15, useGrouping: false });
+const displayQuantity = (value: unknown) => quantityFormat.format(Number(value));
 
 /* ── Outstanding item shape (joined from PO items + PO header) ── */
 interface OutstandingItem {
@@ -54,6 +67,7 @@ interface OutstandingItem {
   quantity_remaining: number;
   unit_cost: number;
   unit_size: string | null;
+  unit_warning: string | null;
   expected_delivery_date: string | null;
   outstanding_value: number;
   outstanding_value_cents: number;
@@ -71,6 +85,7 @@ export default function PurchaseOrders() {
   // A failed read shows "could not be loaded", never "No purchase orders" and zero counts.
   const [loadFailed, setLoadFailed] = useState(false);
   const [statusFilter, setStatusFilter] = useState('');
+  const [poSearch, setPoSearch] = useState('');
   /* Admins: purchase orders with a rep line at an unconfirmed catalog cost (20261021140000) */
   const [costReviewPoIds, setCostReviewPoIds] = useState<Set<string>>(new Set());
   const [costReviewOnly, setCostReviewOnly] = useState(false);
@@ -84,10 +99,11 @@ export default function PurchaseOrders() {
 
   /* ── Outstanding items state ── */
   const [outstandingItems, setOutstandingItems] = useState<OutstandingItem[]>([]);
-  const [outstandingLoading, setOutstandingLoading] = useState(false);
+  const [outstandingLoading, setOutstandingLoading] = useState(true);
   // A failed read shows "could not be loaded", never "All PO items have been fully received" and $0.
   const [outstandingFailed, setOutstandingFailed] = useState(false);
   const [vendorFilter, setVendorFilter] = useState('');
+  const [outstandingSearch, setOutstandingSearch] = useState('');
 
   const canManagePO = role === 'admin' || role === 'sales_rep';
   const canBulkAction = canManagePO;
@@ -173,10 +189,10 @@ export default function PurchaseOrders() {
         quantity_ordered,
         quantity_received,
         unit_size,
-        product:products(product_name),
+        product:products(product_name, inventory_unit, unit_size),
         purchase_orders!inner(po_number, vendor, status, expected_delivery_date)
       `, { count: 'exact' })
-      .not('purchase_orders.status', 'in', '("cancelled","fully_received","closed")')
+      .in('purchase_orders.status', ['submitted', 'partially_received'])
       .order('id')
       .range(from, to)));
     if (seq !== fetchOutstandingSeq.current) return;
@@ -199,11 +215,13 @@ export default function PurchaseOrders() {
       return;
     }
     const items: OutstandingItem[] = (costedRows as Record<string, unknown>[])
+      .filter((row) => row.product_id)
       .map((row) => {
         const po = row.purchase_orders as Record<string, unknown>;
         const ordered = row.quantity_ordered as number;
         const received = row.quantity_received as number;
-        const remaining = ordered - received;
+        const remaining = sumReceiptQuantities([ordered, -received]);
+        const product = row.product as { product_name: string; inventory_unit: string | null; unit_size: string | null } | null;
         return {
           id: row.id as string,
           purchase_order_id: row.purchase_order_id as string,
@@ -211,13 +229,14 @@ export default function PurchaseOrders() {
           vendor: po.vendor as string,
           po_status: po.status as string,
           product_id: row.product_id as string,
-          product_name: (row.product as { product_name: string } | null)?.product_name || (row.product_name as string) || 'Unknown Product',
+          product_name: product?.product_name || (row.product_name as string) || 'Unknown Product',
           quantity_ordered: ordered,
           quantity_received: received,
           quantity_remaining: remaining,
           // Absent for non-admins, who never see unit cost or value.
           unit_cost: (row.unit_cost as number | null | undefined) ?? 0,
-          unit_size: row.unit_size as string | null,
+          unit_size: receivingUnit(product, row.unit_size as string | null) || null,
+          unit_warning: receiptUnitWarning(row.unit_size as string | null, product?.inventory_unit),
           expected_delivery_date: po.expected_delivery_date as string | null,
           // Exact whole cents (CodeRabbit money check); dollars only for display.
           outstanding_value_cents: purchaseOrderLineTotalCents(remaining, (row.unit_cost as number | null | undefined) ?? 0),
@@ -259,6 +278,9 @@ export default function PurchaseOrders() {
     return true;
   });
 
+  const visiblePOs = applyTableSearchSort(filtered, PO_SEARCH_KEYS, poSearch.trim(), null, 'asc');
+  const selectablePOs = visiblePOs.filter(isCancellable);
+
   /* ─── Outstanding items stats & filtering ─── */
   const outstandingVendors = useMemo(
     () => [...new Set(outstandingItems.map((i) => i.vendor))].sort(),
@@ -266,33 +288,40 @@ export default function PurchaseOrders() {
   );
 
   const filteredOutstanding = useMemo(
-    () => vendorFilter ? outstandingItems.filter((i) => i.vendor === vendorFilter) : outstandingItems,
-    [outstandingItems, vendorFilter]
+    () => applyTableSearchSort(
+      vendorFilter ? outstandingItems.filter((i) => i.vendor === vendorFilter) : outstandingItems,
+      OUTSTANDING_SEARCH_KEYS, outstandingSearch.trim(), null, 'asc'
+    ),
+    [outstandingItems, outstandingSearch, vendorFilter]
   );
 
+  const today = localToday();
   const outstandingStats = useMemo(() => {
     const totalItems = filteredOutstanding.length;
-    const totalQty = filteredOutstanding.reduce((s, i) => s + i.quantity_remaining, 0);
+    const unit = filteredOutstanding[0]?.unit_size?.trim();
+    const singleUnit = unit && filteredOutstanding.every((i) => i.unit_size?.trim().toLowerCase() === unit.toLowerCase());
+    const totalQty = singleUnit ? sumReceiptQuantities(filteredOutstanding.map(i => i.quantity_remaining)) : null;
     const totalValue = purchaseOrderCentsToDollars(
       filteredOutstanding.reduce((s, i) => s + i.outstanding_value_cents, 0));
     const vendorCount = new Set(filteredOutstanding.map((i) => i.vendor)).size;
-    const overdue = filteredOutstanding.filter((i) => {
-      if (!i.expected_delivery_date) return false;
-      return parseLocalDate(i.expected_delivery_date) < new Date();
-    }).length;
-    return { totalItems, totalQty, totalValue, vendorCount, overdue };
-  }, [filteredOutstanding]);
+    const overdue = filteredOutstanding.filter((i) => isOverdue(i.expected_delivery_date, today)).length;
+    return { totalItems, totalQty, unit, totalValue, vendorCount, overdue };
+  }, [filteredOutstanding, today]);
 
   // ─── Row selection (PO list tab) ───
   const { selected, toggleSelect, toggleAll, clearSelection, selectedCount, selectedRows, allSelected } =
     useRowSelection({
-      data: filtered,
+      data: selectablePOs,
+      pruneTo: selectablePOs,
       getId: (p) => p.id,
-      isSelectable: (p) => CANCELLABLE.includes(p.status),
     });
 
+  useEffect(() => {
+    if (!selectedCount && !cancelling) setCancelModalOpen(false);
+  }, [selectedCount, cancelling]);
+
   const checkboxCol = useMemo(
-    () => createCheckboxColumn<PurchaseOrder>(selected, toggleSelect, (p) => p.id, (p) => CANCELLABLE.includes(p.status)),
+    () => createCheckboxColumn<PurchaseOrder>(selected, toggleSelect, (p) => p.id, isCancellable),
     [selected, toggleSelect]
   );
 
@@ -360,12 +389,7 @@ export default function PurchaseOrders() {
       key: 'product_name',
       header: 'Product',
       sortable: true,
-      render: (row) => (
-        <div>
-          <span className="font-medium">{row.product_name}</span>
-          {row.unit_size && <span className="text-xs text-secondary ml-1">({row.unit_size})</span>}
-        </div>
-      ),
+      render: (row) => <span className="font-medium">{row.product_name}</span>,
     },
     {
       key: 'quantity_ordered',
@@ -383,7 +407,14 @@ export default function PurchaseOrders() {
       key: 'quantity_remaining',
       header: 'Remaining',
       sortable: true,
-      render: (row) => <span className="font-mono font-semibold text-amber-600">{row.quantity_remaining}</span>,
+      render: (row) => (
+        <>
+          <span className="font-mono font-semibold text-amber-600">
+            {displayQuantity(row.quantity_remaining)}{row.unit_size ? ` ${row.unit_size}` : ''}
+          </span>
+          {row.unit_warning && <span className="block whitespace-normal text-xs text-amber-800">{row.unit_warning}</span>}
+        </>
+      ),
     },
     {
       key: 'outstanding_value',
@@ -408,11 +439,11 @@ export default function PurchaseOrders() {
       render: (row) => {
         if (!row.expected_delivery_date) return <span className="text-gray-300">—</span>;
         const d = parseLocalDate(row.expected_delivery_date);
-        const isOverdue = d < new Date();
+        const overdue = isOverdue(row.expected_delivery_date, today);
         return (
-          <span className={isOverdue ? 'text-red-600 font-medium' : ''}>
+          <span className={overdue ? 'text-red-600 font-medium' : ''}>
             {d.toLocaleDateString()}
-            {isOverdue && <AlertTriangle className="w-3 h-3 inline ml-1" />}
+            {overdue && <AlertTriangle className="w-3 h-3 inline ml-1" />}
           </span>
         );
       },
@@ -440,8 +471,8 @@ export default function PurchaseOrders() {
         { header: 'Vendor', key: 'vendor' },
         { header: 'Status', key: 'status' },
         ...(isAdmin ? [{ header: 'Total Cost', key: 'total_cost', align: 'right' as const, format: (v: unknown) => fmt(Number(v)) }] : []),
-        { header: 'Submitted', key: 'submitted_date', format: (v) => v ? new Date(String(v)).toLocaleDateString() : '-' },
-        { header: 'Expected', key: 'expected_delivery_date', format: (v) => v ? new Date(String(v)).toLocaleDateString() : '-' },
+        { header: 'Submitted', key: 'submitted_date', format: formatSubmittedDate },
+        { header: 'Expected', key: 'expected_delivery_date', format: formatPdfDate },
       ];
       await downloadReportPdf({
         title: 'Purchase Orders',
@@ -456,22 +487,29 @@ export default function PurchaseOrders() {
     setExporting(false);
   };
 
+  const outstandingFilters = [
+    vendorFilter && `Vendor: ${vendorFilter}`,
+    outstandingSearch.trim() && `Search: ${outstandingSearch.trim()}`,
+  ].filter(Boolean).join(' | ');
+
   const handleExportOutstandingCSV = () => {
     exportToCSV(filteredOutstanding as unknown as Record<string, unknown>[], [
       { key: 'vendor', header: 'Vendor' },
       { key: 'po_number', header: 'PO #' },
       { key: 'product_name', header: 'Product' },
-      { key: 'unit_size', header: 'Unit Size' },
+      { key: 'unit_size', header: 'Unit' },
+      ...(filteredOutstanding.some(row => row.unit_warning) ? [{ key: 'unit_warning', header: 'Unit Warning' }] : []),
       { key: 'quantity_ordered', header: 'Qty Ordered' },
       { key: 'quantity_received', header: 'Qty Received' },
-      { key: 'quantity_remaining', header: 'Qty Remaining' },
+      { key: 'quantity_remaining', header: 'Qty Remaining', format: displayQuantity },
       ...(isAdmin ? [
         { key: 'unit_cost', header: 'Unit Cost', format: (v: unknown) => fmtCSV(v as number) },
         { key: 'outstanding_value', header: 'Outstanding Value', format: (v: unknown) => fmtCSV(v as number) },
       ] : []),
       { key: 'po_status', header: 'PO Status' },
       { key: 'expected_delivery_date', header: 'Expected Delivery', format: (v) => fmtDateCSV(v as string) },
-    ], 'outstanding_po_items');
+      ...(outstandingFilters ? [{ key: 'filters', header: 'Report Filters', format: () => outstandingFilters }] : []),
+    ], outstandingFilters ? 'outstanding_po_items_filtered' : 'outstanding_po_items');
     toast('success', `Exported ${filteredOutstanding.length} outstanding item(s) to CSV`);
   };
 
@@ -482,15 +520,17 @@ export default function PurchaseOrders() {
         { header: 'Vendor', key: 'vendor' },
         { header: 'PO #', key: 'po_number' },
         { header: 'Product', key: 'product_name' },
+        { header: 'Unit', key: 'unit_size' },
+        ...(filteredOutstanding.some(row => row.unit_warning) ? [{ header: 'Unit Warning', key: 'unit_warning' }] : []),
         { header: 'Ordered', key: 'quantity_ordered', align: 'right' },
         { header: 'Received', key: 'quantity_received', align: 'right' },
-        { header: 'Remaining', key: 'quantity_remaining', align: 'right' },
+        { header: 'Remaining', key: 'quantity_remaining', align: 'right', format: displayQuantity },
         ...(isAdmin ? [{ header: 'Value', key: 'outstanding_value', align: 'right' as const, format: (v: unknown) => fmt(Number(v)) }] : []),
-        { header: 'Expected', key: 'expected_delivery_date', format: (v) => v ? new Date(String(v)).toLocaleDateString() : '-' },
+        { header: 'Expected', key: 'expected_delivery_date', format: formatPdfDate },
       ];
       await downloadReportPdf({
         title: 'Outstanding PO Items',
-        subtitle: vendorFilter ? `Vendor: ${vendorFilter}` : 'All Vendors',
+        subtitle: outstandingFilters || 'All Vendors',
         columns: pdfCols,
         data: filteredOutstanding as unknown as Record<string, unknown>[],
       });
@@ -509,16 +549,21 @@ export default function PurchaseOrders() {
       if (po.status !== 'cancelled' && po.status !== 'closed') {
         // KI-182: one random key per PO, kept while this page is open (a cancel is final), so any retry of
         // the batch replays it; a key built from the user and PO could be guessed and used first elsewhere.
-        const { data, error } = await supabase.rpc('cancel_purchase_order', {
-          p_po_id: po.id,
-          p_performed_by: profile?.id,
-          p_idempotency_key: cancelIdem.getKeyFor(po.id),
-        });
-        if (error) {
-          toast('error', `Failed to cancel PO ${po.po_number}: ${error.message}`);
-        } else {
-          assertRpcResult(data, 'cancel_purchase_order');
+        try {
+          const { data, error } = await supabase.rpc('cancel_purchase_order', {
+            p_po_id: po.id,
+            p_performed_by: profile?.id,
+            p_idempotency_key: cancelIdem.getKeyFor(po.id),
+          });
+          if (error) throw error;
+          const reply = assertRpcResult<{ po_id: string; status: string }>(data, 'cancel_purchase_order');
+          if (reply.po_id !== po.id || !['cancelled', 'already_cancelled'].includes(reply.status)) {
+            throw new Error('Cancellation was not confirmed. Check the order status before retrying.');
+          }
           cancelledCount++;
+        } catch (err) {
+          Sentry.captureException(toSentryError(err), { tags: { action: 'cancel_purchase_order' } });
+          toast('error', `Failed to cancel PO ${po.po_number}: ${sanitizeError(err)}`);
         }
       }
     }
@@ -588,7 +633,7 @@ export default function PurchaseOrders() {
               icon={<Download className="w-4 h-4" />}
               showChevron={false}
               onClick={handleExportOutstandingCSV}
-              disabled={filteredOutstanding.length === 0}
+              disabled={outstandingLoading || filteredOutstanding.length === 0}
             >
               Export CSV
             </Button>
@@ -597,7 +642,7 @@ export default function PurchaseOrders() {
               icon={<FileText className="w-4 h-4" />}
               showChevron={false}
               onClick={handleExportOutstandingPDF}
-              disabled={filteredOutstanding.length === 0 || exporting}
+              disabled={outstandingLoading || filteredOutstanding.length === 0 || exporting}
             >
               {exporting ? 'Generating...' : 'Download PDF'}
             </Button>
@@ -696,11 +741,12 @@ export default function PurchaseOrders() {
           <Card padding={false}>
             <div className="p-5">
               <DataTable<PurchaseOrder>
-                data={filtered}
+                data={visiblePOs}
                 columns={columns}
                 searchable
                 searchPlaceholder="Search purchase orders..."
-                searchKeys={['po_number', 'vendor']}
+                searchValue={poSearch}
+                onSearchChange={setPoSearch}
                 onRowClick={(row) => navigate(`/purchase-orders/${row.id}`)}
                 emptyTitle="No purchase orders"
                 emptyDescription="Create a PO to order products from vendors"
@@ -751,7 +797,7 @@ export default function PurchaseOrders() {
                         Costs to confirm ({costReviewFlagsLoaded ? costReviewPoIds.size : '?'})
                       </button>
                     )}
-                    {canBulkAction && filtered.length > 0 && (
+                    {canBulkAction && selectablePOs.length > 0 && (
                       <button
                         onClick={toggleAll}
                         className="px-3 py-2 text-xs font-medium text-secondary hover:text-nav-dark transition-colors"
@@ -771,7 +817,7 @@ export default function PurchaseOrders() {
       {activeTab === 'outstanding' && (
         <>
           {/* Summary Cards: hidden after a failed read, where the totals would read 0 and $0 */}
-          {!outstandingFailed && (
+          {!outstandingLoading && !outstandingFailed && (
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-4">
             <Card>
               <div className="flex items-center gap-3 mb-2">
@@ -790,7 +836,9 @@ export default function PurchaseOrders() {
                 <span className="text-sm text-secondary">Total Qty</span>
               </div>
               <p className="text-2xl font-semibold font-heading text-blue-600">
-                {outstandingStats.totalQty.toLocaleString()}
+                {outstandingStats.totalQty === null
+                  ? (outstandingStats.totalItems ? 'By line' : '0')
+                  : `${displayQuantity(outstandingStats.totalQty)} ${outstandingStats.unit}`}
               </p>
             </Card>
             {isAdmin && (
@@ -833,10 +881,11 @@ export default function PurchaseOrders() {
                 columns={isAdmin ? outstandingColumns : outstandingColumns.filter((c) => c.key !== 'outstanding_value')}
                 searchable
                 searchPlaceholder="Search by product, vendor, or PO#..."
-                searchKeys={['product_name', 'vendor', 'po_number']}
+                searchValue={outstandingSearch}
+                onSearchChange={setOutstandingSearch}
                 onRowClick={(row) => navigate(`/purchase-orders/${row.purchase_order_id}`)}
                 emptyTitle="No outstanding items"
-                emptyDescription="All PO items have been fully received"
+                emptyDescription="No submitted or partially received lines with stock left to receive match this view."
                 loading={outstandingLoading}
                 loadError={outstandingFailed}
                 onRetry={fetchOutstandingItems}
@@ -876,7 +925,7 @@ export default function PurchaseOrders() {
       />
 
       <BulkDeleteConfirmModal
-        open={cancelModalOpen}
+        open={cancelModalOpen && selectedCount > 0}
         onClose={() => setCancelModalOpen(false)}
         count={selectedCount}
         entityName="purchase order"

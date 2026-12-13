@@ -19,6 +19,8 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   [/^PREPAY_CHECK_AMOUNT_LOCKED\b/, "Nothing was saved. A prepayment check's amount cannot be edited. To correct a mistyped check, delete the whole check and enter it again"],
   [/^PREPAY_OVERPAYMENT_LOCKED\b/, "Nothing was saved. An overpayment's amount comes from its payment, so it cannot be edited or deleted here. To undo it, void the payment"],
   [/^PREPAY_CHECK_APPLIED\b/, 'Nothing was deleted. Part of this check was applied to an invoice, so the check cannot be deleted'],
+  [/^RECEIVING_SHORT_FILLS_LINE\b/, 'Nothing was received. Check the current PO balance and review again. Choose Good if the delivery fills the line.'],
+  [/^RECEIVING_CONDITION_NOT_USABLE\b/, 'Nothing was received. Enter only the usable quantity. Set aside any exceptions and report them using Create Task on the purchase order.'],
   // KI-85: stock may be placed only at Main Warehouse until transfers exist; nothing was received or added.
   [/^UNKNOWN_STORAGE_LOCATION\b/, 'Nothing was saved. Stock can go only into Main Warehouse until transfers between warehouses exist. Choose Main Warehouse and try again'],
   // #2000 (20270201120000): an inactive customer gets no new orders, deliveries, holds or spray jobs.

@@ -1584,6 +1584,22 @@ export interface PurchaseOrder {
   vendor_id?: string | null;
 }
 
+export interface CostSuggestion { vendor: string; cents: number }
+
+export interface POItemDraft {
+  key: string;
+  product_id: string;
+  quantity_ordered: string;
+  unit_cost: string;
+  unit_size: string;
+  /** True once unit_cost came from an admin's costed catalog or an admin's typing. */
+  costFromAdmin?: boolean;
+  /** The user typed this line's unit cost, so no suggestion replaces it. */
+  costEdited?: boolean;
+  // The preferred vendor's last cost, applied while the PO is for that vendor.
+  suggestion?: CostSuggestion;
+}
+
 export interface PurchaseOrderItem {
   id: string;
   purchase_order_id: string;
@@ -1679,6 +1695,7 @@ export interface PurchaseOrderItemCostChange {
 // ── Receiving ─────────────────────────────────────────────────
 
 export type ReceivingCondition = 'good' | 'damaged' | 'short' | 'wrong_product' | 'mixed';
+export type UsableReceivingCondition = Extract<ReceivingCondition, 'good' | 'short'>;
 
 export interface ReceivingRecord {
   id: string;
