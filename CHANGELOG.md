@@ -74,6 +74,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Fix quote PDFs showing a catalog rate for manual quantities (#3596) (#3620)
 * Refresh the staging schema snapshot from read-only metadata (#3604)
 * Restore specialist reviewer discovery and check staging freshness (#3603)
 * Keep Remainders open after scheduling a follow-up (#3585)
