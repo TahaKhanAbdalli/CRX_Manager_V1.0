@@ -90,6 +90,10 @@ components:
     textColor: "{colors.crx-green}"
     typography: "{typography.label}"
   tab-count-active:
+    backgroundColor: "{colors.crx-green}"
+    textColor: "{colors.white}"
+    rounded: "{rounded.full}"
+  tab-count:
     backgroundColor: "{colors.crx-green-light}"
     textColor: "{colors.crx-green}"
     rounded: "{rounded.full}"
@@ -232,7 +236,7 @@ An on/off setting. Props: `label`, `description`, `isSelected`, `onChange(boolea
 An info button labelled "More info" that opens on press (and by keyboard). It holds help text, so the page needs no explanatory paragraphs; one short line under a field is fine. Place it beside the control, never inside another button, link or clickable header. For a sortable `DataTable` column, pass it as `headerExtra`, which renders next to the sort button rather than inside it.
 
 ### Tabs (`Tabs`)
-Underline tabs: Inter 500 at 0.875rem, a 2px crx-green underline and green text on the active tab, Slate Ink otherwise, optional count bubble (solid crx-green with white text when active). Arrow-key navigation, scrolls horizontally on phones. Pages keep the active tab in the `?tab=` URL parameter.
+Underline tabs: Inter 500 at 0.875rem, a 2px crx-green underline and green text on the active tab, Slate Ink otherwise, optional count bubble (solid crx-green with white text when active, Green Wash with crx-green text otherwise). Arrow-key navigation, scrolls horizontally on phones. Pages keep the active tab in the `?tab=` URL parameter.
 
 ### Workspace link bar (`WorkspaceTabs`)
 A row of round pills under the top bar that link between sibling pages of one workspace. Active pill is solid crx-green with white text; inactive pills fill Cream Shadow on hover. Use this to move between pages and `Tabs` to switch views within one page.
@@ -269,7 +273,7 @@ Chosen 2026-11-02. Label-left rows, a Save per sub-part, Cream Shadow section ba
 - **Do** build filters as search, dropdowns and toggle chips. An active chip is green-tinted with a check; "Clear" appears only when something is filtered, in a reserved spot.
 - **Do** keep priority table columns at 1024px and wider, turn rows into cards below 768px, and never let the page scroll sideways.
 - **Do** make PDFs follow the layout the owner knows from the old billing software: company block left, logo centred with the document name, document details right, a bill-to block where a window envelope shows it, plain grey table headers, totals right, terms and page number in the footer.
-- **Do** check every screen at 360, 390, 768, 1024, 1280, 1366, 1440 and 1920px before calling it done.
+- **Do** check every screen at the six widths in the UI rulebook's Layout line (`docs/workflows/UI_PATTERNS.md`): desktop 1440, iPad 820 and 1180, and phones 360, 390 and 430px.
 - **Do** keep the light theme: cream page, white surfaces, Charcoal text.
 
 ### Don't:
