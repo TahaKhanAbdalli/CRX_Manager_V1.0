@@ -74,6 +74,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Match the pre-PR Sol approval line as plain text (CodeQL) (#3642)
 * Use exact product text in the crop-program browser test (#3600)
 * Stabilize the office-job sourcing save test (#3621)
 * Supplier POs and receiving — validate order entry and review usable stock before posting (#3625)
