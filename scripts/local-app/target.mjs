@@ -45,6 +45,13 @@ export const ISSUER = PROJECT;
 export const TEST_EMAIL = 'admin@crx-local-app.test';
 export const REP_EMAIL = 'rep@crx-sales-gauntlet.test';
 export const OTHER_REP_EMAIL = 'other-rep@crx-sales-gauntlet.test';
+// One saved login per role, so agents can sign in as any role from local.env. The sales and doc lanes keep their own users.
+export const ROLE_LOGINS = IS_SALES_GAUNTLET || IS_DOC_BYTES ? [] : [
+  { key: 'REP', role: 'sales_rep', email: 'rep@crx-local-app.test', name: 'Test Sales Rep (invented)' },
+  { key: 'APPLICATOR', role: 'applicator', email: 'applicator@crx-local-app.test', name: 'Test Applicator (invented)' },
+  { key: 'DRIVER', role: 'driver', email: 'driver@crx-local-app.test', name: 'Test Driver (invented)' },
+  { key: 'OFFICE', role: 'office', email: 'office@crx-local-app.test', name: 'Test Office (invented)' },
+];
 
 const PROD_REF = 'rhyzpcqhnizqbxphqdkr';
 // Names that decide where a database or Supabase tool connects, or that hold a live credential.
@@ -132,6 +139,7 @@ export function assertLocalState(state) {
   const known = ['LOCAL_API_URL', 'LOCAL_APP_URL', 'LOCAL_API_PORT', 'LOCAL_DB_PORT', 'LOCAL_DB_PASSWORD', 'LOCAL_DB_URL',
     'LOCAL_JWT_SECRET', 'LOCAL_ANON_KEY', 'LOCAL_SERVICE_KEY', 'LOCAL_TEST_EMAIL', 'LOCAL_TEST_PASSWORD'];
   if (IS_SALES_GAUNTLET) known.push('LOCAL_REP_EMAIL', 'LOCAL_REP_PASSWORD', 'LOCAL_OTHER_REP_EMAIL', 'LOCAL_OTHER_REP_PASSWORD');
+  for (const { key } of ROLE_LOGINS) known.push(`LOCAL_${key}_EMAIL`, `LOCAL_${key}_PASSWORD`);
   if (Object.keys(state).sort().join() !== [...known].sort().join()) {
     throw new Refused('The saved settings hold something the test app did not write.');
   }
@@ -141,6 +149,9 @@ export function assertLocalState(state) {
   if (IS_SALES_GAUNTLET && (state.LOCAL_REP_EMAIL !== REP_EMAIL || state.LOCAL_OTHER_REP_EMAIL !== OTHER_REP_EMAIL
     || !/^[0-9a-f]{24}$/.test(state.LOCAL_REP_PASSWORD) || !/^[0-9a-f]{24}$/.test(state.LOCAL_OTHER_REP_PASSWORD))) {
     throw new Refused('The saved sales test users are not the ones this test app generated.');
+  }
+  if (ROLE_LOGINS.some(({ key, email }) => state[`LOCAL_${key}_EMAIL`] !== email || !/^[0-9a-f]{24}$/.test(state[`LOCAL_${key}_PASSWORD`]))) {
+    throw new Refused('The saved role test users are not the ones this test app generated.');
   }
   if (state.LOCAL_API_URL !== API_URL) throw new Refused('LOCAL_API_URL is not this computer\'s test gateway.');
   if (state.LOCAL_APP_URL !== APP_URL) throw new Refused('LOCAL_APP_URL is not this computer\'s test app.');

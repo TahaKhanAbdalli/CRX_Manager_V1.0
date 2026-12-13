@@ -2,14 +2,14 @@
 // Runs the private test copy of the app. Usage and rules: scripts/local-app/README.md
 import { spawn, spawnSync } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { connect } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   API_PORT, API_URL, APP_PORT, APP_URL, DB_PORT, DB_URL_PREFIX, DB_URL_SUFFIX, ISSUER, PROJECT, Refused, TEST_EMAIL,
-  IS_SALES_GAUNTLET, IS_DOC_BYTES, IS_SCREEN_WALK, PROFILE_NAME, STATE_FOLDER, REP_EMAIL, OTHER_REP_EMAIL,
+  IS_SALES_GAUNTLET, IS_DOC_BYTES, IS_SCREEN_WALK, PROFILE_NAME, STATE_FOLDER, REP_EMAIL, OTHER_REP_EMAIL, ROLE_LOGINS,
   assertAppPortIsLoopback, assertCleanEnvironment, assertExtraAppPort, assertFinishedBuild, assertFrontendIsOurs, assertLocalDockerEndpoint, assertLocalState, assertLoopbackBindings, assertWalkthroughLaneResourcesAreEmpty, assertOwnedApiDbListeners, assertWalkthroughGatewayIdentity, allTcpListeners, portIsOpen, sameComposePath, testResultsDir,
 } from './target.mjs';
 import { schemaFingerprint as computeSchemaFingerprint } from './schema-fingerprint.mjs';
@@ -96,9 +96,26 @@ function createState() {
       LOCAL_OTHER_REP_EMAIL: OTHER_REP_EMAIL, LOCAL_OTHER_REP_PASSWORD: randomBytes(12).toString('hex'),
     } : {}),
   };
-  mkdirSync(STATE_DIR, { recursive: true });
-  writeFileSync(STATE_FILE, Object.entries(state).map(([k, v]) => `${k}=${v}`).join('\n') + '\n', { mode: 0o600 });
+  addRoleLogins(state);
+  writeState(state);
   return state;
+}
+
+/** Adds a generated login for each role the settings lack. Returns true when it added any. */
+function addRoleLogins(state) {
+  const missing = ROLE_LOGINS.filter(({ key }) => !(`LOCAL_${key}_EMAIL` in state) && !(`LOCAL_${key}_PASSWORD` in state));
+  for (const { key, email } of missing) {
+    state[`LOCAL_${key}_EMAIL`] = email;
+    state[`LOCAL_${key}_PASSWORD`] = randomBytes(12).toString('hex');
+  }
+  return missing.length > 0;
+}
+
+function writeState(state) {
+  mkdirSync(STATE_DIR, { recursive: true });
+  // Write then rename, so a crash mid-write never leaves a half-written settings file.
+  writeFileSync(`${STATE_FILE}.tmp`, Object.entries(state).map(([k, v]) => `${k}=${v}`).join('\n') + '\n', { mode: 0o600 });
+  renameSync(`${STATE_FILE}.tmp`, STATE_FILE);
 }
 
 function gatewayConfig() {
@@ -160,6 +177,8 @@ async function preflight({ needState = true } = {}) {
   assertCleanEnvironment();
   assertStateDirAllowed();
   const state = readState();
+  // Settings written before the role logins existed get them added; nothing else in the file changes.
+  if (state && addRoleLogins(state)) writeState(state);
   if (!state && needState) {
     throw new Refused(`No test app here yet. Run: ${RECOVERY_COMMAND}, unless another checkout owns it (see the README).`);
   }
@@ -385,13 +404,15 @@ async function pushPostBaselineMigrations(state, companion) {
   return files;
 }
 
-async function seedUsers(state) {
+// withRoles: false mid-migration, where newer roles such as office do not exist yet.
+async function seedUsers(state, { withRoles = true } = {}) {
   const headers = { apikey: state.LOCAL_SERVICE_KEY, Authorization: `Bearer ${state.LOCAL_SERVICE_KEY}`, 'Content-Type': 'application/json' };
   const fixtures = [{ email: state.LOCAL_TEST_EMAIL, password: state.LOCAL_TEST_PASSWORD, role: 'admin', name: 'Test Admin (invented)' },
     ...(IS_SALES_GAUNTLET ? [
       { email: state.LOCAL_REP_EMAIL, password: state.LOCAL_REP_PASSWORD, role: 'sales_rep', name: 'Test Sales Rep (invented)' },
       { email: state.LOCAL_OTHER_REP_EMAIL, password: state.LOCAL_OTHER_REP_PASSWORD, role: 'sales_rep', name: 'Other Sales Rep (invented)' },
-    ] : [])];
+    ] : []),
+    ...(withRoles ? ROLE_LOGINS.map(({ key, role, name }) => ({ email: state[`LOCAL_${key}_EMAIL`], password: state[`LOCAL_${key}_PASSWORD`], role, name })) : [])];
   for (const { email, password, role, name } of fixtures) {
     if (scalar(`SELECT count(*) FROM auth.users WHERE email = '${email}';`) === '0') {
       const created = await fetch(`${API_URL}/auth/v1/admin/users`, {
@@ -418,7 +439,7 @@ async function seedRegistrationPrerequisite(state) {
   sealGateway();
   try {
     await waitFor('login service for registration initialization', () => answers(`${API_URL}/auth/v1/health`));
-    await seedUsers(state);
+    await seedUsers(state, { withRoles: false });
   } finally {
     compose(['stop', 'auth']);
   }
