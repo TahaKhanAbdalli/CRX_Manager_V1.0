@@ -9,6 +9,9 @@ export const releaseNotes: ReleaseNotes = {
   "version": "0.4.0",
   "date": "2026-12-13",
   "items": [
+    "A confirm before a whole section disappears.",
+    "Greyed-out Remove, Save as template or Roll over, each with its reason.",
+    "After a removal, keyboard focus moves to the neighbouring section.",
     "a quote from a template, or a rollover of a finished booking, now works when a seasonal product is turned off, leaving it out with a note. Rolling over an open booking with a turned-off product that still has quantity left says which product to turn back on first and how much is left at which level.",
     "Invoices now print in the Chem Man layout, with an activity log, a \"Total due\", a tear-off payment stub and an option to print one page per payer on a split sale.",
     "On a new quote, picking a template opens the new draft once. A rep who already typed lines or notes is asked first.",
