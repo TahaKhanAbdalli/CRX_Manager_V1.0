@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Plus, Save, Trash2, Users, UserPlus } from 'lucide-react';
 import Modal from '../ui/Modal';
 import Button from '../ui/Button';
@@ -39,29 +39,44 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
 
   // Members of the currently-expanded crew.
   const [expandedCrewId, setExpandedCrewId] = useState<string | null>(null);
-  const [members, setMembers] = useState<GroundCrewMember[]>([]);
+  // Tagged with the crew they belong to, so another crew's list is never shown or edited (#3718).
+  const [memberList, setMemberList] = useState<{ crewId: string; rows: GroundCrewMember[] | null } | null>(null);
   const [newMemberName, setNewMemberName] = useState('');
   const [memberBusy, setMemberBusy] = useState(false);
 
   const editFor = (crew: GroundCrew) => edits[crew.id] ?? crew.name;
 
+  // Only the newest load for the crew open now may fill the list (#3718): a slower load for a crew
+  // opened earlier, or a reload a save started for it, is dropped.
+  const openCrewRef = useRef<string | null>(null);
+  const loadSeq = useRef(0);
+  const latestLoad = useRef(0);
   const loadMembers = useCallback(async (crewId: string) => {
+    if (openCrewRef.current !== crewId) return;
+    const seq = ++loadSeq.current;
+    latestLoad.current = seq;
     const { data, error } = await supabase
       .from('ground_crew_members')
       .select('*')
       .eq('crew_id', crewId)
       .order('name');
+    if (openCrewRef.current !== crewId || latestLoad.current !== seq) return;
     if (error) {
       Sentry.captureException(error, { extra: { context: 'GroundCrewsManager.loadMembers' } });
+      setMemberList({ crewId, rows: null });
       return;
     }
-    setMembers((data || []) as GroundCrewMember[]);
+    setMemberList({ crewId, rows: (data || []) as GroundCrewMember[] });
   }, []);
 
   useEffect(() => {
-    if (expandedCrewId) loadMembers(expandedCrewId);
-    else setMembers([]);
-  }, [expandedCrewId, loadMembers]);
+    openCrewRef.current = expandedCrewId;
+    setNewMemberName(''); // a name typed for one crew is never added to another
+    if (open && expandedCrewId) loadMembers(expandedCrewId); // reopening the manager reloads
+  }, [open, expandedCrewId, loadMembers]);
+
+  // Undefined while this crew's members are loading; null if the load failed.
+  const members = memberList && memberList.crewId === expandedCrewId ? memberList.rows : undefined;
 
   const createCrew = async () => {
     const name = newName.trim();
@@ -143,7 +158,7 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
 
   const addMember = async () => {
     const name = newMemberName.trim();
-    if (!name || !expandedCrewId) return;
+    if (!name || !expandedCrewId || memberBusy || !Array.isArray(members)) return; // Enter must not bypass the disabled Add button
     setMemberBusy(true);
     try {
       const result = await supabase
@@ -235,7 +250,11 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
                       </div>
                       {isExpanded && (
                         <div className="border-t border-gray-100 p-2.5 space-y-2 bg-gray-50/50">
-                          {members.length === 0 ? (
+                          {members === undefined ? (
+                            <p className="text-xs text-secondary text-center py-2">Loading members…</p>
+                          ) : members === null ? (
+                            <p className="text-xs text-red-600 text-center py-2">Could not load members. Close and reopen Members to try again.</p>
+                          ) : members.length === 0 ? (
                             <p className="text-xs text-secondary text-center py-2">No members yet.</p>
                           ) : (
                             members.map((m) => (
@@ -268,7 +287,7 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
                               size="sm"
                               icon={<UserPlus className="w-4 h-4" />}
                               onClick={addMember}
-                              disabled={!newMemberName.trim() || memberBusy}
+                              disabled={!newMemberName.trim() || memberBusy || !Array.isArray(members)}
                               showChevron={false}
                             >
                               Add
