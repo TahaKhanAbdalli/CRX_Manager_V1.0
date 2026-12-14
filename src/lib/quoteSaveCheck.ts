@@ -3,6 +3,7 @@
  * the coming auto-save (PR 6) use the same rules. Confirmations (acres check, "Grower agreed", price
  * tier) and load-state refusals are not here: they stay in the page, after these are clear.
  */
+import { isWholeCentDollarInput, MONEY_PRECISION_MESSAGE } from './parseCents';
 import { validateCommissionSplits } from './quoteCalc';
 
 export interface SaveCheckItem {
@@ -13,6 +14,7 @@ export interface SaveCheckItem {
   actual_rate: number | null;
   rate_unit: string | null;
   acres: number | null;
+  price_per_unit: number;
 }
 
 export interface SaveCheckSection<Item extends SaveCheckItem = SaveCheckItem> {
@@ -25,7 +27,7 @@ export type SaveProblemTarget =
   | { kind: 'customer' }
   | { kind: 'commission' }
   | { kind: 'section'; sectionKey: string }
-  | { kind: 'line'; sectionKey: string; itemKey: string; field: 'Quantity' | 'Actual rate' | 'Rate unit' | 'Acres' };
+  | { kind: 'line'; sectionKey: string; itemKey: string; field: 'Quantity' | 'Actual rate' | 'Rate unit' | 'Acres' | 'Price per unit' };
 
 export interface SaveProblem {
   message: string;
@@ -36,9 +38,29 @@ type LineField = Extract<SaveProblemTarget, { kind: 'line' }>['field'];
 
 /** What one product line is missing, each with the box to fix. */
 function lineProblems(item: SaveCheckItem): [LineField, string][] {
-  // The boxes say min 0, but Save is not a form submit, so nothing else stops a typed minus.
-  if ((item.actual_rate ?? 0) < 0) return [['Actual rate', 'has a negative rate.']];
-  if ((item.acres ?? 0) < 0) return [['Acres', 'has negative acres.']];
+  const found: [LineField, string][] = [];
+  // The database stores whole cents and refuses 10.005, so refuse it here first (#3798).
+  if (!isWholeCentDollarInput(String(Math.abs(item.price_per_unit)))) {
+    found.push(['Price per unit', `has a price with more than two decimal places. ${MONEY_PRECISION_MESSAGE}`]);
+  }
+  // The other checks read the amounts as if the sign were fixed, so a negative hides nothing else.
+  const unsigned = (n: number | null) => (n == null ? null : Math.abs(n));
+  return [
+    ...found,
+    ...negativeProblems(item),
+    ...amountProblems({ ...item, actual_rate: unsigned(item.actual_rate), acres: unsigned(item.acres) }),
+  ];
+}
+
+/** The boxes say min 0, but Save is not a form submit, so nothing else stops a typed minus. Both at once (#3797). */
+function negativeProblems(item: SaveCheckItem): [LineField, string][] {
+  const found: [LineField, string][] = [];
+  if ((item.actual_rate ?? 0) < 0) found.push(['Actual rate', 'has a negative rate.']);
+  if ((item.acres ?? 0) < 0) found.push(['Acres', 'has negative acres.']);
+  return found;
+}
+
+function amountProblems(item: SaveCheckItem): [LineField, string][] {
   // In units_direct mode, only total_units_needed is required.
   if (item.calc_mode === 'units_direct') {
     return (item.total_units_needed ?? 0) <= 0 ? [['Quantity', 'has no units needed set.']] : [];

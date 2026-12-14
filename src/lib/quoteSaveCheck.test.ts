@@ -3,7 +3,7 @@ import { findQuoteSaveProblems, notSavedMessage, type SaveCheckItem, type SaveCh
 
 const line = (over: Partial<SaveCheckItem> = {}): SaveCheckItem => ({
   _key: 'l1', product_id: 'p1', calc_mode: 'rate_acres', total_units_needed: null,
-  actual_rate: 2, rate_unit: 'Gal', acres: 40, ...over,
+  actual_rate: 2, rate_unit: 'Gal', acres: 40, price_per_unit: 10.5, ...over,
 });
 const section = (items: SaveCheckItem[], _key = 's1', section_name = 'Corn'): SaveCheckSection => ({ _key, section_name, items });
 const check = (over: Partial<Parameters<typeof findQuoteSaveProblems>[0]> = {}) => findQuoteSaveProblems({
@@ -58,7 +58,28 @@ describe('findQuoteSaveProblems', () => {
     expect(messages({ sections: [section([
       line({ actual_rate: -2, acres: -40 }),
       line({ _key: 'l2', calc_mode: 'units_direct', total_units_needed: 5, actual_rate: null, acres: -1 }),
-    ])] })).toEqual(['"Alpha" in "Corn" has a negative rate.', '"Alpha" in "Corn" has negative acres.']);
+    ])] })).toEqual([
+      '"Alpha" in "Corn" has a negative rate.',
+      '"Alpha" in "Corn" has negative acres.',
+      '"Alpha" in "Corn" has negative acres.',
+    ]);
+  });
+
+  it('still lists the line\'s other problems next to a negative (#3797)', () => {
+    expect(messages({ sections: [section([line({ actual_rate: -2, rate_unit: null })])] })).toEqual([
+      '"Alpha" in "Corn" has a negative rate.',
+      '"Alpha" in "Corn" has a rate but no unit. Please select one.',
+    ]);
+  });
+
+  it('refuses a sub-cent price at the price box, alongside the line\'s other problems (#3798)', () => {
+    const found = check({ sections: [section([line({ price_per_unit: 10.005, actual_rate: null })])] });
+    expect(found.map((p) => p.message)).toEqual([
+      '"Alpha" in "Corn" has a price with more than two decimal places. Enter an amount with no more than two decimal places.',
+      '"Alpha" in "Corn" has acres but no rate. Both are required.',
+    ]);
+    expect(found[0].target).toEqual({ kind: 'line', sectionKey: 's1', itemKey: 'l1', field: 'Price per unit' });
+    for (const ok of [0, 10, 10.1, 10.05, 1234.99]) expect(check({ sections: [section([line({ price_per_unit: ok })])] })).toEqual([]);
   });
 
   it('keeps the customer load error and the unnamed-product fallback', () => {
