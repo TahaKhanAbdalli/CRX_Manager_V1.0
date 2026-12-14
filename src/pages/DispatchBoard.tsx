@@ -1088,6 +1088,7 @@ export default function DispatchBoard() {
         open={wizardOpen}
         onClose={() => setWizardOpen(false)}
         locations={dispatchableLocations}
+        filtered={filtersActive}
         applicators={applicatorOnly.map((a) => ({ id: a.id, full_name: a.full_name }))}
         crews={crews}
         performedBy={profile?.id || ''}

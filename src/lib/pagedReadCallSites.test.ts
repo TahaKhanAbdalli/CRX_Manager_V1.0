@@ -74,6 +74,7 @@ const COMPONENT_FILES = [
   'integrity/IntegrityCleanupPanel.tsx',
   'inventory/TransactionLedgerModal.tsx',
   'invoices/FinanceChargePreviewModal.tsx',
+  'jobs/fieldWorkDetails.ts',
   'orders/BulkOrderImport.tsx',
   'products/NameBrandCheckSection.tsx',
   'products/ProductVendorsSection.tsx',

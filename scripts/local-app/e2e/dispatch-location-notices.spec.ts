@@ -50,6 +50,7 @@ test('Location dispatch saves notices once without a browser notification write'
     FROM public.notifications WHERE related_entity_id = '${job}' ORDER BY user_id, notification_type;`).split(/\r?\n/);
   const browserSends: string[] = [];
   const modes: string[] = [];
+  const keys: string[] = [];
   page.on('request', request => {
     const path = new URL(request.url()).pathname;
     if (request.method() === 'POST' && /\/rest\/v1\/(notifications|rpc\/(un)?dispatch_job_locations)$/.test(path)) {
@@ -57,6 +58,7 @@ test('Location dispatch saves notices once without a browser notification write'
     }
     if (request.method() === 'POST' && path.endsWith('/rpc/dispatch_location_with_notices')) {
       modes.push(request.postDataJSON().p_mode);
+      keys.push(request.postDataJSON().p_idempotency_key);
     }
   });
 
@@ -67,16 +69,37 @@ test('Location dispatch saves notices once without a browser notification write'
   await expect(page).not.toHaveURL(/login/);
   await page.goto('/dispatch');
   await page.getByRole('button', { name: 'Dispatch Jobs', exact: true }).click();
-  await page.getByRole('button', { name: /start dispatch/i }).click();
-  await page.getByRole('checkbox', { name: new RegExp(fieldName) }).check();
-  await page.getByRole('checkbox', { name: new RegExp(`Invented South ${tag}`) }).check();
-  await page.getByRole('button', { name: 'Next: Assign' }).click();
-  await page.getByRole('dialog', { name: 'Dispatch Jobs wizard' }).getByRole('combobox').first()
-    .selectOption(`applicator:${first}`);
-  await page.getByRole('button', { name: 'Apply to all' }).click();
-  await page.getByRole('button', { name: 'Next: Finish' }).click();
-  await page.getByRole('button', { name: 'Finish Dispatching' }).click();
+  const wizard = page.getByRole('dialog', { name: 'Dispatch Jobs wizard' });
+  const send = async (fields: string[]) => {
+    await page.getByRole('button', { name: /start dispatch/i }).click();
+    for (const field of fields) await wizard.getByRole('checkbox', { name: new RegExp(field) }).check();
+    await wizard.getByRole('button', { name: 'Next: Assign' }).click();
+    await wizard.getByRole('combobox').first().selectOption(`applicator:${first}`);
+    await wizard.getByRole('button', { name: 'Apply to all' }).click();
+    await wizard.getByRole('button', { name: 'Next: Finish' }).click();
+    await wizard.getByRole('button', { name: 'Finish Dispatching' }).click();
+  };
+  // #3719: commit once, hold the reply while checking both exits, then lose it.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/rpc/dispatch_location_with_notices', async (route) => {
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    await held;
+    await route.abort('failed');
+  }, { times: 1 });
+  const fields = [fieldName, `Invented South ${tag}`];
+  await send(fields);
+  try {
+    await expect.poll(notices).toEqual([`${first}:job_dispatched:${sender}`]);
+    await expect(wizard.getByRole('button', { name: 'Close', exact: true })).toBeDisabled();
+    await expect(wizard.getByRole('button', { name: 'Close dispatch wizard' })).toBeDisabled();
+    await wizard.screenshot({ path: test.info().outputPath('dispatch-saving.png') });
+  } finally { release(); }
+  await wizard.getByRole('button', { name: 'Close', exact: true }).click();
+  await send([...fields].reverse());
   await expect(page.getByText('Dispatched 2 locations', { exact: true })).toBeVisible();
+  expect(keys[1]).toBe(keys[0]);
   expect(notices()).toEqual([`${first}:job_dispatched:${sender}`]);
 
   await page.reload();
@@ -102,5 +125,5 @@ test('Location dispatch saves notices once without a browser notification write'
     `${second}:job_dispatched:${sender}`, `${second}:job_undispatched:${sender}`,
   ].sort());
   expect(browserSends).toEqual([]);
-  expect(modes).toEqual(['wizard', 'reassign', 'remove']);
+  expect(modes).toEqual(['wizard', 'wizard', 'reassign', 'remove']);
 });
