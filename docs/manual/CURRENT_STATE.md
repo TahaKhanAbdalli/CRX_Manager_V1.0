@@ -1,6 +1,6 @@
 # CRX Manager — Current State
 
-**Last verified:** 2026-12-10 (America/Chicago), for the live ledger (latest live row `20261210052620`); Edge Function versions 2026-11-14; quote cost-visibility rules 2026-10-30; ledger 2026-10-29.
+**Last verified:** 2026-12-14 (America/Chicago), for the live ledger (latest live row `20261214092124`); Edge Function versions 2026-11-14; quote cost-visibility rules 2026-10-30; ledger 2026-10-29.
 Evidence for each re-check is in the changelog note (`docs/changelog.d/`) of the PR that set the date; live ledger reads are the timestamped captures in `docs/reference/migration-history.md`; the notes kept here until 2026-10-29 are in [`archive/verification-notes-2026-10.md`](archive/verification-notes-2026-10.md).
 Every other section keeps its own date; nothing below was re-certified by that read.
 **Update triggers:** re-read the ledger after any live apply; refresh the rest when a major feature
@@ -39,6 +39,12 @@ The 2026-09-11 backlog plan (`docs/plans/2026-09-11-open-pr-backlog-plan.md`) an
 
 ## Recent production deployments
 
+- **2026-12-14 UTC (early morning 2026-12-14 Central), release v0.4.0 (#3453, merged to `main` as `55cbd8111`, tag `v0.4.0`):**
+  its 33 migrations were applied live from 08:27 to 09:21 UTC, one file per call through `tools/crx-release-apply` (ledger
+  `20261214082705` to `20261214092124`; each call returned `ledger_sha_ok`; read-back: 33 rows, names equal the release files in
+  stamp order, M4 billing switch still OFF; records in `docs/reference/migrations.d/`). Rolled-back live smoke chains passed for
+  `record_opening_balance`, `get_detailed_statement_data` and `get_invoice_early_pay` (residue 0). Vercel production deploy of
+  `55cbd8111` succeeded 13:37 UTC. Edge Functions `send-email` and `send-delivery-receipts` are not redeployed yet (waiting on Mason).
 - **2026-12-10 UTC (evening of 2026-12-09 Central), release v0.3.0 (#3314, merged to `main` as `49a2e5f1f`, tag `v0.3.0`):**
   its 49 migrations were applied live from 04:54 to 05:26 UTC (ledger `20261210045436` to `20261210052620`; read-back: 49 rows,
   names equal the release files in stamp order, M4 billing switch still OFF; records in `docs/reference/migrations.d/`). Row 23
