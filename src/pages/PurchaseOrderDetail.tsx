@@ -194,6 +194,8 @@ export default function PurchaseOrderDetail() {
   /* Receive modal state */
   const [receiveOpen, setReceiveOpen] = useState(false);
   const receiveFillRef = useRef<HTMLDivElement>(null);
+  // Bumped on every open, so a late receipt only closes the form that sent it (#3634).
+  const receiveFormGenRef = useRef(0);
   const blockedRetry = blockedRetryMessage(receiveIntent.unresolvedIntent?.finalPayload);
   const [balanceError, setBalanceError] = useState<string | null>(null);
   const staleBalance = !receiveIntent.isIntentLocked && balanceError;
@@ -226,6 +228,7 @@ export default function PurchaseOrderDetail() {
     setAllowOverReceive(recovered.allowOverReceive);
     setOverReceiveReason(recovered.finalPayload.find((item) => item.over_receive_reason)?.over_receive_reason || '');
     setReceiveStep('recovered');
+    receiveFormGenRef.current += 1;
     setReceiveOpen(true);
   }, [receiveIntent.unresolvedIntent, receiving]);
 
@@ -551,6 +554,7 @@ export default function PurchaseOrderDetail() {
 
   /* ─── Open receive modal ─── */
   const openReceiveModal = () => {
+    receiveFormGenRef.current += 1;
     if (receiveIntent.isIntentLocked || recoveryEnded) {
       setReceiveStep('recovered');
       setReceiveOpen(true);
@@ -609,6 +613,7 @@ export default function PurchaseOrderDetail() {
     // toast that says the workflow is still locked -- two contradictory messages
     // about the same submission.
     let cleanupFailed = false;
+    const formGen = receiveFormGenRef.current;
     try {
       const lockedRequest = receiveIntent.unresolvedIntent;
       if (lockedRequest) {
@@ -931,7 +936,7 @@ export default function PurchaseOrderDetail() {
         // "the receiving form stays open showing this same receipt" is TRUE. The
         // reopen it used to promise never happened: closing here left the operator
         // with an expiring toast and no visible trace of the blocked intent.
-        if (!cleanupFailed) {
+        if (!cleanupFailed && receiveFormGenRef.current === formGen) {
           setReceiveOpen(false);
           // Only our own reconciled retry can resume entry after the order reloads.
           if (wasLockedReplay && !completedElsewhere && routeIdRef.current === id) {
