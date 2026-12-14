@@ -27,7 +27,7 @@ export type SaveProblemTarget =
   | { kind: 'customer' }
   | { kind: 'commission' }
   | { kind: 'section'; sectionKey: string }
-  | { kind: 'line'; sectionKey: string; itemKey: string; field: 'Quantity' | 'Actual rate' | 'Rate unit' | 'Acres' | 'Price per unit' };
+  | { kind: 'line'; sectionKey: string; itemKey: string; field: 'Quantity' | 'Actual rate' | 'Rate unit' | 'Acres' | 'Price per unit' | 'Select product' };
 
 export interface SaveProblem {
   message: string;
@@ -83,6 +83,8 @@ export function findQuoteSaveProblems<Item extends SaveCheckItem>(input: {
   commissionSplits: Parameters<typeof validateCommissionSplits>[0];
   sections: SaveCheckSection<Item>[];
   productName: (item: Item) => string | null | undefined;
+  /** Whether a line has values the rep typed (a save leaves out a line with no product, so those would be lost). */
+  hasTypedValues: (item: Item) => boolean;
 }): SaveProblem[] {
   const problems: SaveProblem[] = [];
   if (!input.customerId) {
@@ -102,7 +104,16 @@ export function findQuoteSaveProblems<Item extends SaveCheckItem>(input: {
       continue;
     }
     for (const item of sec.items) {
-      if (!item.product_id) continue;
+      if (!item.product_id) {
+        // Mason, 2026-12-13 (#3815): list it rather than drop what was typed; a blank extra line is still skipped.
+        if (input.hasTypedValues(item)) {
+          problems.push({
+            message: `A line in "${sec.section_name}" has no product. Pick a product or remove the line.`,
+            target: { kind: 'line', sectionKey: sec._key, itemKey: item._key, field: 'Select product' },
+          });
+        }
+        continue;
+      }
       for (const [field, what] of lineProblems(item)) {
         problems.push({
           message: `"${input.productName(item) || 'An item'}" in "${sec.section_name}" ${what}`,

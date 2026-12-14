@@ -280,13 +280,13 @@ test('auto-save: a Mark reviewed tick saves once and the quote turns clean (Luna
   watch.stop();
 });
 
-test('auto-save: waits while a new line has no product, so its typed quantity is never marked saved (Sol r1)', async ({ page }) => {
+test('auto-save: waits while a new line has no product, whose boxes stay locked until one is picked (Sol r1, #3815)', async ({ page }) => {
   test.setTimeout(240_000);
   await startDraft(page, 2);
   const quoteId = await saveNew(page);
   const watch = watchSaves(page);
   await page.getByRole('button', { name: 'Add product', exact: true }).last().click();
-  await page.getByRole('spinbutton', { name: 'Quantity' }).last().fill('4');
+  await expect(page.getByRole('spinbutton', { name: 'Quantity' }).last()).toBeDisabled();
   await expect(unsaved(page)).toBeVisible();
   await expect(line(page)).toHaveText('Auto-save waits: pick a product for the new line.');
   await page.waitForTimeout(TICK);
@@ -297,6 +297,7 @@ test('auto-save: waits while a new line has no product, so its typed quantity is
   await page.getByRole('button', { name: 'Select product', exact: true }).last().click();
   await page.getByPlaceholder(/search by name, SKU, category, or vendor/i).fill(product.name);
   await page.getByRole('dialog', { name: 'Select Product' }).getByRole('button', { name: new RegExp(product.name) }).click();
+  await page.getByRole('spinbutton', { name: 'Quantity' }).last().fill('4');
   await expect(line(page)).toHaveText(/^Auto-saved /, { timeout: TICK + 15_000 });
   expect(watch.statuses).toEqual(['draft']);
   expect(localSql(`SELECT count(*) FROM public.quote_items qi JOIN public.quote_sections qs ON qs.id = qi.section_id WHERE qs.quote_id = '${quoteId}'`)).toBe('2');
