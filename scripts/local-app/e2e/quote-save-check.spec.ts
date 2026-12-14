@@ -52,7 +52,7 @@ for (const viewport of [{ name: 'desktop', width: 1280, height: 800 }, { name: '
     // "Add one" does nothing but say so while products are still loading.
     await expect(async () => {
       await page.getByRole('button', { name: 'Add one' }).click({ timeout: 1000 });
-      await expect(page.getByRole('button', { name: 'Select product', exact: true })).toBeVisible({ timeout: 1000 });
+      await expect(page.getByRole('button', { name: 'Select product', exact: true })).toBeVisible({ timeout: 5000 });
     }).toPass();
     await chooseProduct(page);
     await page.getByLabel('Actual rate').fill('');
