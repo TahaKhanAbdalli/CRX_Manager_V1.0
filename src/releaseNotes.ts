@@ -9,6 +9,7 @@ export const releaseNotes: ReleaseNotes = {
   "version": "0.4.0",
   "date": "2026-12-14",
   "items": [
+    "Admins verify ambiguous supplier prices before saving a bulk import.",
     "If New Order loses its connection while creating an order, it now offers \"Finish previous order\" instead of letting you create the same sale twice.",
     "None from this PR alone (the screens PR shows the prepayment line on statements).",
     "On a booked quote, Remove section is greyed out, with the product and amount named, when that product was already drawn and no other section covers it.",

@@ -95,6 +95,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Supplier PO import — verify unit costs against the original amounts (#3769)
 * New Order: one sale per draft, even when the reply is lost (#2826) (#3766)
 * database returns available prepayment and amount due after it (#3629, DB 1 of 2) (#3725)
 * rls reviewer: CHECK 11 database enforcement of protected business rules (#3750)
