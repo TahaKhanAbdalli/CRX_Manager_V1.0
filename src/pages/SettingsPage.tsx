@@ -786,6 +786,20 @@ export default function SettingsPage() {
     setSheetConfig((c) => ({ ...c, columns: { ...c.columns, [key]: !c.columns[key] } }));
   };
 
+  const resetNewUserDraft = () => {
+    setNewEmail('');
+    setNewName('');
+    setNewPassword('');
+    setNewRole('sales_rep');
+    setNewPhone('');
+  };
+
+  // Dismissing an unsent draft starts the next Add User fresh; a draft mid-request is kept so a failed create can be retried.
+  const dismissAddUser = () => {
+    setUserModalOpen(false);
+    if (!creatingUser) resetNewUserDraft();
+  };
+
   const handleCreateUser = async () => {
     if (!newEmail.trim() || !newName.trim() || !newPassword.trim()) return;
     if (newPassword.length < 6) {
@@ -884,11 +898,7 @@ export default function SettingsPage() {
         toast('success', 'User created successfully');
         if (profile) logActivity({ event: 'user_created', description: `User ${newName} (${newRole}) created`, performedBy: profile.id });
         setUserModalOpen(false);
-        setNewEmail('');
-        setNewName('');
-        setNewPassword('');
-        setNewRole('sales_rep');
-        setNewPhone('');
+        resetNewUserDraft();
         fetchUsers();
       }
     } catch (err) {
@@ -1619,7 +1629,7 @@ export default function SettingsPage() {
         </PinnedAction>
       )}
 
-      <Modal open={userModalOpen} onClose={() => setUserModalOpen(false)} title="Add" accent="User">
+      <Modal open={userModalOpen} onClose={dismissAddUser} title="Add" accent="User">
         <div className="space-y-4">
           <Input label="Full Name" value={newName} onChange={(e) => setNewName(e.target.value)} autoComplete="off" />
           {/* The browser must not fill in the signed-in admin's own saved login here. */}
@@ -1642,7 +1652,7 @@ export default function SettingsPage() {
           </div>
           <Input label="Phone" type="tel" value={newPhone} onChange={(e) => setNewPhone(e.target.value)} autoComplete="off" />
           <div className="flex justify-end gap-2 pt-2">
-            <Button variant="secondary" onClick={() => setUserModalOpen(false)}>Cancel</Button>
+            <Button variant="secondary" onClick={dismissAddUser}>Cancel</Button>
             <Button onClick={handleCreateUser} loading={creatingUser}>Create User</Button>
           </div>
         </div>
