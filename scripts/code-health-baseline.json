@@ -1013,7 +1013,8 @@
     },
     "src/components/receiving/QuickReceivePanel.tsx": {
       "selects": 2,
-      "dateTimeInputs": 0
+      "dateTimeInputs": 0,
+      "emojiIcons": 1
     },
     "src/components/receiving/ReceivingLogPanel.tsx": {
       "selects": 6,
@@ -1102,6 +1103,11 @@
     "src/pages/CycleCounts.tsx": {
       "selects": 2,
       "dateTimeInputs": 0
+    },
+    "src/pages/Dashboard.tsx": {
+      "selects": 0,
+      "dateTimeInputs": 0,
+      "gradients": 1
     },
     "src/pages/Deliveries.tsx": {
       "selects": 5,
@@ -1225,11 +1231,17 @@
     },
     "src/pages/PurchaseOrderDetail.tsx": {
       "selects": 0,
-      "dateTimeInputs": 2
+      "dateTimeInputs": 2,
+      "emojiIcons": 2
     },
     "src/pages/PurchaseOrders.tsx": {
       "selects": 2,
       "dateTimeInputs": 0
+    },
+    "src/pages/Quotes.tsx": {
+      "selects": 0,
+      "dateTimeInputs": 0,
+      "gradients": 1
     },
     "src/pages/Rebates.tsx": {
       "selects": 6,
@@ -1273,7 +1285,8 @@
     },
     "src/pages/VendorBills.tsx": {
       "selects": 1,
-      "dateTimeInputs": 0
+      "dateTimeInputs": 0,
+      "emojiIcons": 1
     }
   }
 }

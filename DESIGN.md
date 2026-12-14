@@ -309,6 +309,8 @@ Chosen 2026-11-02. Label-left rows, a Save per sub-part, Cream Shadow section ba
 ### Looks generated: avoid
 CRX should read as a working ag-chem operations tool, not a template. These habits make a screen look machine-made. Unless a line says it is a ban, a rule elsewhere in this file can still call for one of them on purpose; without such a rule, rewrite the element.
 
+**Enforced:** `npm run check:code-health` (pre-push and CI) fails on a new emoji or symbol icon (✓ ✕ ⚠ ★ and picture emoji) or a new gradient (`bg-gradient-to-*`, `bg-clip-text`, CSS `linear-gradient(` and similar) in `.tsx` screen code outside `src/components/ui/`. Existing ones are listed in `scripts/code-health-baseline.json` and may only go down; comments, tests and PDF code are not counted.
+
 **Layout**
 - **Don't** build a page from rows of same-size cards, each with an icon, a title and a sentence. Use `SectionCard` bands, label-left rows, `DataTable` and plain spacing. A card inside a card is never right.
 - **Don't** open a page with big-number tiles (a large figure, a small label, an accent color) unless the person acts on that number there. Put figures in the table or beside the record they belong to.
