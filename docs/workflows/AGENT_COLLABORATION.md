@@ -82,7 +82,7 @@ For a staging review use only the target controls in `.claude/commands/review-wo
 | Both agents review and reconcile | `agent-pair-review` |
 | Continuation, incoming or outgoing, Claude or Codex | `codex-to-claude-handoff` |
 | Agent/tooling health | `agent-health` |
-| Screen work from either app, local Docker walkthrough and acknowledged Claude staging handoff | `screen-walkthrough` |
+| Local Docker screen walkthrough or acknowledged Claude handoff for any staging PR | `screen-walkthrough` |
 | PR comment preview or post | `agent-pr-comment` |
 
 Direct reviews are read-only. PR comments default to dry-run. Production and delivery authority comes from `AGENTS.md` and the selected workflow.
