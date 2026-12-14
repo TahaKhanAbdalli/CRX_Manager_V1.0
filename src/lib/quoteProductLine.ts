@@ -1,5 +1,5 @@
 import type { Product } from '../types';
-import { getQuoteTierPrice, type CalcItem, type CalcMode } from './quoteCalc';
+import { getQuoteTierPrice, stockUnitOf, type CalcItem, type CalcMode } from './quoteCalc';
 import { preferredQuoteNotes } from './quoteNotes';
 
 type ProductLineInput = {
@@ -27,7 +27,7 @@ export function assignQuoteProduct<T extends ProductLineInput>(
     rate_unit: product.product_form === 'seed' || product.product_form === 'each'
       ? product.inventory_unit : product.rate_unit || null,
     unit_size: product.inventory_unit || product.unit_size || null,
-    price_unit: product.inventory_unit || null,
+    price_unit: stockUnitOf(product) || null,
     // A typed quantity was counted in the old product's stock unit, so a replacement works its quantity
     // out from its own rate and the line's acres instead (Mason, 2026-12-12; #3563).
     ...(item.product_id && item.calc_mode === 'units_direct'

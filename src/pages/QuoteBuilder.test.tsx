@@ -7475,7 +7475,9 @@ describe('QuoteBuilder', () => {
       const boxOf = (name: string) => within(row).getByRole('spinbutton', { name }).parentElement as HTMLElement;
 
       expect(within(boxOf('Actual rate')).getByRole('button', { name: /Rate unit/ })).toHaveTextContent('gal');
-      expect(within(boxOf('Price per unit')).getByRole('button', { name: /Price unit/ })).toHaveTextContent('/ gal');
+      // The price unit is fixed text: the unit the quantity is counted in, never a pick (#3582).
+      expect(within(boxOf('Price per unit')).queryByRole('button', { name: /Price unit/ })).not.toBeInTheDocument();
+      expect(within(boxOf('Price per unit')).getByLabelText('Price unit')).toHaveTextContent('/ gal');
       expect(boxOf('Quantity')).toHaveTextContent('gal');
       // Entered by hand keeps its green box and caption.
       expect(boxOf('Quantity')).toHaveClass('border-crx-green');
@@ -7486,16 +7488,30 @@ describe('QuoteBuilder', () => {
       }
 
       // The box clips the trigger's own ring, so keyboard focus marks the unit trigger inside it.
-      const priceUnit = within(boxOf('Price per unit')).getByRole('button', { name: /Price unit/ });
+      const rateUnit = within(boxOf('Actual rate')).getByRole('button', { name: /Rate unit/ });
       fireEvent.keyDown(document.body, { key: 'Tab' });
-      act(() => priceUnit.focus());
-      expect(priceUnit).toHaveAttribute('data-focus-visible', 'true');
-      expect(priceUnit.closest('.w-auto\\!')?.className).toMatch(/\[&_button\[data-focus-visible\]\]:ring-2/);
-      act(() => priceUnit.blur());
+      act(() => rateUnit.focus());
+      expect(rateUnit).toHaveAttribute('data-focus-visible', 'true');
+      expect(rateUnit.closest('.w-auto\\!')?.className).toMatch(/\[&_button\[data-focus-visible\]\]:ring-2/);
+      act(() => rateUnit.blur());
 
       fireEvent.change(within(row).getByRole('spinbutton', { name: 'Price per unit' }), { target: { value: '12' } });
       expect(boxOf('Price per unit')).toHaveClass('border-amber-400');
       expect(within(row).getByRole('button', { name: 'Reset the manual price' })).toBeInTheDocument();
+    });
+
+    it('a saved line labelled per quart on a per-gallon quantity loads per gallon (#3582)', async () => {
+      serveLines('Product', { price_unit: 'qt' });
+      await loaded();
+      const box = within(firstRow()).getByRole('spinbutton', { name: 'Price per unit' }).parentElement as HTMLElement;
+      expect(within(box).getByLabelText('Price unit')).toHaveTextContent('/ gal');
+    });
+
+    it('a saved line with no price unit (bulk import, template) shows its stock unit (#3582, Mason 2026-12-14)', async () => {
+      serveLines('Product', { price_unit: null });
+      await loaded();
+      const box = within(firstRow()).getByRole('spinbutton', { name: 'Price per unit' }).parentElement as HTMLElement;
+      expect(within(box).getByLabelText('Price unit')).toHaveTextContent('/ gal');
     });
 
     it('the section header always shows the Section total', async () => {
@@ -8275,10 +8291,22 @@ describe('QuoteBuilder load failures', () => {
       expect(copy.items[0]).toMatchObject({ id: null, price_per_unit: 10, price_override: null, current_cost: 6,
         calc_mode: 'units_direct', total_units_needed: 2, notes: 'Apply early' });
       expect(copy.items[0].client_key).not.toBe(original.items[0].client_key);
-      // The copy is priced like a newly picked line, so it takes the product's own stock unit, not the original's hand-picked one.
-      expect((original.items[0] as Record<string, unknown>).price_unit).toBe('Qt');
+      // A saved "Qt" label on a per-gallon line loads and saves as its quantity unit (#3582); the copy takes the stock unit too.
+      expect((original.items[0] as Record<string, unknown>).price_unit).toBe('gal');
       expect((copy.items[0] as Record<string, unknown>).price_unit).toBe(makeQuoteFixture('draft', 7).product.inventory_unit);
       expect(document.activeElement).toHaveValue('Pre-emerge corn (copy)');
+    });
+
+    it('a line saved with no price unit and its duplicate both save the stock unit (#3582, Mason 2026-12-14)', async () => {
+      setUpPasses({ items: [{ ...makeQuoteFixture('draft', 7).item, price_unit: null }] });
+      const menu = await sectionMenu('Pre-emerge corn');
+      fireEvent.click(within(menu).getByRole('menuitem', { name: /Duplicate section/ }));
+      await waitFor(() => expect(screen.getAllByRole('combobox', { name: 'Section name' })).toHaveLength(2));
+      fireEvent.click(screen.getAllByRole('button', { name: /Save draft/ })[0]);
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
+      const [original, copy] = savedSections();
+      expect((original.items[0] as Record<string, unknown>).price_unit).toBe('gal');
+      expect((copy.items[0] as Record<string, unknown>).price_unit).toBe(makeQuoteFixture('draft', 7).product.inventory_unit);
     });
 
     it('two quick Duplicates make two removable copies', async () => {
