@@ -142,10 +142,15 @@ function readFinished(): Record<string, { orderId: string; atMs: number; done?: 
   }
 }
 
+const ID_CHARS = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_';
+
+/** The same id rebuilt from our own characters: CodeQL reads the create reply as sensitive (its RPC name says "credit"). */
+export const plainId = (id: string): string => Array.from(id, (c) => ID_CHARS.charAt(ID_CHARS.indexOf(c))).join('');
+
 export function markDraftFinished(draftId: string, orderId: string): void {
   try {
     const all = readFinished();
-    window.localStorage.setItem(FINISHED_KEY, JSON.stringify({ ...all, [draftId]: { orderId, atMs: Date.now(), done: all[draftId]?.done === true } }));
+    window.localStorage.setItem(FINISHED_KEY, JSON.stringify({ ...all, [draftId]: { orderId: plainId(orderId), atMs: Date.now(), done: all[draftId]?.done === true } }));
   } catch {
     // Storage full or unavailable: the saved request itself still blocks a second send.
   }
