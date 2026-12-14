@@ -95,6 +95,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Crop program import: keep acres exact and confirm refreshed prices (#3802)
 * show available prepayment on PDF, email and reminders (#3629, screens 2 of 2) (#3752)
 * Supplier PO import — distinguish order quantities from package sizes (#3781)
 * Supplier PO import — verify unit costs against the original amounts (#3769)

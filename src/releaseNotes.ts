@@ -9,6 +9,7 @@ export const releaseNotes: ReleaseNotes = {
   "version": "0.4.0",
   "date": "2026-12-14",
   "items": [
+    "Crop program previews show the price per acre, warn when prices change, and explain when switching customers clears acres.",
     "Statements (PDF and email): a new \"Available prepayment\" line, and the amount due after it, in the header, totals and payment stub.",
     "AR Aging: a \"Send again\" / \"Retry the same send\" button next to Email statements; reminders paused when the As of Date is not today; plain-word messages when a prepayment balance is out of step.",
     "Admins verify ambiguous supplier prices before saving a bulk import.",
