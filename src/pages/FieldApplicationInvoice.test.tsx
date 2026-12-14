@@ -65,13 +65,14 @@ vi.mock('../lib/db', () => ({
     INVOICE_SEASON_DATE_CHANGE_NOT_ALLOWED: 'INVOICE_SEASON_DATE_CHANGE_NOT_ALLOWED',
     INVOICE_FILED_SEASON_CHANGE_NOT_ALLOWED: 'INVOICE_FILED_SEASON_CHANGE_NOT_ALLOWED',
     FIELD_APP_PAYER_CHANGED: 'FIELD_APP_PAYER_CHANGED',
+    FIELD_APP_DRAFT_CHANGED: 'FIELD_APP_DRAFT_CHANGED',
   },
   rpcCodeDetail: (err: unknown, code: string) => {
     const m = err instanceof Error ? err.message : String((err as { message?: string } | null)?.message ?? err ?? '');
     return m === code ? '' : m.startsWith(`${code}:`) ? m.slice(code.length + 1).trim() : null;
   },
   hasRpcCode: (err: unknown, code: string) => {
-    const m = err instanceof Error ? err.message : String(err ?? '');
+    const m = err instanceof Error ? err.message : String((err as { message?: string } | null)?.message ?? err ?? '');
     return m === code || m.startsWith(`${code}:`) || m.startsWith(`${code} `);
   },
 }));
@@ -879,6 +880,132 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     );
   });
 
+  // #2906: the field-row ids this page loaded are the draft's version.
+  it('sends the loaded draft version and keeps the typed values when another tab saved first', async () => {
+    const existingFrom = mockFrom.getMockImplementation()!;
+    const locationsFrom = makeFromMock({
+      field_app_locations: { data: [{ id: 'location-2', field_id: 'field-1', applied_acres: 20 }, { id: 'location-1', field_id: 'field-2', applied_acres: 5 }] },
+    });
+    mockFrom.mockImplementation((table: string) => table === 'field_app_locations' ? locationsFrom(table) : existingFrom(table));
+    mockRpc.mockResolvedValue({
+      data: null,
+      error: { message: 'FIELD_APP_DRAFT_CHANGED: Nothing was saved. This invoice was changed since you opened it. Reload it and make your changes again.' },
+    });
+    await renderPage();
+    await screen.findByText(/Field Application INV-1001/);
+    const notes = screen.getByPlaceholderText('Printed at top of invoice');
+    fireEvent.change(notes, { target: { value: 'My unsaved changes' } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Save$/i })));
+
+    expect(mockRpc).toHaveBeenCalledWith('save_field_app_invoice', expect.objectContaining({
+      p_invoice: expect.objectContaining({ expected_location_ids: ['location-1', 'location-2'] }),
+    }));
+    expect(mockToast).toHaveBeenCalledWith('error', 'Save failed: Nothing was saved. This invoice was changed since you opened it. Reload it and make your changes again.');
+    expect(notes).toHaveValue('My unsaved changes');
+    expect(mockRpc.mock.calls.some(([name]) => name === 'update_field_app_invoice_billing')).toBe(false);
+  });
+
+  // #2907: an untouched placeholder row is not sent; a row with no rate stops the Save before the server.
+  it('leaves an untouched chemical row out of the Save', async () => {
+    mockRpc.mockImplementation(async (name: string) => ({
+      data: name === 'save_field_app_invoice' ? { invoice_ids: ['inv-solo'], invoice_group_id: null, saved_location_ids: [] } : { success: true },
+      error: null,
+    }));
+    await renderPage();
+    await screen.findByText(/Field Application INV-1001/);
+    fireEvent.click(screen.getByRole('button', { name: /^Chemicals/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add Chemical' }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Save$/i })));
+
+    expect(mockRpc).toHaveBeenCalledWith('save_field_app_invoice', expect.objectContaining({ p_chemicals: [] }));
+  });
+
+  it.each([
+    { rate: null, productId: null, description: 'Example chemical', message: 'Enter a rate greater than 0 for "Example chemical", or remove it.' },
+    { rate: 0, productId: null, description: 'Example chemical', message: 'Enter a rate greater than 0 for "Example chemical", or remove it.' },
+    { rate: null, productId: 'product-1', description: '', message: 'Enter a rate greater than 0 for "the unnamed chemical", or remove it.' },
+    { rate: 16.00005, productId: null, description: 'Example chemical', message: 'The rate for "Example chemical" has more than 4 decimal places. Enter it with at most 4 decimal places, or in a smaller unit.' },
+    // Luna round 1: within a floating-point tolerance of four places, but not exactly four places.
+    { rate: 1.00000000005, productId: null, description: 'Example chemical', message: 'The rate for "Example chemical" has more than 4 decimal places. Enter it with at most 4 decimal places, or in a smaller unit.' },
+  ])('refuses a chemical with rate $rate before calling the server', async ({ rate, productId, description, message }) => {
+    const existingFrom = mockFrom.getMockImplementation()!;
+    const linesFrom = makeFromMock({
+      invoice_items: { data: [{
+        id: 'chem-1', product_id: productId, description, rate_per_acre: rate, rate_unit: 'oz',
+        quantity: 0, unit_size: 'oz', unit_price_cents: 100, extended_cents: 0, cost_cents: 0, sort_order: 0,
+      }] },
+      products: { data: [{ id: 'product-1', inventory_unit: 'oz' }] },
+    });
+    mockFrom.mockImplementation((table: string) =>
+      table === 'invoice_items' || table === 'products' ? linesFrom(table) : existingFrom(table),
+    );
+    await renderPage();
+    await screen.findByText(/Field Application INV-1001/);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Save$/i })));
+
+    expect(mockToast).toHaveBeenCalledWith('error', message);
+    expect(mockRpc.mock.calls.some(([name]) => name === 'save_field_app_invoice')).toBe(false);
+  });
+
+  // Codex review on #3726: 50 cents/Gal is under half a cent per oz; it keeps its unit so Save refuses it, never 0.
+  it('keeps a positive typed price that would convert to 0 cents in its old unit', async () => {
+    const existingFrom = mockFrom.getMockImplementation()!;
+    const linesFrom = makeFromMock({
+      invoice_items: { data: [{
+        id: 'chem-1', product_id: 'product-1', description: 'Example chemical', rate_per_acre: 16, rate_unit: 'oz',
+        quantity: 1, unit_size: 'Gal', unit_price_cents: 50, extended_cents: 50, cost_cents: 0, sort_order: 0,
+        price_source: 'manual', product_form: 'liquid',
+      }] },
+      products: { data: [{ id: 'product-1', inventory_unit: 'oz' }] },
+    });
+    mockFrom.mockImplementation((table: string) =>
+      table === 'invoice_items' || table === 'products' ? linesFrom(table) : existingFrom(table),
+    );
+    mockRpc.mockImplementation(async (name: string) => ({
+      data: name === 'save_field_app_invoice' ? { invoice_ids: ['inv-solo'], invoice_group_id: null, saved_location_ids: [] } : { success: true },
+      error: null,
+    }));
+    await renderPage();
+    await screen.findByText(/Field Application INV-1001/);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Save$/i })));
+
+    expect(mockRpc).toHaveBeenCalledWith('save_field_app_invoice', expect.objectContaining({
+      p_chemicals: [expect.objectContaining({ unit_size: 'Gal', unit_price_cents: 50, manual_override: true })],
+    }));
+  });
+
+  // #3252 (Mason, 2026-12-13: convert): a price typed per oz on a product now sold per Gal shows, and saves, per Gal.
+  // Luna round 1: 990569 cents/mg is 28082160324.4999... cents/oz exactly (floating point says .5 and rounds up).
+  it.each([
+    { cents: 100, stored: 'oz', sold: 'Gal', form: 'liquid', converted: 12800 },
+    { cents: 990569, stored: 'mg', sold: 'oz', form: 'dry', converted: 28082160324 },
+  ])('converts a typed price per $stored to per $sold on load and saves it in that unit', async ({ cents, stored, sold, form, converted }) => {
+    const existingFrom = mockFrom.getMockImplementation()!;
+    const linesFrom = makeFromMock({
+      invoice_items: { data: [{
+        id: 'chem-1', product_id: 'product-1', description: 'Example chemical', rate_per_acre: 16, rate_unit: 'oz',
+        quantity: 1, unit_size: stored, unit_price_cents: cents, extended_cents: cents, cost_cents: 0, sort_order: 0,
+        price_source: 'manual', product_form: form,
+      }] },
+      products: { data: [{ id: 'product-1', inventory_unit: sold }] },
+    });
+    mockFrom.mockImplementation((table: string) =>
+      table === 'invoice_items' || table === 'products' ? linesFrom(table) : existingFrom(table),
+    );
+    mockRpc.mockImplementation(async (name: string) => ({
+      data: name === 'save_field_app_invoice' ? { invoice_ids: ['inv-solo'], invoice_group_id: null, saved_location_ids: [] } : { success: true },
+      error: null,
+    }));
+    await renderPage();
+    await screen.findByText(/Field Application INV-1001/);
+    expect(mockToast).toHaveBeenCalledWith('info', `The sold unit changed for "Example chemical" from per ${stored} to per ${sold}, so the typed price is shown converted. Check it before you save.`);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Save$/i })));
+
+    expect(mockRpc).toHaveBeenCalledWith('save_field_app_invoice', expect.objectContaining({
+      p_chemicals: [expect.objectContaining({ unit_size: sold, unit_price_cents: converted, manual_override: true })],
+    }));
+  });
+
   it('discards loaded invoice fields and its confirmation when the production route opens a new invoice', async () => {
     const page = render(<FieldApplicationInvoiceRoute />);
     await screen.findByText(/Field Application INV-1001/);
@@ -1491,6 +1618,24 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
 });
 
 describe('FieldApplicationInvoice — invoice load ownership', () => {
+  // #2906: the version is read before the row; a Save moving the invoice into a group in between fails the load.
+  it('refuses to open the editor if the split group changes while it loads', async () => {
+    const fallback = makeFromMock({});
+    mockFrom.mockImplementation((table: string) => {
+      const chain = fallback(table) as Record<string, unknown>;
+      if (table === 'invoices') {
+        const row = { invoice_type: 'field_application', job_id: null, blend_ticket_id: null, invoice_group_id: null };
+        chain.maybeSingle = vi.fn().mockResolvedValue({ data: row, error: null });
+        chain.single = vi.fn().mockResolvedValue({ data: { ...row, invoice_group_id: 'group-1' }, error: null });
+      }
+      return chain;
+    });
+    mockUseParams.mockReturnValue({ id: 'inv-a' });
+    await renderPage();
+    expect(await screen.findByText('This invoice could not be loaded')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Save$/i })).not.toBeInTheDocument();
+  });
+
   it('reports an unexpected current header rejection as could not be loaded, without installing controls', async () => {
     const fallback = makeFromMock({});
     mockFrom.mockImplementation((table: string) => {
