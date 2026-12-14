@@ -141,9 +141,28 @@ function unitCostCentsOf(item: ParsedPOItem): number {
   return cents;
 }
 
-// Only a matched, positive-quantity line is saved, so only its cost can block the PO.
+// Only a complete matched line is saved, so only its cost can block the PO.
 function costBlocksImport(item: ParsedPOItem): boolean {
   return Boolean(item.matched_product) && item.quantity_ordered > 0 && !hasWholeCentUnitCost(item);
+}
+
+function importQuantityError(item: ParsedPOItem): string | null {
+  if (!Number.isFinite(item.quantity_ordered) || item.quantity_ordered <= 0) {
+    return 'Enter a quantity greater than zero or remove this line.';
+  }
+  return null;
+}
+
+function importRowError(item: ParsedPOItem): string | null {
+  return importQuantityError(item) ?? (!item.matched_product ? 'Match a product or remove this line.' : null);
+}
+
+function importPOBlockReason(po: ParsedPO): string | null {
+  if (po.items.length === 0) return 'No product lines remain. Remove this PO or reprocess the document.';
+  if (po.items.some((item) => importRowError(item))) {
+    return 'Complete every product line or remove unwanted lines to use this upload.';
+  }
+  return null;
 }
 
 function supplierSubtotalError(po: ParsedPO): string | null {
@@ -533,14 +552,11 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
   const handleImport = async () => {
     if (importingRef.current || changedAccess || !parsedPOs || !profile) return;
 
-    const importable = parsedPOs.filter((po) => {
-      if (confirmedSourceIndicesRef.current.has(po.source_index)) return false;
-      const positiveItems = po.items.filter((item) => item.quantity_ordered > 0);
-      return positiveItems.length > 0 && positiveItems.every((item) => item.matched_product);
-    });
+    const remaining = parsedPOs.filter(po => !confirmedSourceIndicesRef.current.has(po.source_index));
+    const importable = remaining.filter(po => !importPOBlockReason(po));
 
     if (importable.length === 0) {
-      toast('error', 'Resolve every positive-quantity Product row before importing a PO.');
+      toast('error', 'Complete each PO line or remove unwanted lines before importing.');
       return;
     }
 
@@ -553,7 +569,8 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
     let newSuccessCount = 0;
     let skippedCount = 0;
     // A completed pass must not hide unresolved documents that never entered the queue.
-    let failedCount = parsedPOs.filter(po => !confirmedSourceIndicesRef.current.has(po.source_index)).length - importable.length;
+    const incompletePOCount = remaining.length - importable.length;
+    let failedCount = incompletePOCount;
     let unclassifiedFailureCount = 0;
 
     try {
@@ -561,8 +578,8 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
         let awaitingReceipt = !!po.unconfirmed;
         let deadline: ReturnType<typeof setTimeout> | undefined;
         try {
-          if (po.items.some((item) => item.quantity_ordered > 0 && !item.matched_product)) {
-            toast('error', `${po.source_file}: resolve every positive-quantity Product before importing.`);
+          if (importPOBlockReason(po)) {
+            toast('error', `${po.source_file}: complete every product line before importing.`);
             failedCount++;
             continue;
           }
@@ -573,12 +590,6 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
             failedCount++;
             continue;
           }
-          const validItems = po.items.filter((i) => i.matched_product && i.quantity_ordered > 0);
-          if (validItems.length === 0) {
-            failedCount++;
-            continue;
-          }
-
           const intentKey = buildParsedPOIntentKey(po);
           if (!intentKey) {
             const missingField = !hasBulkPOIdentityText(po.vendor_name)
@@ -604,7 +615,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
           if (po.invoice_number) noteParts.push(`Vendor ref: ${po.invoice_number}`);
           if (po.invoice_date) noteParts.push(`Vendor date: ${po.invoice_date}`);
 
-          const itemsPayload = validItems.map((item) => {
+          const itemsPayload = po.items.map((item) => {
             const line = {
               product_id: item.matched_product!.id,
               product_name: item.matched_product!.product_name,
@@ -727,9 +738,9 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
         const skippedSummary = sessionSkippedCountRef.current > 0
           ? ` ${sessionSkippedCountRef.current} document${sessionSkippedCountRef.current !== 1 ? 's were' : ' was'} already imported and skipped.`
           : '';
-        const costNote = isAdmin && sessionSkippedCountRef.current > 0
-          ? ' Check skipped purchase order costs in Supplier POs.'
-          : '';
+        const costNote = sessionSkippedCountRef.current > 0 && isAdmin
+          ? ' Re-importing never changes saved PO lines or costs. Check skipped purchase order costs in Supplier POs.'
+          : sessionSkippedCountRef.current > 0 ? ' Re-importing never changes saved PO lines.' : '';
         toast('success', `Imported ${sessionImportedCountRef.current} purchase order${sessionImportedCountRef.current !== 1 ? 's' : ''}.${skippedSummary}${costNote}`);
         // The parent closes this dialog on success. Let staff read combined retry results first.
         if (failedCount === 0 && !resumedBatch) {
@@ -739,11 +750,14 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
         }
       } else if (skippedCount > 0) {
         const costNote = isAdmin
-          ? ' Check skipped purchase order costs in Supplier POs.'
-          : '';
+          ? ' Re-importing never changes saved PO lines or costs. Check skipped purchase order costs in Supplier POs.'
+          : ' Re-importing never changes saved PO lines.';
         const importedLabel = `purchase order${sessionImportedCountRef.current === 1 ? '' : 's'}`;
         const skippedLabel = `already imported document${sessionSkippedCountRef.current === 1 ? '' : 's'}`;
         toast('info', `This batch includes ${sessionImportedCountRef.current} ${importedLabel} and ${sessionSkippedCountRef.current} ${skippedLabel}.${costNote}`);
+      }
+      if (incompletePOCount > 0) {
+        toast('error', 'Some purchase orders remain in review. Complete each line or follow the guidance shown on the order.');
       }
       if (unclassifiedFailureCount > 0) {
         toast('error', `${unclassifiedFailureCount} purchase order${unclassifiedFailureCount !== 1 ? 's' : ''} failed. Review and retry; successful imports will be skipped.`);
@@ -790,20 +804,18 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
   // ---------- derived stats ----------
 
   const totalMatched = parsedPOs?.reduce((sum, po) => sum + po.items.filter((i) => i.matched_product).length, 0) ?? 0;
-  const totalUnmatched = parsedPOs?.reduce((sum, po) => sum + po.items.filter((i) => !i.matched_product).length, 0) ?? 0;
+  const totalRowsNeedingReview = parsedPOs?.reduce((sum, po) => sum + po.items.filter((item) => importRowError(item)).length, 0) ?? 0;
   const importablePOs = parsedPOs?.filter((po) => {
     if (confirmedSourceIndices.has(po.source_index)) return false;
     const intentKey = buildParsedPOIntentKey(po);
     // Persisted browser state is only a hint. The server owns duplicate
     // detection because an admin may have deleted the original PO since this
     // marker was written, intentionally making the document importable again.
-    const positiveItems = po.items.filter((item) => item.quantity_ordered > 0);
     return intentKey !== null
-      && positiveItems.length > 0
-      && positiveItems.every((item) => item.matched_product)
+      && !importPOBlockReason(po)
       && (!isAdmin || savedLinesHaveWholeCentCosts(po));
   }) ?? [];
-  const totalImportableItems = importablePOs.reduce((sum, po) => sum + po.items.filter(item => item.quantity_ordered > 0).length, 0);
+  const totalImportableItems = importablePOs.reduce((sum, po) => sum + po.items.length, 0);
 
   const filteredProducts = products.filter((p) => {
     if (!productQuery.trim()) return true;
@@ -891,8 +903,8 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
               </div>
               <div className="p-3 bg-amber-50 border border-amber-100 rounded-lg text-center">
                 <AlertCircle className="w-5 h-5 text-amber-600 mx-auto mb-1" />
-                <p className="text-xl font-semibold text-amber-600">{totalUnmatched}</p>
-                <p className="text-xs text-amber-700">Need review</p>
+                <p className="text-xl font-semibold text-amber-600">{totalRowsNeedingReview}</p>
+                <p className="text-xs text-amber-700">Lines needing review</p>
               </div>
             </div>
 
@@ -900,7 +912,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
             <div className="space-y-3 max-h-[500px] overflow-y-auto">
               {parsedPOs.map((po, poIdx) => {
                 // The total sums every line, so any invalid cost makes it meaningless.
-                const poTotalValid = po.items.every(hasWholeCentUnitCost);
+                const poTotalValid = po.items.length > 0 && po.items.every((item) => !importRowError(item) && hasWholeCentUnitCost(item));
                 const poTotal = poTotalValid ? purchaseOrderCentsToDollars(po.items.reduce(
                   (sum, item) => sum + purchaseOrderLineTotalCents(item.quantity_ordered, purchaseOrderCentsToDollars(unitCostCentsOf(item))),
                   0,
@@ -911,11 +923,15 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                   : po.items.some(item => !!item.reference_amount);
                 const hasErrors = po.parse_errors.length > 0 || needsReview;
                 const hasItems = po.items.length > 0;
+                const missingIdentity = !hasBulkPOIdentityText(po.vendor_name)
+                  ? 'Enter the vendor name.'
+                  : !hasBulkPOIdentityText(po.invoice_number) ? 'Enter the vendor invoice number.' : null;
+                const importBlockReason = [importPOBlockReason(po), hasItems && missingIdentity].filter(Boolean).join(' ');
                 const intentKey = buildParsedPOIntentKey(po);
                 const importedIntent = intentKey
                   ? getPendingBulkPOIntent(pendingIntentsView, intentKey)
                   : undefined;
-                const alreadyImported = importedIntent?.status === 'imported';
+                const alreadyImported = importedIntent?.status === 'imported' && !importBlockReason;
                 const confirmedThisSession = confirmedSourceIndices.has(po.source_index);
                 const createdThisSession = createdSourceIndices.has(po.source_index);
 
@@ -942,12 +958,15 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                           {po.items.length} item{po.items.length !== 1 ? 's' : ''}
                           {isAdmin && <> &middot;{' '}{poTotalValid ? fmt(poTotal) : '—'}</>}
                         </p>
+                        {importBlockReason && (
+                          <p role="status" className="mt-1 text-xs text-red-700">{importBlockReason}</p>
+                        )}
                       </div>
                       {po.unconfirmed && !confirmedThisSession && (
                         <p role="alert" className="text-xs text-red-700">
                           Save unconfirmed. Later orders are paused. {changedAccess
                             ? 'Your access changed. Close and ask an admin to check Supplier POs'
-                            : 'Retry this order unchanged or close to search Supplier POs'}
+                            : 'Retry this order unchanged or close to search Supplier POs'}{' '}
                           for each unconfirmed vendor reference. If no match appears, ask an admin to check before importing again.
                           Do not change the vendor or reference to start over.
                         </p>
@@ -959,10 +978,13 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                       {!po.unconfirmed && !confirmedThisSession && !alreadyImported && hasErrors && !hasItems && (
                         <Badge variant="error">Parse Failed</Badge>
                       )}
-                      {!po.unconfirmed && !confirmedThisSession && !alreadyImported && hasErrors && hasItems && (
+                      {!po.unconfirmed && !confirmedThisSession && !alreadyImported && importBlockReason && (hasItems || !hasErrors) && (
+                        <Badge variant="error">Needs review</Badge>
+                      )}
+                      {!po.unconfirmed && !confirmedThisSession && !alreadyImported && !importBlockReason && hasErrors && hasItems && (
                         <Badge variant="warning">{needsReview ? 'Needs review' : 'Partial'}</Badge>
                       )}
-                      {!po.unconfirmed && !confirmedThisSession && !alreadyImported && !hasErrors && hasItems && (
+                      {!po.unconfirmed && !confirmedThisSession && !alreadyImported && !importBlockReason && !hasErrors && hasItems && (
                         <Badge variant="success">Ready</Badge>
                       )}
                       <button
@@ -981,6 +1003,9 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                     {/* Expanded content */}
                     {po.expanded && (
                       <div className="p-4 space-y-3">
+                        {importBlockReason && importedIntent?.status === 'imported' && importedIntent.poNumber && (
+                          <p className="text-sm text-blue-900">Check the previous import under {importedIntent.poNumber} in Supplier POs before retrying.</p>
+                        )}
                         {alreadyImported && !createdThisSession && (
                           <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 text-sm text-blue-900">
                             {confirmedThisSession
@@ -1115,6 +1140,9 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                                           Select Product
                                         </button>
                                       )}
+                                      {!item.matched_product && (
+                                        <p className="mt-1 text-xs text-red-600">Match a product or remove this line.</p>
+                                      )}
                                     </td>
                                     <td className="px-3 py-2">
                                       {item.match_confidence >= 0.85 ? (
@@ -1128,14 +1156,25 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                                       )}
                                     </td>
                                     <td className="px-3 py-2">
+                                      {importQuantityError(item) && (
+                                        <p id={`po-${poIdx}-item-${itemIdx}-quantity-error`} className="mb-1 text-xs text-red-600">
+                                          Enter a quantity greater than zero or remove this line.
+                                        </p>
+                                      )}
                                       <input
                                         type="number"
                                         value={item.quantity_ordered || ''}
+                                        aria-label={`Quantity for ${item.extracted_name}, PO ${poIdx + 1}, line ${itemIdx + 1}`}
+                                        aria-invalid={Boolean(importQuantityError(item))}
+                                        aria-describedby={importQuantityError(item)
+                                          ? `po-${poIdx}-item-${itemIdx}-quantity-error` : undefined}
                                         onChange={(e) =>
                                           updateItemField(poIdx, itemIdx, 'quantity_ordered', parseFloat(e.target.value) || 0)
                                         }
                                         min="0"
-                                        className="w-full px-2 py-1 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-crx-green/30 focus:border-crx-green"
+                                        className={`w-full px-2 py-1 text-sm border rounded-lg focus:outline-none focus:ring-1 focus:ring-crx-green/30 focus:border-crx-green ${
+                                          importQuantityError(item) ? 'border-red-400' : 'border-gray-200'
+                                        }`}
                                       />
                                     </td>
                                     {isAdmin && (
