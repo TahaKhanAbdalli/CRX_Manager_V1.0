@@ -578,7 +578,7 @@ export default function QuoteBuilder() {
   const navigate = useNavigate();
   const location = useLocation();
   const { toast } = useToast();
-  const { profile } = useAuth();
+  const { profile, deniedPages } = useAuth();
   const { runWithBelowCostApproval } = useBelowCostApproval();
   const convertQuoteIdem = useIdempotencyKey('convert_quote_to_order', profile?.id || '');
   // A committed conversion can be replayed from the idempotency cache with
@@ -837,7 +837,7 @@ export default function QuoteBuilder() {
   const [installedQuoteId, setInstalledQuoteId] = useState<string | null>(null);
   // Counts quotes loaded from the database: an open preview rebuilds from the loaded (saved) prices.
   const [quoteLoadCount, setQuoteLoadCount] = useState(0);
-  const [loadedQuoteOwner, setLoadedQuoteOwner] = useState<{ quoteId: string; createdBy: string | null } | null>(null);
+  const [loadedQuoteOwner, setLoadedQuoteOwner] = useState<{ quoteId: string; createdBy: string | null; salesmanId: string | null } | null>(null);
   // Scoped by the quote this save actually TARGETS. F1 makes an ambiguous reply
   // RETAIN this key, and QuoteBuilder does not remount when only `:id` changes (no
   // `<x>/:id` route in src/App.tsx carries a `key` prop). Page-wide, an unresolved
@@ -1212,7 +1212,15 @@ export default function QuoteBuilder() {
   // means it was converted to a chemical SALE (order) so scheduling a job would
   // double-count the product (finding #103 — QUOTE_ALREADY_CONVERTED). Draft
   // stays schedulable (warn-only). (#103)
-  const canScheduleJobs = isPlanned && !['accepted', 'declined', 'expired', 'cancelled', 'closed_by_application', 'closed_short'].includes(currentStatus);
+  // #3866 (Mason, 2026-12-14): only an admin or the booking's saved rep (quotes.salesman_id) may schedule; no creator fallback.
+  const isBookingRep = profile?.role === 'sales_rep' && !!profile.id && loadedQuoteOwner?.quoteId === quoteId && loadedQuoteOwner?.salesmanId === profile.id;
+  // A user without the Job Schedule page cannot open a job, so the screen never sends them there. Only admins and reps
+  // schedule, both roles of that page; pagePermissions is not imported here because it pulls in every page (proof 5).
+  const canOpenJobs = isAdmin || !deniedPages.includes('jobs');
+  const bookingTakesJobs = isPlanned && !['accepted', 'declined', 'expired', 'cancelled', 'closed_by_application', 'closed_short'].includes(currentStatus);
+  const canScheduleJobs = bookingTakesJobs && (isAdmin || isBookingRep);
+  // Another rep sees why the button is missing (UI_PATTERNS: hide denied actions and say why), once the rep is known.
+  const scheduleBlockedNotRep = bookingTakesJobs && profile?.role === 'sales_rep' && !isBookingRep && loadedQuoteOwner?.quoteId === quoteId;
   // Show an inline explanation where the Schedule-Job button would be, on an
   // accepted planned booking, so the user knows to make a standalone job. (#103)
   const scheduleBlockedAccepted = isPlanned && currentStatus === 'accepted';
@@ -1830,7 +1838,7 @@ export default function QuoteBuilder() {
     setQuoteId(q.id);
     setInstalledQuoteId(q.id);
     setQuoteLoadCount((n) => n + 1);
-    setLoadedQuoteOwner({ quoteId: q.id, createdBy: q.created_by ?? null });
+    setLoadedQuoteOwner({ quoteId: q.id, createdBy: q.created_by ?? null, salesmanId: q.salesman_id ?? null });
     setQuoteLoadFailedId(null);
     setQuoteNumber(q.quote_number);
     setCustomerId(q.customer_id);
@@ -3265,7 +3273,7 @@ export default function QuoteBuilder() {
         return null;
       }
 
-      const result = assertRpcResult<{ quote_id: string; commission_split?: CommissionSplit | null; row_version?: unknown; item_ids?: Record<string, unknown> | null; item_prices?: Record<string, unknown> | null; section_ids?: Record<string, unknown> | null }>(data, 'save_quote');
+      const result = assertRpcResult<{ quote_id: string; commission_split?: CommissionSplit | null; row_version?: unknown; item_ids?: Record<string, unknown> | null; item_prices?: Record<string, unknown> | null; section_ids?: Record<string, unknown> | null; salesman_id?: string | null }>(data, 'save_quote');
       // A save_quote that answers with an EMPTY payload and no error is ambiguous —
       // the row may already be committed — so retiring the key first would send the
       // user's retry under a fresh key the server cannot replay, writing the quote
@@ -3396,7 +3404,9 @@ export default function QuoteBuilder() {
       if (!quoteId || !isEditing) {
         setQuoteId(savedQuoteId);
         setInstalledQuoteId(savedQuoteId);
-        setLoadedQuoteOwner({ quoteId: savedQuoteId, createdBy: profile.id });
+        setLoadedQuoteOwner({ quoteId: savedQuoteId, createdBy: profile.id, salesmanId: result.salesman_id ?? null });
+      } else if (result.salesman_id !== undefined) {
+        setLoadedQuoteOwner((o) => (o && o.quoteId === savedQuoteId ? { ...o, salesmanId: result.salesman_id ?? null } : o));
       }
       // The database priced a line from the catalog as it is now, which changed since this page
       // loaded, so the lines and totals shown are not the saved ones. The save stands, but no
@@ -4346,24 +4356,40 @@ export default function QuoteBuilder() {
       // a second job for the same section anyway — this makes that visible
       // BEFORE the user clicks, instead of via an error toast).
       setSectionJobs((prev) => ({ ...prev, [sec.id as string]: { id: result.job_id, job_number: '(new)', status: 'scheduled' } }));
-      toast('success', `Job scheduled from "${sec.section_name}"`);
-      navigate(`/jobs/${result.job_id}`);
+      // #3866 (Mason, 2026-12-14): the booking's rep may schedule without the Job Schedule page;
+      // such a user stays on the booking and is told the job number instead of opening a page they can't.
+      if (canOpenJobs) {
+        toast('success', `Job scheduled from "${sec.section_name}"`);
+        navigate(`/jobs/${result.job_id}`);
+      }
+      // A late read must not toast on, or touch, another booking this screen has moved to.
+      const shownAtStart = shownQuoteIdRef.current;
+      const noNumber = () => {
+        if (!canOpenJobs && shownQuoteIdRef.current === shownAtStart) toast('success', `Job scheduled from "${sec.section_name}". Reload the booking to see its job number.`);
+      };
       void (async () => {
         try {
           const { data: createdJob, error: createdJobError } = await supabase
             .from('jobs')
-            .select('customer_id')
+            .select('customer_id, job_number')
             .eq('id', result.job_id)
             .single();
-          if (createdJobError) return;
+          if (createdJobError) { noNumber(); return; }
+          if (!canOpenJobs && shownQuoteIdRef.current === shownAtStart) {
+            setSectionJobs((prev) => (prev[sec.id as string]?.id === result.job_id ? { ...prev, [sec.id as string]: { ...prev[sec.id as string], job_number: createdJob.job_number } } : prev));
+            toast('success', `Job ${createdJob.job_number} scheduled from "${sec.section_name}"`);
+          }
           void warnIfOverCreditLimit(createdJob.customer_id, toast);
         } catch {
           // Non-blocking — the job is already committed and navigation has started.
+          noNumber();
         }
       })();
     } catch (err: unknown) {
       Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { extra: { context: 'schedule_job_from_quote' } });
-      toast('error', hasRpcCode(err, RpcErrorCodes.QUOTE_RESEND_REQUIRED) ? resendRequiredMessage(err) : sanitizeError(err));
+      toast('error', hasRpcCode(err, RpcErrorCodes.QUOTE_RESEND_REQUIRED) ? resendRequiredMessage(err)
+        : hasRpcCode(err, RpcErrorCodes.QUOTE_NOT_YOUR_BOOKING) ? "Only this booking's rep or an admin can schedule a job from it."
+        : sanitizeError(err));
     }
     setSchedulingJobSectionKey(null);
   };
@@ -6408,7 +6434,10 @@ export default function QuoteBuilder() {
                 {/* U13 (#111): per-section job badge: a section that already has a
                     scheduled job links straight to it (and the Schedule job button
                     hides, since a 2nd job per section is rejected server-side). */}
-                {sec.id && sectionJobs[sec.id] && (
+                {sec.id && sectionJobs[sec.id] && !canOpenJobs && (
+                  <Badge className="shrink-0" variant={statusToBadgeVariant[sectionJobs[sec.id].status] || 'info'}>Job {sectionJobs[sec.id].job_number}</Badge>
+                )}
+                {sec.id && sectionJobs[sec.id] && canOpenJobs && (
                   <button
                     type="button"
                     onClick={() => navigate(`/jobs/${sectionJobs[sec.id as string].id}`)}
@@ -6424,6 +6453,13 @@ export default function QuoteBuilder() {
                   <Button variant="ghost" size="sm" icon={<CalendarClock className="w-3.5 h-3.5" />} showChevron={false} onClick={() => sec.id && currentStatus === 'draft' && !isDirty ? setConfirmDraftScheduleKey(sec._key) : handleScheduleJob(sec._key)} loading={schedulingJobSectionKey === sec._key} className="min-h-11 md:min-h-10">
                     Schedule job
                   </Button>
+                )}
+                {scheduleBlockedNotRep && quoteId && sec.id && sec.items.length > 0 && !sectionJobs[sec.id] && (
+                  <span className="inline-flex items-center gap-1 text-xs text-secondary">
+                    <Lock className="w-3 h-3" aria-hidden="true" />
+                    Only the booking's rep can schedule
+                    <HelpTip text="Only this booking's rep or an admin can schedule a spray job from it. Ask them to schedule it." />
+                  </span>
                 )}
                 {scheduleBlockedAccepted && quoteId && sec.id && sec.items.length > 0 && (
                   <span className="inline-flex items-center gap-1 text-xs text-secondary">
