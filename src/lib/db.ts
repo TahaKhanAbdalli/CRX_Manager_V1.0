@@ -389,6 +389,8 @@ export const RpcErrorCodes = {
   ZERO_APPLIED_ACRES: 'ZERO_APPLIED_ACRES',
   // save_field_app_invoice: a single-farm invoice's fields now bill another farm, or several (#2058)
   FIELD_APP_PAYER_CHANGED: 'FIELD_APP_PAYER_CHANGED',
+  // save_field_app_invoice: the draft was saved from another tab since this one loaded it (#2906)
+  FIELD_APP_DRAFT_CHANGED: 'FIELD_APP_DRAFT_CHANGED',
   // Field-application invoice edit guard: the invoice keeps its filed season, so
   // changing its date across the October 1 boundary is refused by preview and save.
   INVOICE_SEASON_DATE_CHANGE_NOT_ALLOWED: 'INVOICE_SEASON_DATE_CHANGE_NOT_ALLOWED',

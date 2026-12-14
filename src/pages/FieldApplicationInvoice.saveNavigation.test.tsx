@@ -61,6 +61,8 @@ vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mockToast }
 
 import FieldApplicationInvoiceRoute from '../components/FieldApplicationInvoiceRoute';
 
+// #2906: the new Save's receipt carries the field rows it left (the draft's version).
+const SAVED_LOCATION_ID = '20441b6a-ae24-4b89-949a-aa9a79f7e5ab';
 const CREATED_ID = '3f2b8c1e-5d4a-4b6f-9a1c-2e7d8f9a0b1c';
 const SECOND_ID = '7a9d2e4f-1b3c-4d5e-8f6a-0b1c2d3e4f5a';
 const NEW_PATH = '/invoices/field-app/new';
@@ -157,7 +159,7 @@ function mockSaveWithFirstBillingFailure(invoiceId: string) {
   let billingAttempts = 0;
   mockRpc.mockImplementation((name: string) => {
     if (name === 'save_field_app_invoice') {
-      return Promise.resolve({ data: { invoice_ids: [invoiceId], invoice_group_id: null }, error: null });
+      return Promise.resolve({ data: { invoice_ids: [invoiceId], invoice_group_id: null, saved_location_ids: [SAVED_LOCATION_ID] }, error: null });
     }
     if (name === 'update_field_app_invoice_billing') {
       billingAttempts += 1;
@@ -202,6 +204,33 @@ async function createWithPartialFailureAndStay() {
 }
 
 describe('FieldApplicationInvoice — first Save of a new invoice', () => {
+  // #2906: a retry answered with a receipt whose draft was saved again since stops before Applied Info and billing.
+  it('stops a retried Save before its Applied Info and billing writes when the draft has since changed', async () => {
+    mockRpc.mockImplementation((name: string) => name === 'save_field_app_invoice'
+      ? Promise.resolve({ data: { invoice_ids: [CREATED_ID], invoice_group_id: null, saved_location_ids: [SAVED_LOCATION_ID], draft_superseded: true }, error: null })
+      : Promise.resolve({ data: { success: true }, error: null }));
+    await renderAt();
+    editHeaderNotes('Spray north field');
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/i }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Save failed: Nothing was saved. This invoice was changed since you opened it. Reload it and make your changes again.'));
+    expect(mockRpc.mock.calls.some(([name]) => name === 'update_field_app_applied_info' || name === 'update_field_app_invoice_billing')).toBe(false);
+  });
+
+  // A receipt from before the server change carries no version: the next Save asks for a reload instead of guessing.
+  it('asks for a reload before a second Save when the first receipt carried no version', async () => {
+    mockSaveWithFirstBillingFailure(CREATED_ID);
+    mockRpc.mockImplementation((name: string) => name === 'save_field_app_invoice'
+      ? Promise.resolve({ data: { invoice_ids: [CREATED_ID], invoice_group_id: null }, error: null })
+      : name === 'update_field_app_invoice_billing'
+        ? Promise.resolve({ data: null, error: { message: 'billing failed' } })
+        : Promise.resolve({ data: { success: true }, error: null }));
+    await renderAt();
+    await createWithPartialFailureAndStay();
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/i }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Nothing was saved. This invoice was changed since you opened it. Reload it and make your changes again.'));
+    expect(saveCalls()).toHaveLength(1);
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     invoiceRows.clear();
@@ -217,7 +246,7 @@ describe('FieldApplicationInvoice — first Save of a new invoice', () => {
   it('navigates to the saved invoice with no false "Unsaved Changes" prompt', async () => {
     mockRpc.mockImplementation((name: string) => {
       if (name === 'save_field_app_invoice') {
-        return Promise.resolve({ data: { invoice_ids: [CREATED_ID], invoice_group_id: null }, error: null });
+        return Promise.resolve({ data: { invoice_ids: [CREATED_ID], invoice_group_id: null, saved_location_ids: [SAVED_LOCATION_ID] }, error: null });
       }
       return Promise.resolve({ data: { success: true }, error: null });
     });
@@ -279,7 +308,7 @@ describe('FieldApplicationInvoice — first Save of a new invoice', () => {
     let billingAttempts = 0;
     mockRpc.mockImplementation((name: string) => {
       if (name === 'save_field_app_invoice') {
-        return Promise.resolve({ data: { invoice_ids: [CREATED_ID], invoice_group_id: null }, error: null });
+        return Promise.resolve({ data: { invoice_ids: [CREATED_ID], invoice_group_id: null, saved_location_ids: [SAVED_LOCATION_ID] }, error: null });
       }
       if (name === 'update_field_app_invoice_billing') {
         billingAttempts += 1;
@@ -326,7 +355,7 @@ describe('FieldApplicationInvoice — first Save of a new invoice', () => {
     await waitFor(() => expect(saveCalls()).toHaveLength(1));
     expect(router.state.location.search).toBe('');
     await act(async () => {
-      finishCreate({ data: { invoice_ids: [CREATED_ID], invoice_group_id: null }, error: null });
+      finishCreate({ data: { invoice_ids: [CREATED_ID], invoice_group_id: null, saved_location_ids: [SAVED_LOCATION_ID] }, error: null });
     });
     await waitFor(() => expect(router.state.location.pathname).toBe(`/invoices/field-app/${CREATED_ID}`));
   });
@@ -340,7 +369,7 @@ describe('FieldApplicationInvoice — first Save of a new invoice', () => {
       if (name === 'save_field_app_invoice') {
         createCalls += 1;
         if (createCalls === 1) return Promise.resolve({ data: null, error: { message: 'Failed to fetch' } });
-        return Promise.resolve({ data: { invoice_ids: [args.p_invoice_id ?? CREATED_ID], invoice_group_id: null }, error: null });
+        return Promise.resolve({ data: { invoice_ids: [args.p_invoice_id ?? CREATED_ID], invoice_group_id: null, saved_location_ids: [SAVED_LOCATION_ID] }, error: null });
       }
       return Promise.resolve({ data: { success: true }, error: null });
     });
@@ -371,7 +400,7 @@ describe('FieldApplicationInvoice — first Save of a new invoice', () => {
         if (createCalls === 1) return Promise.resolve({ data: null, error: { message: 'Failed to fetch' } });
         // The retry changed fields under the unanswered key: the database refuses it and hands back the first receipt.
         if (createCalls === 2) return Promise.resolve({ data: null, error: { message: 'IDEMPOTENCY_INTENT_MISMATCH',
-          details: JSON.stringify({ operation: 'save_field_app_invoice', result: { invoice_ids: [args.p_invoice_id ?? CREATED_ID], invoice_group_id: null } }) } });
+          details: JSON.stringify({ operation: 'save_field_app_invoice', result: { invoice_ids: [args.p_invoice_id ?? CREATED_ID], invoice_group_id: null, saved_location_ids: [SAVED_LOCATION_ID] } }) } });
         return followUp();
       }
       return Promise.resolve({ data: { success: true }, error: null });
@@ -434,7 +463,7 @@ describe('FieldApplicationInvoice — first Save of a new invoice', () => {
       if (name === 'save_field_app_invoice') {
         saves += 1;
         if (saves <= 2) return Promise.resolve({ data: null, error: { message: 'Failed to fetch' } });
-        return Promise.resolve({ data: { invoice_ids: [args.p_invoice_id ?? CREATED_ID], invoice_group_id: null }, error: null });
+        return Promise.resolve({ data: { invoice_ids: [args.p_invoice_id ?? CREATED_ID], invoice_group_id: null, saved_location_ids: [SAVED_LOCATION_ID] }, error: null });
       }
       return Promise.resolve({ data: { success: true }, error: null });
     });
@@ -461,7 +490,7 @@ describe('FieldApplicationInvoice — first Save of a new invoice', () => {
     let billingAttempts = 0;
     mockRpc.mockImplementation((name: string, args: { p_invoice_id: string | null }) => {
       if (name === 'save_field_app_invoice') {
-        return Promise.resolve({ data: { invoice_ids: [args.p_invoice_id ?? CREATED_ID], invoice_group_id: null }, error: null });
+        return Promise.resolve({ data: { invoice_ids: [args.p_invoice_id ?? CREATED_ID], invoice_group_id: null, saved_location_ids: [SAVED_LOCATION_ID] }, error: null });
       }
       if (name === 'update_field_app_invoice_billing') {
         billingAttempts += 1;
@@ -499,7 +528,7 @@ describe('FieldApplicationInvoice — first Save of a new invoice', () => {
       if (name === 'save_field_app_invoice') {
         createCalls += 1;
         if (createCalls === 1) return Promise.resolve({ data: null, error: { message: 'Accounting period is closed', code: 'P0001' } });
-        return Promise.resolve({ data: { invoice_ids: [CREATED_ID], invoice_group_id: null }, error: null });
+        return Promise.resolve({ data: { invoice_ids: [CREATED_ID], invoice_group_id: null, saved_location_ids: [SAVED_LOCATION_ID] }, error: null });
       }
       return Promise.resolve({ data: { success: true }, error: null });
     });
@@ -519,7 +548,7 @@ describe('FieldApplicationInvoice — first Save of a new invoice', () => {
       if (name === 'save_field_app_invoice') {
         createCalls += 1;
         if (createCalls === 1) return Promise.resolve({ data: null, error: { message: 'Failed to fetch' } });
-        return Promise.resolve({ data: { invoice_ids: [CREATED_ID], invoice_group_id: null }, error: null });
+        return Promise.resolve({ data: { invoice_ids: [CREATED_ID], invoice_group_id: null, saved_location_ids: [SAVED_LOCATION_ID] }, error: null });
       }
       return Promise.resolve({ data: { success: true }, error: null });
     });
@@ -542,7 +571,7 @@ describe('FieldApplicationInvoice — first Save of a new invoice', () => {
       if (name === 'save_field_app_invoice') {
         saves += 1;
         if (saves === 2 || saves === 3) return Promise.resolve({ data: null, error: { message: 'Failed to fetch' } });
-        return Promise.resolve({ data: { invoice_ids: [args.p_invoice_id ?? CREATED_ID], invoice_group_id: null }, error: null });
+        return Promise.resolve({ data: { invoice_ids: [args.p_invoice_id ?? CREATED_ID], invoice_group_id: null, saved_location_ids: [SAVED_LOCATION_ID] }, error: null });
       }
       if (name === 'update_field_app_invoice_billing') return Promise.resolve({ data: null, error: { message: 'network blip' } });
       return Promise.resolve({ data: { success: true }, error: null });
@@ -595,7 +624,7 @@ describe('FieldApplicationInvoice — first Save of a new invoice', () => {
     customerMapBlank = mode === 'blank';
     mockRpc.mockImplementation((name: string) => {
       if (name === 'save_field_app_invoice') {
-        return Promise.resolve({ data: { invoice_ids: [CREATED_ID], invoice_group_id: null }, error: null });
+        return Promise.resolve({ data: { invoice_ids: [CREATED_ID], invoice_group_id: null, saved_location_ids: [SAVED_LOCATION_ID] }, error: null });
       }
       return Promise.resolve({ data: { success: true }, error: null });
     });
@@ -616,7 +645,7 @@ describe('FieldApplicationInvoice — first Save of a new invoice', () => {
     const created = [CREATED_ID, SECOND_ID];
     mockRpc.mockImplementation((name: string, args: { p_invoice_id: string | null }) => {
       if (name === 'save_field_app_invoice') {
-        return Promise.resolve({ data: { invoice_ids: [args.p_invoice_id ?? created.shift()], invoice_group_id: null }, error: null });
+        return Promise.resolve({ data: { invoice_ids: [args.p_invoice_id ?? created.shift()], invoice_group_id: null, saved_location_ids: [SAVED_LOCATION_ID] }, error: null });
       }
       if (name === 'update_field_app_invoice_billing') return Promise.resolve({ data: null, error: { message: 'network blip' } });
       return Promise.resolve({ data: { success: true }, error: null });
@@ -813,7 +842,7 @@ describe('FieldApplicationInvoice — first Save of a new invoice', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
     await waitFor(() => expect(headerNotes().value).toBe(''));
     await act(async () => {
-      finishCreate({ data: { invoice_ids: [CREATED_ID], invoice_group_id: null }, error: null });
+      finishCreate({ data: { invoice_ids: [CREATED_ID], invoice_group_id: null, saved_location_ids: [SAVED_LOCATION_ID] }, error: null });
     });
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Invoice created'));
@@ -828,7 +857,7 @@ describe('FieldApplicationInvoice — first Save of a new invoice', () => {
     let finishBilling: (v: unknown) => void = () => {};
     mockRpc.mockImplementation((name: string) => {
       if (name === 'save_field_app_invoice') {
-        return Promise.resolve({ data: { invoice_ids: [CREATED_ID], invoice_group_id: null }, error: null });
+        return Promise.resolve({ data: { invoice_ids: [CREATED_ID], invoice_group_id: null, saved_location_ids: [SAVED_LOCATION_ID] }, error: null });
       }
       if (name === 'update_field_app_invoice_billing') {
         return new Promise((resolve) => { finishBilling = resolve; });
@@ -863,7 +892,7 @@ describe('FieldApplicationInvoice — first Save of a new invoice', () => {
     mockRpc.mockImplementation((name: string, args: { p_invoice_id: string | null }) => {
       if (name === 'save_field_app_invoice') {
         const invoiceId = args.p_invoice_id ?? created.shift();
-        return Promise.resolve({ data: { invoice_ids: [invoiceId], invoice_group_id: null }, error: null });
+        return Promise.resolve({ data: { invoice_ids: [invoiceId], invoice_group_id: null, saved_location_ids: [SAVED_LOCATION_ID] }, error: null });
       }
       if (name === 'update_field_app_invoice_billing') {
         return Promise.resolve({ data: null, error: { message: 'network blip' } });
