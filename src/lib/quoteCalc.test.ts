@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  savedPriceUnit,
   getTierPrice,
   getQuoteTierPrice,
   isTierPriceMissing,
@@ -217,7 +218,46 @@ describe('getConversionFactor', () => {
 // recalcItem — core pricing logic
 // ---------------------------------------------------------------------------
 
+describe('savedPriceUnit (#3582)', () => {
+  const product = makeProduct({ inventory_unit: 'Gallon' });
+  it('corrects a stated unit to the unit the saved quantity was counted in', () => {
+    expect(savedPriceUnit({ price_unit: 'Quart', unit_size: 'Gallon', product })).toBe('Gallon');
+    expect(savedPriceUnit({ price_unit: 'Quart', unit_size: null, product })).toBe('Gallon');
+  });
+  it('keeps the quoted quantity unit when the catalog unit changed since', () => {
+    expect(savedPriceUnit({ price_unit: 'Gallon', unit_size: 'Gallon', product: makeProduct({ inventory_unit: 'Quart' }) })).toBe('Gallon');
+  });
+  it('fills in the unit for a line saved with none (Mason 2026-12-14)', () => {
+    expect(savedPriceUnit({ price_unit: null, unit_size: 'Gallon', product })).toBe('Gallon');
+    expect(savedPriceUnit({ price_unit: null, unit_size: null, product })).toBe('Gallon');
+  });
+});
+
 describe('recalcItem', () => {
+  it('prices per the unit it prints: a "/ Quart" pick on a 10-gallon line cannot save $100 for $10/qt (#3582)', () => {
+    const product = makeProduct({ tier1_price: 10, current_cost: 5, inventory_unit: 'Gallon' });
+    const line = { ...makeItem({ calc_mode: 'units_direct', total_units_needed: 10 }), price_unit: 'Quart' };
+    const result = recalcItem(line, product, 1, conversions);
+    // What the customer reads: price per printed unit × the quantity counted in that unit.
+    const perPrinted = 128 / getConversionFactor(result.price_unit, conversions);
+    expect(result.price_per_unit * (result.total_units_needed ?? 0) * perPrinted).toBe(result.total_price);
+    expect(result.price_unit).toBe('Gallon');
+    expect(result.total_price).toBe(100);
+  });
+  it('labels a rate-figured line in its stock unit too, keeping the exact total (#3582)', () => {
+    const product = makeProduct({ tier1_price: 139.5, current_cost: 5, inventory_unit: 'Gallon' });
+    const line = { ...makeItem({ actual_rate: 3.68, rate_unit: 'Gallon', acres: 1 }), price_unit: 'Quart' };
+    const result = recalcItem(line, product, 1, conversions);
+    expect(result.price_unit).toBe('Gallon');
+    expect(result.total_units_needed).toBe(3.68);
+    expect(result.total_price).toBe(513.36);
+  });
+  it('fills in the stock unit on a line saved with none, and adds no field to a line without one', () => {
+    const result = recalcItem(makeItem({ calc_mode: 'units_direct', total_units_needed: 1 }), makeProduct(), 1, conversions);
+    expect('price_unit' in result).toBe(false);
+    const imported = recalcItem({ ...makeItem({ calc_mode: 'units_direct', total_units_needed: 1 }), price_unit: null }, makeProduct({ inventory_unit: 'Gallon' }), 1, conversions);
+    expect(imported.price_unit).toBe('Gallon');
+  });
   it('figures a line at a price and cost the screen supplies (a manual or locked price, the quoted cost)', () => {
     const product = makeProduct({ tier1_price: 20, current_cost: 10, inventory_unit: 'Gallon' });
     const result = recalcItem(makeItem({ actual_rate: 32, rate_unit: 'fl oz', acres: 100 }), product, 1, conversions, { pricePerUnit: 30, cost: 12 });

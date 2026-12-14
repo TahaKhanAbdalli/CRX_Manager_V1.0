@@ -88,7 +88,8 @@ const PDF_COLUMN_DEFS: Record<string, { label: string; getValue: (item: PdfQuote
   },
   rate_unit: { label: 'Unit', getValue: (item) => item.rate_unit || '' },
   acres: { label: 'Acres', getValue: (item) => item.acres?.toLocaleString() || '0' },
-  qty: { label: 'Qty', getValue: (item) => `${item.total_units_needed?.toLocaleString() || '0'}${item.inventory_unit ? ' ' + item.inventory_unit : ''}` },
+  // Quantity and price print one unit: the one the line's total is figured in (#3582).
+  qty: { label: 'Qty', getValue: (item) => `${item.total_units_needed?.toLocaleString() || '0'}${item.price_unit || item.inventory_unit ? ' ' + (item.price_unit || item.inventory_unit) : ''}` },
   unit_size: { label: 'Container', getValue: (item) => item.unit_size || '' },
   price_unit: { label: 'Price/Unit', getValue: (item) => `${fmt(item.price_per_unit)}${item.price_unit || item.inventory_unit ? '/' + (item.price_unit || item.inventory_unit) : ''}`, align: 'right' },
   price_per_acre: { label: '$/Acre', getValue: (item) => item.price_per_acre ? fmt(item.price_per_acre) : '-', align: 'right' },

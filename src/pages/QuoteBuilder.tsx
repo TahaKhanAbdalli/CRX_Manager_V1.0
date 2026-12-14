@@ -78,7 +78,7 @@ import { formatMsrp } from '../lib/productMsrp';
 import BookingDrawLines, { type DrawRow } from '../components/quotes/BookingDrawLines';
 import RolloverClosePrompt from '../components/quotes/RolloverClosePrompt';
 import { BelowCostApprovalHandledError, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
-import { catalogPricePerAcre, computeQuoteTotals, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine } from '../lib/quoteCalc';
+import { catalogPricePerAcre, computeQuoteTotals, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine, savedPriceUnit } from '../lib/quoteCalc';
 import { findQuoteSaveProblems, notSavedMessage, type SaveProblemTarget } from '../lib/quoteSaveCheck';
 import { buildCommissionSplitPatch, nextLoadedSplitSnapshot } from '../lib/commissionSplitConcurrency';
 import {
@@ -322,6 +322,7 @@ const UNIT_STRIP = 'shrink-0 flex items-center border-l border-gray-200 bg-cream
 // The unit Dropdown as the box's right end: its trigger loses its own border and fills the strip.
 // The box clips the trigger's ring, so keyboard focus (RAC's data-focus-visible) tints it and draws an inset ring.
 const UNIT_SELECT = 'w-auto! shrink-0 max-w-[60%] border-l border-gray-200 bg-cream [&_button]:h-full [&_button]:rounded-none [&_button]:border-0 [&_button]:bg-transparent [&_button]:gap-0.5 [&_button]:px-1.5 [&_button_svg]:h-3.5 [&_button_svg]:w-3.5 [&_button[data-focus-visible]]:bg-crx-green-tint [&_button[data-focus-visible]]:ring-2 [&_button[data-focus-visible]]:ring-inset [&_button[data-focus-visible]]:ring-crx-green/40';
+const UNIT_LABEL = 'flex shrink-0 items-center border-l border-gray-200 bg-cream px-1.5 text-sm text-gray-700 whitespace-nowrap';
 
 // One muted line under a quote line's product name: SKU, family and package, the fields
 // ProductOptionDetails shows, without their labels. Missing ones are left out.
@@ -1866,7 +1867,7 @@ function QuoteBuilder() {
             net_margin: item.net_margin ?? 0,
             product: item.product,
             calc_mode: (item.calc_mode as CalcMode) || 'rate_acres',
-            price_unit: item.price_unit || null,
+            price_unit: savedPriceUnit(item),
           };
         }),
     }));
@@ -6247,7 +6248,7 @@ function QuoteBuilder() {
           )
         );
         const linePrice = (item: LocalItem, f: LineFacts) => {
-          const { prod, allowNoUnit, unitOptions, noProduct, unitLocked } = f;
+          const { prod, noProduct } = f;
           return (
             <>
               <div className={`${UNIT_BOX} ${
@@ -6279,20 +6280,10 @@ function QuoteBuilder() {
                   step="any"
                   min={0}
                 />
-                <Dropdown
-                  aria-label="Price unit"
-                  noHelperRow
-                  value={item.price_unit || (allowNoUnit ? NO_UNIT : null)}
-                  onChange={(v) =>
-                    updateItem(sec._key, item._key, {
-                      price_unit: v === NO_UNIT ? null : v || null,
-                    })
-                  }
-                  options={unitOptions(item.price_unit, (unit) => `/ ${unit}`)}
-                  placeholder="--"
-                  disabled={unitLocked}
-                  className={UNIT_SELECT}
-                />
+                {/* Fixed: the price is per the unit the quantity is counted in (#3582). */}
+                <span aria-label="Price unit" className={UNIT_LABEL}>
+                  {item.price_unit ? `/ ${item.price_unit}` : '--'}
+                </span>
               </div>
               {item.price_override != null && (
                 <p className="mt-1 text-xs text-amber-800">
