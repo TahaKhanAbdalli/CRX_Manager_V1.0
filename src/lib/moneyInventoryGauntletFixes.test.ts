@@ -275,9 +275,11 @@ describe('money and inventory gauntlet fixes', () => {
     expect(bulkImport).toContain('getPendingBulkPOIntent(pendingIntentsRef.current, intentKey)');
     expect(bulkImport).toContain('savedPO.po_number');
     expect(bulkImport).toContain('refreshNeededRef.current = true');
-    expect(bulkImport).toContain('refreshNeededRef.current = false;\n        onSuccess()');
+    expect(bulkImport).toMatch(/if \(failedCount === 0 && !resumedBatch\) \{\s+refreshNeededRef\.current = false;\s+clearBatch\(\);\s+onSuccess\(\)/);
     expect(bulkImport).toContain('if (refreshNeededRef.current)');
-    expect(bulkImport).toContain('imported: newSuccessCount, skipped: skippedCount');
+    expect(bulkImport).toContain('sessionImportedCountRef.current += newSuccessCount');
+    expect(bulkImport).toContain('sessionSkippedCountRef.current += skippedCount');
+    expect(bulkImport).toContain('imported: sessionImportedCountRef.current, skipped: sessionSkippedCountRef.current');
     expect(bulkImport).not.toContain('successCount++');
     expect(bulkImport).toContain('savePendingBulkPOIntents(localStorage, profile.id');
     expect(bulkImport).toContain('setUploadResults(failedCount === 0');
@@ -630,7 +632,7 @@ describe('money and inventory gauntlet fixes', () => {
     expect(browserRetry).toContain('return value.trim();');
     expect(browserRetry).toContain('BULK_PO_DOCUMENT_CONTENT_CONFLICT');
     expect(browserRetry).toContain(
-      'In Supplier POs, search this vendor and invoice number, then edit it instead.',
+      'In Supplier POs, search by invoice reference or vendor, then edit it instead.',
     );
   });
 

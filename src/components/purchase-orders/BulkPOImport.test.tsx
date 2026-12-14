@@ -3,11 +3,12 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
   rpc: vi.fn(),
+  abortSignal: vi.fn(),
   processDocumentWithOCR: vi.fn(),
   toast: vi.fn(),
   role: 'admin',
@@ -54,7 +55,10 @@ vi.mock('../../lib/costFields', async (importOriginal) => ({
 }));
 
 vi.mock('../../lib/db', () => ({
-  supabase: { from: mocks.from, rpc: mocks.rpc },
+  supabase: { from: mocks.from, rpc: (...args: unknown[]) => ({ abortSignal: (signal: AbortSignal) => {
+    mocks.abortSignal(signal);
+    return mocks.rpc(...args);
+  } }) },
   assertRpcResult: (value: unknown) => value,
 }));
 
@@ -99,6 +103,7 @@ describe('BulkPOImport', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.rpc.mockReset();
     mocks.role = 'admin';
     localStorage.clear();
     mocks.from.mockReturnValue(chainable({ data: [product], error: null }));
@@ -205,7 +210,7 @@ describe('BulkPOImport', () => {
     // The import fingerprint ignores cost, so an admin is told a re-import never changes costs.
     expect(mocks.toast).toHaveBeenCalledWith(
       'info',
-      'Skipped 1 document already imported. Re-importing does not change existing costs; check them in Supplier POs.',
+      'This batch includes 0 purchase orders and 1 already imported document. Check skipped purchase order costs in Supplier POs.',
     );
     expect(defaultProps.onSuccess).not.toHaveBeenCalled();
     expect(mocks.rpc).not.toHaveBeenCalledWith('next_po_number');
@@ -235,7 +240,10 @@ describe('BulkPOImport', () => {
     fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
 
     expect(await screen.findByText(/already imported and skipped: 1/i)).toBeInTheDocument();
-    expect(mocks.toast).toHaveBeenCalledWith('info', 'Skipped 1 document already imported.');
+    expect(mocks.toast).toHaveBeenCalledWith(
+      'info',
+      'This batch includes 0 purchase orders and 1 already imported document.',
+    );
   });
 
   it('asks the server again when a browser marker points to a PO that may have been deleted', async () => {
@@ -325,7 +333,7 @@ describe('BulkPOImport', () => {
         if (saveCalls === 1) {
           return { data: { po_id: 'po-new', status: 'saved', po_number: 'PO-1001' }, error: null };
         }
-        return { data: null, error: new Error('temporary save failure') };
+        return { data: null, status: 400, error: { code: '23514', message: 'Invalid order' } };
       }
       return { data: null, error: new Error(`Unexpected RPC: ${name}`) };
     });
@@ -351,7 +359,7 @@ describe('BulkPOImport', () => {
     expect(defaultProps.onClose).not.toHaveBeenCalled();
   });
 
-  it('marks only the PO that just imported as previously imported after a partial batch', async () => {
+  it('marks only the PO that just imported during a partial batch', async () => {
     let saveCalls = 0;
     mocks.rpc.mockImplementation(async (name: string) => {
       if (name === 'save_purchase_order') {
@@ -359,7 +367,7 @@ describe('BulkPOImport', () => {
         if (saveCalls === 1) {
           return { data: { po_id: 'po-new', status: 'saved', po_number: 'PO-1001' }, error: null };
         }
-        return { data: null, error: new Error('temporary save failure') };
+        return { data: null, status: 400, error: { code: '23514', message: 'Invalid order' } };
       }
       return { data: null, error: new Error(`Unexpected RPC: ${name}`) };
     });
@@ -377,9 +385,335 @@ describe('BulkPOImport', () => {
     expect(screen.queryByText('Previously imported')).not.toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: /import 2 pos/i }));
 
-    // The badge is driven by render state published at the end of handleImport, not by
+    // The session badge is driven by render state published after the import, not by
     // re-reading the mutable marker ref (React 19 follow-up, 2026-10-14).
+    await waitFor(() => expect(screen.getAllByText('Save confirmed')).toHaveLength(1));
+  });
+
+  it('retains duplicate skips and distinguishes a prior PO from a new PO after retry', async () => {
+    let saveCalls = 0;
+    mocks.rpc.mockImplementation(async (name: string) => {
+      if (name !== 'save_purchase_order') throw new Error(`Unexpected RPC: ${name}`);
+      saveCalls++;
+      if (saveCalls === 1) {
+        return { data: { po_id: 'po-existing', status: 'already_imported', po_number: 'PO-9001' }, error: null };
+      }
+      if (saveCalls === 2) return { data: null, status: 400, error: { code: '23514', message: 'Invalid order' } };
+      return { data: { po_id: 'po-new', status: 'saved', po_number: 'PO-9002' }, error: null };
+    });
+
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: {
+        files: [
+          new File(['one'], 'INV-301.pdf', { type: 'application/pdf' }),
+          new File(['two'], 'INV-302.pdf', { type: 'application/pdf' }),
+        ],
+      },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 2 files/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /import 2 pos/i }));
+
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(
+      'error',
+      expect.stringMatching(/1 purchase order failed/i),
+    ));
     await waitFor(() => expect(screen.getAllByText('Previously imported')).toHaveLength(1));
+    expect(screen.queryByText('Save confirmed')).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue('INV-301.pdf')).toBeDisabled();
+    expect(screen.getByDisplayValue('INV-302.pdf')).toBeEnabled();
+    expect(screen.getByText(/To re-import it after deletion, choose the files again\./)).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
+    await waitFor(() => expect(screen.getByText('Import Complete')).toBeInTheDocument());
+    expect(screen.getByText('Successfully imported: 1 purchase order')).toBeInTheDocument();
+    expect(screen.getByText('Already imported and skipped: 1')).toBeInTheDocument();
+    expect(mocks.toast).toHaveBeenCalledWith(
+      'success',
+      'Imported 1 purchase order. 1 document was already imported and skipped. Check skipped purchase order costs in Supplier POs.',
+    );
+    expect(defaultProps.onSuccess).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Close'));
+    expect(defaultProps.onSuccess).toHaveBeenCalledTimes(1);
+    const calls = mocks.rpc.mock.calls.filter(([rpc]) => rpc === 'save_purchase_order');
+    expect(calls).toHaveLength(3);
+    expect((calls[2][1] as { p_po_payload: { bulk_import_vendor_reference: string } })
+      .p_po_payload.bulk_import_vendor_reference).toBe('INV-302.pdf');
+  });
+
+  it('ignores a late recognition result after selecting different files', async () => {
+    let finish!: (result: unknown) => void;
+    mocks.processDocumentWithOCR.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    render(<BulkPOImport {...defaultProps} />);
+    const upload = (name: string) => fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['test'], name, { type: 'application/pdf' })] },
+    });
+    upload('EARLIER.pdf');
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    upload('CURRENT.pdf');
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    expect(await screen.findByDisplayValue('CURRENT.pdf')).toBeInTheDocument();
+    await act(async () => { finish({ success: false, error: 'old result' }); });
+    expect(screen.getByDisplayValue('CURRENT.pdf')).toBeInTheDocument();
+    expect(screen.queryByText('EARLIER.pdf')).not.toBeInTheDocument();
+  });
+
+  it.each(['timeout', 'gateway timeout', 'rate limit', 'incomplete receipt'])('retries the same document after %s', async problem => {
+    if (problem === 'timeout') {
+      mocks.rpc.mockImplementationOnce(() => new Promise(resolve => {
+        const signal = mocks.abortSignal.mock.calls[0][0] as AbortSignal;
+        signal.addEventListener('abort', () => resolve({ status: 0, error: { message: 'Timed out' }, data: null }));
+      }));
+    } else {
+      mocks.rpc.mockResolvedValueOnce(problem === 'gateway timeout' || problem === 'rate limit'
+        ? { status: problem === 'rate limit' ? 429 : 504, error: { message: 'Gateway timeout' }, data: null }
+        : { data: { po_number: 'PO-1001' }, error: null });
+    }
+    // Let the catalog resolve before matching these files.
+    await act(async () => { render(<BulkPOImport {...defaultProps} />); });
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'RETRY.pdf', { type: 'application/pdf' }), new File(['next'], 'NEXT.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 2 files/i }));
+    const submit = await screen.findByRole('button', { name: /import 2 pos/i });
+    const timer = vi.spyOn(globalThis, 'setTimeout');
+    fireEvent.click(submit);
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledTimes(1));
+    const deadline = timer.mock.calls.find(([, ms]) => ms === 60_000);
+    timer.mockRestore();
+    if (problem === 'timeout') {
+      expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled();
+      await act(async () => { (deadline![0] as () => void)(); });
+    }
+    expect(await screen.findByRole('alert')).toHaveTextContent('Save unconfirmed');
+    expect(mocks.abortSignal).toHaveBeenCalledWith(expect.any(AbortSignal));
+    const ref = screen.getByDisplayValue('RETRY.pdf');
+    expect(ref).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Choose Different Files' })).toBeDisabled();
+    expect(screen.getByDisplayValue('NEXT.pdf')).toBeEnabled();
+    expect(mocks.rpc).toHaveBeenCalledTimes(1);
+    fireEvent.change(ref, { target: { value: 'REKEYED' } });
+    expect(ref).toHaveValue('RETRY.pdf');
+    expect(screen.queryByText('Save confirmed')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /import 2 pos/i }));
+    expect(await screen.findByText('Import Complete')).toBeInTheDocument();
+    expect(defaultProps.onSuccess).not.toHaveBeenCalled();
+    expect(mocks.rpc).toHaveBeenCalledTimes(3);
+    expect(mocks.rpc.mock.calls[0][1]).toEqual(mocks.rpc.mock.calls[1][1]);
+  });
+
+  it('asks the list to find the unconfirmed reference on close', async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: null, status: 429, error: { message: 'Rate limited' } });
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'LOST.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('ask an admin');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(mocks.rpc).toHaveBeenCalledWith('save_purchase_order', expect.objectContaining({
+      p_po_payload: expect.objectContaining({ notes: expect.stringContaining('\nVendor ref: LOST.pdf') }),
+    }));
+    expect(defaultProps.onSuccess).toHaveBeenCalledWith([{ vendor: 'Vendor A', reference: 'LOST.pdf' }]);
+  });
+
+  it('keeps both uncertain references after an earlier order loses its reply on retry', async () => {
+    const timeout = { data: null, status: 504, error: { message: 'Timeout' } };
+    mocks.rpc.mockResolvedValueOnce({ data: null, status: 400, error: { code: '23514', message: 'Invalid line' } })
+      .mockResolvedValueOnce(timeout).mockResolvedValueOnce(timeout);
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: ['A.pdf', 'B.pdf'].map(name => new File(['order'], name, { type: 'application/pdf' })) },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 2 files/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /import 2 pos/i }));
+    await screen.findByRole('alert');
+    fireEvent.click(screen.getByRole('button', { name: /import 2 pos/i }));
+    await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(defaultProps.onSuccess).toHaveBeenCalledWith([
+      { vendor: 'Vendor A', reference: 'A.pdf' }, { vendor: 'Vendor A', reference: 'B.pdf' },
+    ]);
+  });
+
+  it('blocks retry with different cost permissions after a lost reply', async () => {
+    mocks.role = 'sales_rep';
+    mocks.rpc.mockResolvedValueOnce({ data: null, status: 504, error: { message: 'Timeout' } });
+    const view = render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'UNCERTAIN.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Save unconfirmed');
+    mocks.role = 'admin';
+    view.rerender(<BulkPOImport {...defaultProps} />);
+    expect(await screen.findByText(/access changed/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Import 1 PO/i })).toBeDisabled();
+    expect(mocks.rpc).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(defaultProps.onSuccess).toHaveBeenCalledWith([{ vendor: 'Vendor A', reference: 'UNCERTAIN.pdf' }]);
+  });
+
+  it.each([[403, '42501'], [404, 'PGRST202']])('keeps a first refusal %i editable and refreshes after closing', async (status, code) => {
+    mocks.rpc.mockResolvedValueOnce({ data: null, status, error: { code, message: 'Not allowed' } });
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'DENIED.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/failed/i)));
+    expect(screen.getByDisplayValue('DENIED.pdf')).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(defaultProps.onSuccess).toHaveBeenCalledWith([]);
+  });
+
+  it('offers to correct the unit after a lost reply followed by a definite unit refusal', async () => {
+    mocks.rpc.mockResolvedValueOnce({ data: null, status: 400, error: { message: 'No confirmation' } })
+      .mockResolvedValueOnce({ data: null, status: 400, error: { code: '23514', message: 'LINE_UNIT_NOT_STOCK_UNIT: Enter the quantity in cases.' } });
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'CASE.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Save unconfirmed');
+    expect(screen.getByDisplayValue('GAL')).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /import 1 po/i }));
+    await waitFor(() => expect(screen.getByDisplayValue('GAL')).toBeEnabled());
+    expect(mocks.toast).toHaveBeenCalledWith('error', 'CASE.pdf: Nothing was saved. Enter the quantity in cases.');
+    expect(mocks.rpc.mock.calls[0][1]).toEqual(mocks.rpc.mock.calls[1][1]);
+  });
+
+  it('shows cumulative counts when a failed row becomes a duplicate on retry', async () => {
+    let saveCalls = 0;
+    mocks.rpc.mockImplementation(async (name: string) => {
+      if (name !== 'save_purchase_order') throw new Error(`Unexpected RPC: ${name}`);
+      saveCalls++;
+      if (saveCalls === 1) return { data: { po_id: 'po-401', status: 'saved', po_number: 'PO-1001' }, error: null };
+      if (saveCalls === 2) return { data: null, status: 400, error: { code: '23514', message: 'Invalid order' } };
+      return { data: { po_id: 'po-existing', status: 'already_imported', po_number: 'PO-1002' }, error: null };
+    });
+
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: {
+        files: [
+          new File(['one'], 'INV-401.pdf', { type: 'application/pdf' }),
+          new File(['two'], 'INV-402.pdf', { type: 'application/pdf' }),
+        ],
+      },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 2 files/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /import 2 pos/i }));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(
+      'error',
+      expect.stringMatching(/1 purchase order failed/i),
+    ));
+
+    fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
+    await waitFor(() => expect(screen.getByText('Import Complete')).toBeInTheDocument());
+    expect(screen.getByText('Successfully imported: 1 purchase order')).toBeInTheDocument();
+    expect(screen.getByText('Already imported and skipped: 1')).toBeInTheDocument();
+    expect(mocks.toast).toHaveBeenCalledWith(
+      'info',
+      'This batch includes 1 purchase order and 1 already imported document. Check skipped purchase order costs in Supplier POs.',
+    );
+    expect(defaultProps.onSuccess).not.toHaveBeenCalled();
+  });
+
+  it('keeps submitted rows unchanged while saving and locks only rows confirmed in this session', async () => {
+    let resolveFirstSave!: (result: {
+      data: { po_id: string; status: 'saved'; po_number: string };
+      error: null;
+    }) => void;
+    let saveCalls = 0;
+    mocks.rpc.mockImplementation(async (name: string) => {
+      if (name !== 'save_purchase_order') throw new Error(`Unexpected RPC: ${name}`);
+      saveCalls++;
+      if (saveCalls === 1) {
+        return new Promise((resolve) => { resolveFirstSave = resolve; });
+      }
+      if (saveCalls === 2) return { data: null, status: 400, error: { code: '23514', message: 'Invalid order' } };
+      return { data: { po_id: 'po-202', status: 'saved', po_number: 'PO-1002' }, error: null };
+    });
+
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: {
+        files: [
+          new File(['one'], 'INV-201.pdf', { type: 'application/pdf' }),
+          new File(['two'], 'INV-202.pdf', { type: 'application/pdf' }),
+        ],
+      },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 2 files/i }));
+    const importButton = await screen.findByRole('button', { name: /import 2 pos/i });
+    act(() => {
+      fireEvent.click(importButton);
+      fireEvent.click(importButton);
+    });
+
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledTimes(1));
+    expect(saveCalls).toBe(1);
+    const quantities = screen.getAllByRole('spinbutton')
+      .filter((input) => (input as HTMLInputElement).value === '2');
+    expect(quantities).toHaveLength(2);
+    expect(quantities[1]).toBeDisabled();
+    fireEvent.change(quantities[1], { target: { value: '27' } });
+    const close = screen.getByRole('button', { name: 'Close' });
+    expect(close).toBeDisabled();
+    fireEvent.click(close);
+    fireEvent.click(screen.getByRole('dialog').querySelector(':scope > [aria-hidden="true"]')!);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(defaultProps.onClose).not.toHaveBeenCalled();
+    expect((screen.getAllByRole('spinbutton').filter(
+      (input) => (input as HTMLInputElement).value === '2',
+    )[1] as HTMLInputElement).value).toBe('2');
+    const firstCall = mocks.rpc.mock.calls.find(([rpc]) => rpc === 'save_purchase_order')!;
+    const firstArgs = firstCall[1] as { p_items: Array<{ quantity_ordered: number }> };
+    expect(firstArgs.p_items[0].quantity_ordered).toBe(2);
+
+    await act(async () => {
+      resolveFirstSave({
+        data: { po_id: 'po-201', status: 'saved', po_number: 'PO-1001' },
+        error: null,
+      });
+    });
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(
+      'error',
+      expect.stringMatching(/1 purchase order failed/i),
+    ));
+
+    await waitFor(() => expect(screen.getByDisplayValue('INV-201.pdf')).toBeDisabled());
+    await waitFor(() => expect(screen.getByDisplayValue('INV-202.pdf')).toBeEnabled());
+    expect(screen.getByText('Save confirmed')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /import 1 po .*1 item/i })).toBeEnabled();
+    const saveArgs = mocks.rpc.mock.calls
+      .filter(([rpc]) => rpc === 'save_purchase_order')
+      .map(([, args]) => args as { p_items: Array<{ quantity_ordered: number }> });
+    expect(saveArgs).toHaveLength(2);
+    expect(saveArgs[1].p_items[0].quantity_ordered).toBe(2);
+    const refs = screen.getAllByPlaceholderText('Reference #...');
+    fireEvent.change(refs[1], { target: { value: 'INV-201.pdf' } });
+    expect(screen.getAllByDisplayValue('INV-201.pdf')).toHaveLength(2);
+    fireEvent.change(refs[1], { target: { value: 'INV-202.pdf' } });
+    const retryQuantity = screen.getAllByRole('spinbutton')
+      .filter((input) => (input as HTMLInputElement).value === '2')[1];
+    fireEvent.change(retryQuantity, { target: { value: '5' } });
+    fireEvent.change(screen.getAllByDisplayValue('10').find(input => !(input as HTMLInputElement).closest('fieldset')?.disabled)!, { target: { value: '4' } });
+    fireEvent.click(screen.getByRole('button', { name: /import 1 po/i }));
+    await waitFor(() => expect(screen.getByText('Import Complete')).toBeInTheDocument());
+    expect(screen.getByText('Successfully imported: 2 purchase orders')).toBeInTheDocument();
+    expect(saveCalls).toBe(3);
+    const retryArgs = mocks.rpc.mock.calls.filter(([rpc]) => rpc === 'save_purchase_order')
+      .map(([, args]) => args as { p_po_payload: { bulk_import_vendor_reference: string }; p_items: Array<{ quantity_ordered: number }> });
+    expect(retryArgs[2].p_po_payload.bulk_import_vendor_reference).toBe('INV-202.pdf');
+    expect(retryArgs[2].p_items[0].quantity_ordered).toBe(5);
+    expect(screen.queryByText(/Already imported and skipped:/)).not.toBeInTheDocument();
+    expect(mocks.toast).not.toHaveBeenCalledWith('info', expect.stringContaining('check them in Supplier POs'));
   });
 
   it('explains a changed-content conflict instead of showing only a generic failure', async () => {
