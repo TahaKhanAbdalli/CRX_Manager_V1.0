@@ -95,7 +95,7 @@ import { warnIfOverCreditLimit } from '../lib/creditLimit';
 import { sendOrderConfirmedEmail } from '../lib/orderConfirmedEmail';
 import { trackBusinessEvent } from '../lib/metrics';
 import { localDatePlusDays, localToday, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
-import { computeSeason, seasonEndDate } from '../utils/season';
+import { computeSeason, quoteSeasonEnd } from '../utils/season';
 import { loadQuoteValidDays, pickedExpiryStart, loadTimingWindows, timingWindowStart, type BookingTiming, type BookingConfidence, type TimingWindows } from '../lib/appSettingDefaults';
 import Select from '../components/ui/Select';
 import { downloadQuotePdf, generateQuotePdf } from '../lib/quotePdf';
@@ -772,7 +772,29 @@ export default function QuoteBuilder() {
   // The expiry date the rep picked; null = season end (Mason 2026-10-26/27). The database
   // applies it at each send (20261029100000).
   const [chosenExpiryDate, setChosenExpiryDate] = useState<string | null>(null);
-  const seasonEnd = seasonEndDate(computeSeason(parseLocalDate(todayInBusinessTz())));
+  // The loaded quote's own season (set by rollover), kept with its id so another quote never shows it.
+  // sentExpiry: a sent quote's stored expiry, which its header and PDF show until the next send.
+  const [loadedSeason, setLoadedSeason] = useState<
+    { quoteId: string; season: number | null; sentExpiry: string | null } | null>(null);
+  const loadedExpiry = loadedSeason && loadedSeason.quoteId === id ? loadedSeason : null;
+  // Default expiry = end of the quote's own season, as the send stores it (20270428100000).
+  const seasonEnd = quoteSeasonEnd(loadedExpiry?.season ?? null);
+  // A send stores exactly the date this page works out, so after one the worked-out date is shown.
+  const clearSentExpiry = () => setLoadedSeason((prev) => prev && { ...prev, sentExpiry: null });
+  // The late settings reply below reads the current quote's season end, not the one at mount.
+  const seasonEndRef = useRef(seasonEnd);
+  useEffect(() => { seasonEndRef.current = seasonEnd; }, [seasonEnd]);
+  // Calls only state setters, so the memoized fetchQuote can call it without listing it.
+  const applyLoadedExpiry = (q: Pick<Quote, 'id' | 'season' | 'chosen_expiry_date' | 'status' | 'expires_at'>) => {
+    setChosenExpiryDate(q.chosen_expiry_date ?? null);
+    setLoadedSeason({
+      // Only an issued quote (not a draft or an unsent revision) with no pick: then the stored date is the season
+      // end its last send set, and any later send stores that date or a later one. A pick shows itself.
+      quoteId: q.id,
+      season: q.season ?? null,
+      sentExpiry: ['draft', 'revised'].includes(q.status) || q.chosen_expiry_date ? null : q.expires_at || null,
+    });
+  };
   // Settings "Default Quote Valid Days": where "Pick a date" starts (null = season end).
   const [quoteValidDays, setQuoteValidDays] = useState<number | null>(null);
   // Set when "Pick a date" is chosen before the setting arrives, so the start is redone once it does.
@@ -786,7 +808,7 @@ export default function QuoteBuilder() {
       setQuoteValidDays(days);
       if (pickedBeforeValidDaysRef.current) {
         pickedBeforeValidDaysRef.current = false;
-        setChosenExpiryDate((current) => (current === null ? null : pickedExpiryStart(todayInBusinessTz(), days, seasonEndDate(computeSeason(parseLocalDate(todayInBusinessTz()))))));
+        setChosenExpiryDate((current) => (current === null ? null : pickedExpiryStart(todayInBusinessTz(), days, seasonEndRef.current)));
       }
     });
     return () => { cancelled = true; };
@@ -830,6 +852,11 @@ export default function QuoteBuilder() {
   // Only a new quote allocates a number; an existing quote's number arrives with its row.
   const [quoteNumberLoading, setQuoteNumberLoading] = useState(!id);
   const [status, setStatus] = useState<QuoteStatus>('draft');
+  // Header and PDF: a picked date, else what an issued quote's last send stored, else what the next send will
+  // store. A revision in progress (Revise quote, no reload) prints what its next send stores.
+  const shownExpiry = chosenExpiryDate
+    ?? (['draft', 'revised'].includes(status) ? null : loadedExpiry?.sentExpiry)
+    ?? seasonEnd;
   const [quoteId, setQuoteId] = useState<string | null>(id || null);
   // The saved quote whose snapshot is on screen. `quoteId` starts as the URL's id
   // before anything loads, so it cannot tell a loaded quote from a failed first load.
@@ -1841,7 +1868,7 @@ export default function QuoteBuilder() {
       : null);
     setPricingTier({ tier: q.tier, appliedTierCustomerId: loadedCustomer?.id === q.customer_id ? q.customer_id : null });
     pickedBeforeValidDaysRef.current = false;
-    setChosenExpiryDate(q.chosen_expiry_date ?? null);
+    applyLoadedExpiry(q);
     setHeaderNotes(q.header_notes || '');
     setFooterNotes(q.footer_notes || '');
     setStatus(q.status);
@@ -3633,7 +3660,7 @@ export default function QuoteBuilder() {
     customer_address: selectedCustomer?.billing_address || undefined,
     sales_rep_name: profile?.full_name || 'Sales Rep',
     created_at: dates?.created_at ?? new Date().toISOString(),
-    expires_at: dates?.expires_at ?? parseLocalDate(chosenExpiryDate ?? seasonEnd).toISOString(),
+    expires_at: dates?.expires_at ?? parseLocalDate(shownExpiry).toISOString(),
     tier,
     header_notes: headerNotes || undefined,
     footer_notes: footerNotes || undefined,
@@ -3995,6 +4022,7 @@ export default function QuoteBuilder() {
       if (freezeErr) throw freezeErr;
       const freezeResult = freezeVer;
       setStatus('sent');
+      clearSentExpiry();
       const rowVersionConfirmed = await refreshQuoteRowVersionAfterMutation(
         quoteId,
         previousRowVersion,
@@ -4114,6 +4142,7 @@ export default function QuoteBuilder() {
       // even if the follow-up version read fails; that condition clears the
       // local token and tells the operator to refresh instead of faking failure.
       setStatus('sent');
+      clearSentExpiry();
       const rowVersionConfirmed = await refreshQuoteRowVersionAfterMutation(
         savedId,
         previousRowVersion,
@@ -5452,7 +5481,7 @@ export default function QuoteBuilder() {
   const subline = [
     selectedCustomer?.farm_name,
     `Tier ${tier}`,
-    `Expires ${parseLocalDate(chosenExpiryDate ?? seasonEnd).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`,
+    `Expires ${parseLocalDate(shownExpiry).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`,
   ].filter(Boolean).join(' · ');
   const title = isEditing ? (quoteNumber || 'Quote') : 'New quote';
   // Summary strip: the totals memo and the booking settlement, as the Totals and Settlement cards show them.

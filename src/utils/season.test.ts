@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from './season';
+import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates, quoteSeasonEnd } from './season';
 
 describe('computeSeason', () => {
   it('returns next year for Oct-Dec (season = end-year)', () => {
@@ -77,6 +77,17 @@ describe('computeSeason with no date uses the Chicago date (KI-18)', () => {
   it('getSeasonDates() follows the same Chicago date', () => {
     vi.useFakeTimers(); vi.setSystemTime(new Date('2026-10-01T01:30:00Z')); // Sep 30, 8:30 PM CDT
     expect(getSeasonDates()).toEqual({ start: '2025-10-01', end: '2026-09-30' });
+  });
+});
+
+describe('quoteSeasonEnd: a quote expires at the end of its own season', () => {
+  it('a quote rolled over to a later season runs to that season end', () => {
+    expect(quoteSeasonEnd(2028, '2026-12-13')).toBe('2028-09-30');
+  });
+  it('no season, or an earlier one, uses the end of today\'s season', () => {
+    expect(quoteSeasonEnd(null, '2026-12-13')).toBe('2027-09-30');
+    expect(quoteSeasonEnd(2026, '2026-12-13')).toBe('2027-09-30');
+    expect(quoteSeasonEnd(2027, '2026-10-01')).toBe('2027-09-30');
   });
 });
 
