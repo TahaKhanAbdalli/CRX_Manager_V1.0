@@ -295,6 +295,39 @@ Chosen 2026-11-02. Label-left rows, a Save per sub-part, Cream Shadow section ba
 - **Don't** use monospace for money, full-width colour banners on PDFs, or the two-tone accent word on card titles: it is for the page title only.
 - **Don't** use a lone spinner in the middle of a page for loading, or "OK" as a confirm button label.
 
+### Looks generated: avoid
+CRX should read as a working ag-chem operations tool, not a template. These habits make a screen look machine-made. Unless a line says it is a ban, a rule elsewhere in this file can still call for one of them on purpose; without such a rule, rewrite the element.
+
+**Layout**
+- **Don't** build a page from rows of same-size cards, each with an icon, a title and a sentence. Use `SectionCard` bands, label-left rows, `DataTable` and plain spacing. A card inside a card is never right.
+- **Don't** open a page with big-number tiles (a large figure, a small label, an accent color) unless the person acts on that number there. Put figures in the table or beside the record they belong to.
+- **Don't** put a small all-caps label above a heading. The `PhoneHeader` record number is the one exception: it is data, not decoration.
+- **Don't** number sections "01, 02, 03" unless the order is a real sequence the person follows.
+- **Don't** open a modal for work that needs neither an interruption nor a protected focus; edit in place or on the page.
+
+**Surfaces**
+- **Ban:** gradient backgrounds or gradient text. Use size and weight.
+- **Don't** blur behind something as decoration. Blur only behind an overlay that needs it (a modal backdrop, a bar pinned over scrolling content).
+- **Don't** put a colored bar down one side of a box. The two allowed uses are the phone attention row (amber, 4px) and the `Toast` left edge. Elsewhere use a full border, a tint or a leading icon.
+- **Don't** add shadows to make things look designed. Cards use `shadow-card`; `shadow-lg` is only for things that float (menus, popovers, toasts, modals). No colored glows.
+- **Ban:** emoji or symbol characters (⚠ ✓ 💡 🎉) as icons. Use a Lucide icon with a text label.
+- **Don't** use purple, violet or indigo as decoration. Violet is only the "Revised" quote status.
+- **Don't** use monospace to look technical. It is for codes a person must copy exactly, never for money or labels.
+- **Don't** put gray text on a colored fill. Use a darker shade of that fill's color.
+
+**Words**
+- **Do** use the business's own words ("Load-Out Board", "gallons", "Closed short"). Buttons name the action and the thing ("Save invoice"); errors say what went wrong and how to fix it.
+- **Don't** cheer or apologize ("Awesome!", "Oops", "🎉"), and don't add a subtitle that only restates the page title.
+- **Don't** show placeholder data in mockups, previews or empty-state examples ("Lorem ipsum", "John Doe", "Acme", $1,000.00). Use realistic product names, units, acres and amounts.
+
+**Motion and spacing**
+- **Don't** fade or slide content in as the page scrolls, stagger card entrances, or animate icons for decoration. Motion only answers an action: a press, a menu opening, a toast arriving.
+- **Don't** space everything the same. Keep items inside a group close, leave more room between groups, and leave more room above a heading than below it.
+
+**Check:** cover the logo. Does the screen still read as a tool for selling, delivering and billing farm chemicals, and could a driver or office user do the task from it at a glance? If it reads as a generic dashboard template, rework it.
+
+These rules are CRX's own wording, drawn from the principles in Impeccable (`pbakaus/impeccable`, Apache-2.0), Taste Skill (`Leonxlnx/taste-skill`, MIT) and UI UX Pro Max (`nextlevelbuilder/ui-ux-pro-max-skill`, MIT). Their audits (for example Impeccable's `/impeccable audit` and `critique`) can check screens against this file.
+
 ### Known drift (do not copy; fix only when a task touches it)
 - About 57 files use raw Tailwind `green-*` / `emerald-*` classes where crx-green is meant.
 - About a dozen component and page files type hex colours directly, mostly maps and charts.
@@ -302,3 +335,4 @@ Chosen 2026-11-02. Label-left rows, a Save per sub-part, Cream Shadow section ba
 - Map layers (Mapbox paint in `src/components/map/` and `src/components/fields/ImportPreviewMap.tsx`) need literal hex colours. They sit on dark satellite imagery, so they repeat crx-green-on-dark (#28A26A), not crx-green, and must change with that token.
 - The Dispatch Board is a full dark screen (slate/gray), an exception to the light theme kept for outdoor and in-cab use. Field View and the driver screens (My Deliveries and the driver delivery screen) moved to style D on 2026-11-04: a dark `nav-dark` header band over a light page.
 - The phone bottom nav uses 10px labels; don't use text that small elsewhere.
+- "Looks generated" drift, counted 2026-12-13: emoji or symbol characters used as icons in 8 places; a side bar on a box in 15 files (some are the allowed attention rows and `Toast`); decorative-looking `backdrop-blur` in 11 files (some are allowed overlays); purple, violet or indigo in 18 files (the "Revised" quote status is allowed). Check each before changing it.
