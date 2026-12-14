@@ -95,6 +95,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* auto-save saved drafts every 30 s; keep an edit typed after a new quote's first Save (PR 6, #3285, #3672) (#3799)
 * Crop program import: keep acres exact and confirm refreshed prices (#3802)
 * show available prepayment on PDF, email and reminders (#3629, screens 2 of 2) (#3752)
 * Supplier PO import — distinguish order quantities from package sizes (#3781)
