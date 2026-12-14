@@ -63,6 +63,7 @@ Releases of CRX Manager, newest first.
 * show product cost age on phone cards (#3345)
 
 #### 🧹 Refactors & Chore
+* add 'Looks generated: avoid' rules to DESIGN.md (#3808)
 * quote upgrades ledger - PR 3a #3656 merged (cycle 16) (#3785)
 * quote upgrades ledger - PR 5 #3740 merged (cycle 15) (#3770)
 * quote upgrades ledger - #3662 follow-up merged (cycle 13) (#3747)
@@ -95,6 +96,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* Keep Settings user edits current and clarify interrupted password recovery (#3803)
 * Fix CodeQL false positive blocking v0.4.0: New Order finished-sale marker (#3766) (#3814)
 * auto-save saved drafts every 30 s; keep an edit typed after a new quote's first Save (PR 6, #3285, #3672) (#3799)
 * Crop program import: keep acres exact and confirm refreshed prices (#3802)
