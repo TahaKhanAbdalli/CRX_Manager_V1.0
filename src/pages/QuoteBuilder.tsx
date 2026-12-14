@@ -4306,6 +4306,8 @@ export default function QuoteBuilder() {
     const sec = sections.find((s) => s._key === sectionKey);
     if (!sec || !quoteId || !profile) return;
     if (autoSaveInFlightRef.current !== null && autoSaveInFlightRef.current === id) { toast('warning', AUTO_SAVE_BUSY); return; }
+    // #3816 (Mason, 2026-12-14): the job copies the SAVED quantities and field, so refuse while the screen shows unsaved edits.
+    if (isDirty) { toast('warning', 'You have unsaved changes. Save the quote before scheduling a job.'); return; }
     // A section with no saved id (new, or re-created by a save whose reply had no section map) cannot be named.
     if (!sec.id) {
       toast('error', 'This section is not saved yet. Save the quote, then reload it if this message comes back, before scheduling a job from it.');
@@ -6400,7 +6402,7 @@ export default function QuoteBuilder() {
                   </button>
                 )}
                 {canScheduleJobs && quoteId && sec.items.length > 0 && !(sec.id && sectionJobs[sec.id]) && (
-                  <Button variant="ghost" size="sm" icon={<CalendarClock className="w-3.5 h-3.5" />} showChevron={false} onClick={() => sec.id && currentStatus === 'draft' ? setConfirmDraftScheduleKey(sec._key) : handleScheduleJob(sec._key)} loading={schedulingJobSectionKey === sec._key} className="min-h-11 md:min-h-10">
+                  <Button variant="ghost" size="sm" icon={<CalendarClock className="w-3.5 h-3.5" />} showChevron={false} onClick={() => sec.id && currentStatus === 'draft' && !isDirty ? setConfirmDraftScheduleKey(sec._key) : handleScheduleJob(sec._key)} loading={schedulingJobSectionKey === sec._key} className="min-h-11 md:min-h-10">
                     Schedule job
                   </Button>
                 )}
