@@ -17,7 +17,6 @@ import {
   purchaseOrderCentsToDollars,
   purchaseOrderLineTotalCents,
   purchaseOrderUnitCostCents,
-  isWholeCentPurchaseOrderCost,
 } from '../../lib/purchaseOrderMoney';
 import { isWholeCentDollarInput, MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../../lib/parseCents';
 import { PRODUCT_COLUMNS, withAdminCosts } from '../../lib/costFields';
@@ -47,10 +46,11 @@ interface ParsedPOItem {
   matched_product: Product | null;
   match_confidence: number;
   quantity_ordered: number;
-  unit_cost: number;
   // What the admin typed, kept because a number can silently shorten an over-precise
   // entry (10.0000000000000001 becomes 10); the text is what gets checked.
-  unit_cost_text?: string;
+  unit_cost_text: string;
+  extended_total_text?: string | null;
+  reference_amount?: string;
   unit_size: string;
   notes: string;
 }
@@ -64,6 +64,8 @@ interface ParsedPO {
   invoice_number: string;
   invoice_date: string;
   items: ParsedPOItem[];
+  expectedCents?: string;
+  removedLine?: boolean;
   raw_text: string;
   parse_errors: string[];
   expanded: boolean;
@@ -87,19 +89,15 @@ function buildParsedPOIntentKey(po: ParsedPO): string | null {
   return buildBulkPOIntentKey({
     vendorName: po.vendor_name,
     invoiceNumber: po.invoice_number,
+    // Identity is vendor + reference. Never calculate cents from unresolved prices.
     invoiceDate: po.invoice_date,
-    items: po.items.map((item) => ({
-      productId: item.matched_product?.id ?? null,
-      quantityOrdered: item.quantity_ordered,
-      unitCostCents: unitCostCentsOf(item),
-      unitSize: item.unit_size,
-      notes: item.notes,
-    })),
+    items: [],
   });
 }
 
 // Purchase cost must be exact whole cents. OCR can read $10.006 off a vendor
 // document; that is refused for the admin to fix, never rounded (Mason's rule).
+const VERIFIED_COST_MESSAGE = 'Check the supplier document and enter the verified unit cost.';
 const UNIT_COST_REQUIRED_MESSAGE = 'Enter a unit cost (type 0 for no cost).';
 const UNIT_COST_NEGATIVE_MESSAGE = 'Unit cost cannot be negative.';
 const UNIT_COST_TOO_LARGE_MESSAGE = 'This unit cost is too large to save exactly.';
@@ -107,22 +105,26 @@ const UNIT_COST_TOO_LARGE_MESSAGE = 'This unit cost is too large to save exactly
 // Why this line's cost cannot be saved, or null when it can. A cleared box is
 // missing, not $0: clearing a refused OCR cost must not import it at zero.
 function unitCostError(item: ParsedPOItem): string | null {
-  if (item.unit_cost_text !== undefined) {
-    const typed = item.unit_cost_text.trim();
-    if (!typed) return UNIT_COST_REQUIRED_MESSAGE;
-    if (typed.startsWith('-')) return UNIT_COST_NEGATIVE_MESSAGE;
-    if (!isWholeCentDollarInput(typed)) return MONEY_PRECISION_MESSAGE;
-    // save_purchase_order receives dollars beside cents and refuses a pair that disagree
-    // (PO_UNIT_COST_CENTS_MISMATCH), so an amount whose dollar number cannot carry its exact
-    // cents (from about $90 billion up, e.g. 90071992547409.91) is refused here, not at save.
-    const typedCents = parseDollarsToCents(typed);
-    if (typedCents === null
-      || purchaseOrderUnitCostCents(purchaseOrderCentsToDollars(typedCents)) !== typedCents) {
-      return UNIT_COST_TOO_LARGE_MESSAGE;
+  const typed = item.unit_cost_text.trim();
+  if (!typed && item.reference_amount) return VERIFIED_COST_MESSAGE;
+  if (!typed) return UNIT_COST_REQUIRED_MESSAGE;
+  if (typed.startsWith('-')) return UNIT_COST_NEGATIVE_MESSAGE;
+  if (!isWholeCentDollarInput(typed)) return MONEY_PRECISION_MESSAGE;
+  // save_purchase_order receives dollars beside cents and refuses a pair that disagree
+  // (PO_UNIT_COST_CENTS_MISMATCH), so an amount whose dollar number cannot carry its exact
+  // cents (from about $90 billion up, e.g. 90071992547409.91) is refused here, not at save.
+  const typedCents = parseDollarsToCents(typed);
+  if (typedCents === null
+    || purchaseOrderUnitCostCents(purchaseOrderCentsToDollars(typedCents)) !== typedCents) {
+    return UNIT_COST_TOO_LARGE_MESSAGE;
+  }
+  if (item.extended_total_text != null) {
+    const total = parseDollarsToCents(item.extended_total_text);
+    if (total === null || purchaseOrderLineTotalCents(item.quantity_ordered, purchaseOrderCentsToDollars(typedCents)) !== total) {
+      return 'The quantity and unit cost do not match the supplier line total. Check the original or enter this PO manually.';
     }
   }
-  if (item.unit_cost < 0) return UNIT_COST_NEGATIVE_MESSAGE;
-  return isWholeCentPurchaseOrderCost(item.unit_cost) ? null : MONEY_PRECISION_MESSAGE;
+  return null;
 }
 
 function hasWholeCentUnitCost(item: ParsedPOItem): boolean {
@@ -133,11 +135,9 @@ function hasWholeCentUnitCost(item: ParsedPOItem): boolean {
 // binary float; unitCostError has already refused any text that is not a plain amount with at
 // most two decimals whose cents its dollar number carries exactly.
 function unitCostCentsOf(item: ParsedPOItem): number {
-  if (item.unit_cost_text !== undefined) {
-    const typedCents = parseDollarsToCents(item.unit_cost_text.trim());
-    if (typedCents !== null) return typedCents;
-  }
-  return purchaseOrderUnitCostCents(item.unit_cost);
+  const cents = parseDollarsToCents(item.unit_cost_text.trim());
+  if (cents === null) throw new Error(MONEY_PRECISION_MESSAGE);
+  return cents;
 }
 
 // Only a matched, positive-quantity line is saved, so only its cost can block the PO.
@@ -145,8 +145,21 @@ function costBlocksImport(item: ParsedPOItem): boolean {
   return Boolean(item.matched_product) && item.quantity_ordered > 0 && !hasWholeCentUnitCost(item);
 }
 
+function supplierSubtotalError(po: ParsedPO): string | null {
+  if (po.expectedCents == null || po.items.some(item => !hasWholeCentUnitCost(item))) return null;
+  let subtotal = 0n;
+  for (const item of po.items) {
+    const line = purchaseOrderLineTotalCents(item.quantity_ordered, purchaseOrderCentsToDollars(unitCostCentsOf(item)));
+    if (!Number.isSafeInteger(line)) return UNIT_COST_TOO_LARGE_MESSAGE;
+    subtotal += BigInt(line);
+  }
+  if (subtotal.toString() === po.expectedCents) return null;
+  if (po.removedLine) return 'After removing a line this order no longer matches the supplier subtotal. Check the original and enter this PO manually.';
+  return 'The items do not match the supplier subtotal. Check every line against the original or enter this order manually.';
+}
+
 function savedLinesHaveWholeCentCosts(po: ParsedPO): boolean {
-  return !po.items.some(costBlocksImport);
+  return !po.items.some(costBlocksImport) && !supplierSubtotalError(po);
 }
 
 function fuzzyMatchProductWithScore(
@@ -186,10 +199,14 @@ async function parseWithVisionOCR(
     vendor_name?: string;
     invoice_number?: string;
     invoice_date?: string;
+    expectedCents?: string;
     items?: Array<{
       product_name: string;
       quantity: number;
-      unit_cost: number;
+      unit_cost?: number;
+      extended_total_text?: string | null;
+      unit_cost_text?: string;
+      hasTotal?: boolean;
       unit_size?: string;
     }>;
   };
@@ -203,12 +220,19 @@ async function parseWithVisionOCR(
   // Map OCR items to ParsedPOItem with local fuzzy matching against product catalog
   const items: ParsedPOItem[] = (data.items || []).map((ocrItem) => {
     const { product, score } = fuzzyMatchProductWithScore(ocrItem.product_name, products);
+    const price = ocrItem.unit_cost_text;
+    const total = ocrItem.extended_total_text;
+    const checked = ocrItem.hasTotal === true && typeof total === 'string' && isWholeCentDollarInput(total)
+      && typeof price === 'string' && /^\d+(?:\.\d+)?$/.test(price);
     return {
       extracted_name: ocrItem.product_name,
       matched_product: product,
       match_confidence: score,
       quantity_ordered: ocrItem.quantity || 0,
-      unit_cost: ocrItem.unit_cost || 0,
+      // Never prefill a lone amount. It may be the extended price.
+      unit_cost_text: checked ? price : '',
+      reference_amount: checked ? undefined : (price || String(ocrItem.unit_cost ?? '')).replace(/^\$/, ''),
+      extended_total_text: checked ? total : undefined,
       unit_size: ocrItem.unit_size || '',
       notes: '',
     };
@@ -225,6 +249,7 @@ async function parseWithVisionOCR(
     // would change the durable duplicate-protection key on a later re-import.
     invoice_date: data.invoice_date || '',
     items,
+    expectedCents: data.expectedCents,
     raw_text: result.raw_text,
     parse_errors,
     expanded: true,
@@ -232,6 +257,40 @@ async function parseWithVisionOCR(
 }
 
 // ---------- component ----------
+
+function ImportUnitCost({ item, id, onChange }: {
+  item: ParsedPOItem;
+  id: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <td className="px-3 py-2">
+      <input
+        type="number"
+        value={item.unit_cost_text}
+        onChange={e => onChange(e.target.value)}
+        min="0"
+        step="0.01"
+        aria-label={`Unit cost for ${item.matched_product?.product_name ?? item.extracted_name}`}
+        aria-invalid={costBlocksImport(item)}
+        aria-describedby={[item.reference_amount && `${id}-reference`, costBlocksImport(item) && `${id}-cost-error`].filter(Boolean).join(' ') || undefined}
+        className={`w-full px-2 py-1 text-sm border rounded-lg focus:outline-none focus:ring-1 focus:ring-crx-green/30 focus:border-crx-green ${
+          costBlocksImport(item) ? 'border-red-400' : 'border-gray-200'
+        }`}
+      />
+      {item.reference_amount && (
+        <p id={`${id}-reference`} className="mt-1 text-xs text-secondary">
+          Supplier amount ${item.reference_amount} (unit or line total unknown)
+        </p>
+      )}
+      {costBlocksImport(item) && (
+        <p id={`${id}-cost-error`} className="mt-1 text-xs text-red-600">
+          {unitCostError(item)}
+        </p>
+      )}
+    </td>
+  );
+}
 
 export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportProps) {
   const { toast } = useToast();
@@ -382,7 +441,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
   const updateItemField = (
     poIdx: number,
     itemIdx: number,
-    field: 'quantity_ordered' | 'unit_cost' | 'unit_cost_text' | 'unit_size' | 'notes',
+    field: 'quantity_ordered' | 'unit_cost_text' | 'unit_size' | 'notes',
     value: string | number,
   ) => {
     setParsedPOs((prev) => {
@@ -404,11 +463,6 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
         ...items[itemIdx],
         matched_product: product,
         match_confidence: 1,
-        // A cost the admin typed (an explicit 0, or a cleared box still to fill) is never replaced by
-        // the catalog cost; only an untouched OCR line without a cost takes it.
-        unit_cost: items[itemIdx].unit_cost_text !== undefined
-          ? items[itemIdx].unit_cost
-          : items[itemIdx].unit_cost || product.current_cost || 0,
         unit_size: items[itemIdx].unit_size || product.unit_size || '',
       };
       copy[poIdx] = { ...copy[poIdx], items };
@@ -423,7 +477,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
       if (!prev) return prev;
       const copy = [...prev];
       const items = copy[poIdx].items.filter((_, i) => i !== itemIdx);
-      copy[poIdx] = { ...copy[poIdx], items };
+      copy[poIdx] = { ...copy[poIdx], removedLine: true, items };
       return copy;
     });
   };
@@ -474,7 +528,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
         }
         // Only an admin sends cost; a rep's import never carries the OCR cost.
         if (isAdmin && !savedLinesHaveWholeCentCosts(po)) {
-          const reason = unitCostError(po.items.find(costBlocksImport)!);
+          const reason = supplierSubtotalError(po) ?? unitCostError(po.items.find(costBlocksImport)!);
           toast('error', `${po.source_file}: fix the unit cost. ${reason}`);
           failedCount++;
           continue;
@@ -755,11 +809,15 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
               {parsedPOs.map((po, poIdx) => {
                 // The total sums every line, so any invalid cost makes it meaningless.
                 const poTotalValid = po.items.every(hasWholeCentUnitCost);
-                const poTotal = purchaseOrderCentsToDollars(po.items.reduce(
+                const poTotal = poTotalValid ? purchaseOrderCentsToDollars(po.items.reduce(
                   (sum, item) => sum + purchaseOrderLineTotalCents(item.quantity_ordered, purchaseOrderCentsToDollars(unitCostCentsOf(item))),
                   0,
-                ));
-                const hasErrors = po.parse_errors.length > 0;
+                )) : 0;
+                const subtotalError = isAdmin ? supplierSubtotalError(po) : null;
+                const needsReview = isAdmin
+                  ? !savedLinesHaveWholeCentCosts(po)
+                  : po.items.some(item => !!item.reference_amount);
+                const hasErrors = po.parse_errors.length > 0 || needsReview;
                 const hasItems = po.items.length > 0;
                 const intentKey = buildParsedPOIntentKey(po);
                 const importedIntent = intentKey
@@ -798,7 +856,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                         <Badge variant="error">Parse Failed</Badge>
                       )}
                       {!alreadyImported && hasErrors && hasItems && (
-                        <Badge variant="warning">Partial</Badge>
+                        <Badge variant="warning">{needsReview ? 'Needs review' : 'Partial'}</Badge>
                       )}
                       {!alreadyImported && !hasErrors && hasItems && (
                         <Badge variant="success">Ready</Badge>
@@ -825,6 +883,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                           </div>
                         )}
                         {/* Parse errors */}
+                        {subtotalError && <p role="alert" className="text-sm text-red-600">{subtotalError}</p>}
                         {po.parse_errors.length > 0 && (
                           <div className="bg-amber-50 border border-amber-200 rounded-lg p-3">
                             <div className="flex items-center justify-between mb-1">
@@ -915,6 +974,9 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                                   <tr key={itemIdx} className="border-b border-gray-50 hover:bg-crx-green-tint transition-colors">
                                     <td className="px-3 py-2">
                                       <span className="text-xs text-secondary">{item.extracted_name}</span>
+                                      {item.reference_amount && (
+                                        <p className="mt-1 text-xs text-amber-800">Check the order quantity against the original. A package size can look like a quantity.</p>
+                                      )}
                                     </td>
                                     <td className="px-3 py-2">
                                       {item.matched_product ? (
@@ -966,29 +1028,11 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                                       />
                                     </td>
                                     {isAdmin && (
-                                    <td className="px-3 py-2">
-                                      <input
-                                        type="number"
-                                        value={item.unit_cost_text || item.unit_cost || ''}
-                                        onChange={(e) => {
-                                          updateItemField(poIdx, itemIdx, 'unit_cost_text', e.target.value);
-                                          updateItemField(poIdx, itemIdx, 'unit_cost', parseFloat(e.target.value) || 0);
-                                        }}
-                                        min="0"
-                                        step="0.01"
-                                        aria-label={`Unit cost for ${item.matched_product?.product_name ?? item.extracted_name}`}
-                                        aria-invalid={costBlocksImport(item)}
-                                        aria-describedby={costBlocksImport(item) ? `po-${poIdx}-item-${itemIdx}-cost-error` : undefined}
-                                        className={`w-full px-2 py-1 text-sm border rounded-lg focus:outline-none focus:ring-1 focus:ring-crx-green/30 focus:border-crx-green ${
-                                          costBlocksImport(item) ? 'border-red-400' : 'border-gray-200'
-                                        }`}
+                                      <ImportUnitCost
+                                        item={item}
+                                        id={`po-${poIdx}-item-${itemIdx}`}
+                                        onChange={value => updateItemField(poIdx, itemIdx, 'unit_cost_text', value)}
                                       />
-                                      {costBlocksImport(item) && (
-                                        <p id={`po-${poIdx}-item-${itemIdx}-cost-error`} className="mt-1 text-xs text-red-600">
-                                          {unitCostError(item)}
-                                        </p>
-                                      )}
-                                    </td>
                                     )}
                                     <td className="px-3 py-2">
                                       <input
