@@ -74,10 +74,12 @@ export async function generateReportPdf(options: ReportPdfOptions) {
   doc.setTextColor(...QUOTE_TEXT);
   const titleLines = doc.splitTextToSize(options.title, colW + 32) as string[];
   titleLines.forEach((line, i) => doc.text(line, pageW / 2, titleY + i * 15, { align: 'center' }));
-  if (options.dateRange?.start) {
+  const { start, end } = options.dateRange ?? {};
+  if (start || end) {
+    const dates = start && end ? `${start} to ${end}` : start ? `From ${start}` : `Through ${end}`;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.25);
-    doc.text(`${options.dateRange.start} to ${options.dateRange.end}`, pageW - margin, y + 9, { align: 'right' });
+    doc.text(dates, pageW - margin, y + 9, { align: 'right' });
   }
   y = Math.max(companyY, titleY + (titleLines.length - 1) * 15);
 

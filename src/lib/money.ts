@@ -53,7 +53,7 @@ export function formatUSD(dollars: number): string {
 // apart. Given the report RPC's whole-cent PostgreSQL numeric invariant, the
 // JSON-decoded number therefore identifies one unique cent value. At and above
 // this boundary, distinct cent values can collapse to the same JS number.
-const MAX_LOSSLESS_WHOLE_CENT_JSON_DOLLARS = 2 ** 46;
+export const MAX_LOSSLESS_WHOLE_CENT_JSON_DOLLARS = 2 ** 46;
 
 /**
  * Format exact decimal dollar text, or a whole-cent JSON number only while its

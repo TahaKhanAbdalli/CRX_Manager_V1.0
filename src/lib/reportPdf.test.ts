@@ -188,6 +188,14 @@ describe('generateReportPdf', () => {
     expect(tableStart).toBeGreaterThan(Number(subtitleCall?.[2]));
   });
 
+  it.each([
+    ['', '2026-10-31', 'Through 2026-10-31'],
+    ['2026-10-01', '', 'From 2026-10-01'],
+  ])('#3680: prints the one-sided date filter %s %s', async (start, end, label) => {
+    await generateReportPdf(makeOptions({ dateRange: { start, end } }));
+    expect(textOnPage(1)).toContain(label);
+  });
+
   it('renders date range when provided', async () => {
     await generateReportPdf(
       makeOptions({ dateRange: { start: '01/01/2026', end: '03/31/2026' } })
