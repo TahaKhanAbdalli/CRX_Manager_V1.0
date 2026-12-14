@@ -18,6 +18,9 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   // M9 (20270301180000): a Prepayment Manager check's amount is locked; a check with an application is not deleted.
   [/^PREPAY_CHECK_AMOUNT_LOCKED\b/, "Nothing was saved. A prepayment check's amount cannot be edited. To correct a mistyped check, delete the whole check and enter it again"],
   [/^PREPAY_OVERPAYMENT_LOCKED\b/, "Nothing was saved. An overpayment's amount comes from its payment, so it cannot be edited or deleted here. To undo it, void the payment"],
+  // #3629: statements show prepayment, so a customer whose stored balance disagrees with its credits cannot be printed.
+  [/^PREPAY_BALANCE_DRIFT\b/, "A customer's stored prepayment balance doesn't match their prepayment credits, so statements can't be produced. Ask an admin to check prepayments"],
+  [/^HISTORICAL_BALANCE_RECONSTRUCTION_UNAVAILABLE\b/, 'This statement date is in the past and either a payment, prepayment or write-off was entered after it, or the customer has no invoice posted before it, so the statement would be wrong. Use today\'s date or a later date'],
   [/^PREPAY_CHECK_APPLIED\b/, 'Nothing was deleted. Part of this check was applied to an invoice, so the check cannot be deleted'],
   [/^RECEIVING_SHORT_FILLS_LINE\b/, 'Nothing was received. Check the current PO balance and review again. Choose Good if the delivery fills the line.'],
   [/^RECEIVING_CONDITION_NOT_USABLE\b/, 'Nothing was received. Enter only the usable quantity. Set aside any exceptions and report them using Create Task on the purchase order.'],

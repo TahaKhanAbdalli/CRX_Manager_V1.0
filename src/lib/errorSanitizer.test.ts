@@ -12,6 +12,13 @@ describe('sanitizeError', () => {
       .toBe('The purchase order line details could not be verified. Reload the purchase order and try again');
   });
 
+  it('turns the statement prepayment refusals into plain words', () => {
+    expect(sanitizeError({ message: 'PREPAY_BALANCE_DRIFT: the stored prepayment balance does not match' }))
+      .toMatch(/^A customer's stored prepayment balance doesn't match their prepayment credits.*Ask an admin/);
+    expect(sanitizeError({ message: 'HISTORICAL_BALANCE_RECONSTRUCTION_UNAVAILABLE: later payment' }))
+      .toMatch(/^This statement date is in the past/);
+  });
+
   it('explains how to correct mismatched rebate claim links', () => {
     expect(sanitizeError({ message: 'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH' }))
       .toBe('Choose a customer billed on the selected order');
