@@ -2,7 +2,7 @@
  * InvoiceDetail.test.tsx — Tests for the invoice detail/edit page
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { sanitizeError } from '../lib/errorSanitizer';
 
@@ -807,7 +807,17 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     customer_id: 'cust-1', invoice_date: '2026-09-13', payment_terms: 'Net 30', due_date: null,
     total_amount_cents: 50000, balance_cents: 50000, created_at: '2026-09-13T00:00:00Z',
   };
-  const existing = { id: 'p1', reference_number: '1234', check_number: null, payment_date: '2026-10-05' };
+  // What the database sends when this customer already has the check: a refusal whose DETAIL names the earlier receipts.
+  const match = { kind: 'payment', payment_date: '2026-10-05', total_cents: 50000, matched_number: '1234', shown_number: '1234', shown_differs: false };
+  const duplicateRefusal = (details: string = JSON.stringify({ kind: 'payment', payment_date: '2026-10-05', match_count: 1, matches: [match], match_token: 'tok-1' })) => ({
+    data: null,
+    error: { code: 'P0001', message: 'DUPLICATE_CHECK_RECEIPT: this customer already has a receipt with the same check number and amount', details },
+  });
+  // Refuses the first send; a send carrying the token saves.
+  function refuseUntilToken(refusal = duplicateRefusal()) {
+    mockRpc.mockImplementation((name: string, args: Record<string, unknown>) => Promise.resolve(
+      name === 'allocate_payment' && !args.p_confirm_duplicate_token ? refusal : { data: paid, error: null }));
+  }
   const paid = { allocation_set_id: 's1', total_allocated_cents: 50000, prepay_created_cents: 0, invoices_paid: 1 };
   const payCalls = () => mockRpc.mock.calls.filter(([name]) => name === 'allocate_payment');
 
@@ -832,40 +842,96 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     mockRpc.mockImplementation(() => Promise.resolve({ data: paid, error: null }));
   });
 
-  it('warns on a matching payment, and Record Anyway saves it once', async () => {
-    tables({ data: [existing], error: null });
+  it('the database refuses a matching check; Record Anyway resends the same key with the token and the day, and saves once (P20)', async () => {
+    refuseUntilToken();
+    tables({ data: [], error: null });
     await submitPayment();
 
     await screen.findByText('Possible Duplicate Payment');
+    expect(screen.getByText(/already has a receipt with this check number and amount/)).toBeInTheDocument();
     expect(screen.queryByRole('dialog', { name: 'Record Payment' })).not.toBeInTheDocument();
-    expect(payCalls()).toHaveLength(0);
+    expect(payCalls()).toHaveLength(1);
+    expect(payCalls()[0][1].p_confirm_duplicate_token).toBeUndefined();
+    expect(mockToast).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: /Record Anyway/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'Payment of $500.00 recorded'));
-    expect(payCalls()).toHaveLength(1);
-    expect(payCalls()[0][1]).toMatchObject({ p_total_cents: 50000, p_reference_number: '1234', p_payment_method: 'check' });
+    expect(payCalls()).toHaveLength(2);
+    expect(payCalls()[1][1]).toMatchObject({ p_total_cents: 50000, p_reference_number: '1234', p_payment_method: 'check', p_confirm_duplicate_token: 'tok-1' });
+    expect(payCalls()[1][1].p_idempotency_key).toBe(payCalls()[0][1].p_idempotency_key);
+    expect(payCalls()[1][1].p_payment_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
-  it('locks the form during the check, and leaving the invoice drops the save', async () => {
-    let finishCheck: (result: { data: unknown; error: unknown }) => void = () => undefined;
-    const held = new Promise<{ data: unknown; error: unknown }>((resolve) => { finishCheck = resolve; });
-    mockFrom.mockImplementation((table: string) => {
-      const chain = buildChain({ data: table === 'invoices' ? invoice : [], error: null });
-      if (table === 'allocation_sets') chain.then = held.then.bind(held);
-      return chain;
+  it('a retry after Record Anyway lost its reply resends the same key and day, so the database can return the saved receipt', async () => {
+    let sends = 0;
+    mockRpc.mockImplementation((name: string) => {
+      if (name !== 'allocate_payment') return Promise.resolve({ data: paid, error: null });
+      sends += 1;
+      if (sends === 1) return Promise.resolve(duplicateRefusal());
+      if (sends === 2) return Promise.resolve({ data: null, error: { message: 'Failed to fetch' } });
+      return Promise.resolve({ data: paid, error: null });
     });
+    tables({ data: [], error: null });
     await submitPayment();
+    await screen.findByText('Possible Duplicate Payment');
+    fireEvent.click(screen.getByRole('button', { name: /Record Anyway/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.anything()));
+    await waitFor(() => expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument());
 
-    const dialog = await screen.findByRole('dialog', { name: 'Record Payment' });
-    await waitFor(() => expect(within(dialog).getByLabelText('Reference # (optional)')).toBeDisabled());
-    expect(within(dialog).getByLabelText('Amount ($)')).toBeDisabled();
-    expect(within(dialog).getByRole('button', { name: /^Cancel/ })).toBeDisabled();
-    fireEvent.keyDown(document, { key: 'Escape' });
-    expect(screen.getByRole('dialog', { name: 'Record Payment' })).toBeInTheDocument();
+    const open = screen.queryByRole('dialog', { name: 'Record Payment' });
+    if (!open) fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
+    const form = await screen.findByRole('dialog', { name: 'Record Payment' });
+    fireEvent.click(within(form).getByRole('button', { name: /Record Payment/ }));
+    await waitFor(() => expect(payCalls()).toHaveLength(3));
+    expect(payCalls()[2][1].p_idempotency_key).toBe(payCalls()[0][1].p_idempotency_key);
+    expect(payCalls()[2][1].p_payment_date).toBe(payCalls()[1][1].p_payment_date);
+    expect(payCalls()[2][1].p_payment_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
 
-    cleanup();
-    await act(async () => { finishCheck({ data: [], error: null }); await held; });
-    expect(payCalls()).toHaveLength(0);
+  it('a Record Anyway the database refused outright (nothing saved) no longer fixes the day of the next try', async () => {
+    let sends = 0;
+    mockRpc.mockImplementation((name: string) => {
+      if (name !== 'allocate_payment') return Promise.resolve({ data: paid, error: null });
+      sends += 1;
+      if (sends === 1) return Promise.resolve(duplicateRefusal());
+      if (sends === 2) return Promise.resolve({ data: null, error: { code: 'P0001', message: 'ALLOCATION_EXCEEDS_BALANCE: nothing was saved' } });
+      return Promise.resolve({ data: paid, error: null });
+    });
+    tables({ data: [], error: null });
+    await submitPayment();
+    await screen.findByText('Possible Duplicate Payment');
+    fireEvent.click(screen.getByRole('button', { name: /Record Anyway/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
+    await waitFor(() => expect(payCalls()).toHaveLength(2));
+    expect(payCalls()[1][1].p_payment_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    await waitFor(() => expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument());
+
+    const open = screen.queryByRole('dialog', { name: 'Record Payment' });
+    if (!open) fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
+    const form = await screen.findByRole('dialog', { name: 'Record Payment' });
+    fireEvent.click(within(form).getByRole('button', { name: /Record Payment/ }));
+    await waitFor(() => expect(payCalls()).toHaveLength(3));
+    expect(payCalls()[2][1].p_payment_date).toBeUndefined();
+  });
+
+  it('a duplicate refusal is not reported to Sentry as a failure', async () => {
+    refuseUntilToken();
+    tables({ data: [], error: null });
+    await submitPayment();
+    await screen.findByText('Possible Duplicate Payment');
+    expect(mockCaptureException).not.toHaveBeenCalledWith(expect.anything(), { extra: { context: 'allocate_payment' } });
+  });
+
+  it('a refusal with a missing or malformed detail shows a plain message and no Record Anyway (P32)', async () => {
+    refuseUntilToken(duplicateRefusal('not json'));
+    tables({ data: [], error: null });
+    await submitPayment();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('already has a receipt with this check number and amount')));
+    expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Record Anyway/ })).not.toBeInTheDocument();
+    expect(payCalls()).toHaveLength(1);
   });
 
   function holdSave() {
@@ -897,6 +963,22 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
 
     await waitFor(() => expect(payCalls()).toHaveLength(2));
     expect(payCalls()[1][1].p_idempotency_key).toBe(payCalls()[0][1].p_idempotency_key);
+  });
+
+  it('a duplicate reply that lands after the form was closed opens no warning, records nothing, and says it was not saved', async () => {
+    tables({ data: [], error: null });
+    const save = holdSave();
+    await submitPayment();
+    await waitFor(() => expect(payCalls()).toHaveLength(1));
+    const dialog = screen.getByRole('dialog', { name: 'Record Payment' });
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: /^Cancel/ })).toBeEnabled());
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Cancel/ }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Record Payment' })).not.toBeInTheDocument());
+
+    await act(async () => { save.finish(duplicateRefusal()); await save.heldSave; });
+    expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument();
+    expect(payCalls()).toHaveLength(1);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/^The payment you closed was not saved/)));
   });
 
   it('a refusal that lands after the form closed reopens it with the message', async () => {
@@ -948,7 +1030,8 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     }
 
     it('clears a waiting warning, so its Record Anyway can never reach the next invoice', async () => {
-      tablesForTwoInvoices(buildChain({ data: [existing], error: null }));
+      refuseUntilToken();
+      tablesForTwoInvoices(buildChain({ data: [], error: null }));
       await startOnInvoiceA();
       await screen.findByText('Possible Duplicate Payment');
 
@@ -956,23 +1039,19 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
       // The loading spinner hides everything for a moment, so wait for invoice B itself.
       await waitFor(() => expect(screen.getAllByText('INV-B').length).toBeGreaterThan(0));
       expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument();
-      expect(payCalls()).toHaveLength(0);
+      expect(payCalls()).toHaveLength(1);
     });
 
-    it('drops the save and closes the form when the move happens during the check', async () => {
-      let finishCheck: (result: { data: unknown; error: unknown }) => void = () => undefined;
-      const held = new Promise<{ data: unknown; error: unknown }>((resolve) => { finishCheck = resolve; });
-      const heldChain = buildChain({ data: [], error: null });
-      heldChain.then = held.then.bind(held);
-      tablesForTwoInvoices(heldChain);
+    it('a duplicate refusal that lands after the move opens no warning on the next invoice', async () => {
+      tablesForTwoInvoices(buildChain({ data: [], error: null }));
+      const save = holdSave();
       await startOnInvoiceA();
-      await waitFor(() => expect(within(screen.getByRole('dialog', { name: 'Record Payment' })).getByLabelText('Reference # (optional)')).toBeDisabled());
-
+      await waitFor(() => expect(payCalls()).toHaveLength(1));
       fireEvent.click(screen.getByRole('link', { name: 'Invoice B' }));
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Record Payment' })).not.toBeInTheDocument());
-      await act(async () => { finishCheck({ data: [], error: null }); await held; });
-      expect(payCalls()).toHaveLength(0);
+      await waitFor(() => expect(screen.getAllByText('INV-B').length).toBeGreaterThan(0));
+      await act(async () => { save.finish(duplicateRefusal()); await save.heldSave; });
       expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument();
+      expect(payCalls()).toHaveLength(1);
     });
 
     async function moveDuringSave() {
@@ -1003,21 +1082,15 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
   });
 
   it('Cancel returns to the filled-in form with nothing saved', async () => {
-    tables({ data: [existing], error: null });
+    refuseUntilToken();
+    tables({ data: [], error: null });
     await submitPayment();
     await screen.findByText('Possible Duplicate Payment');
     fireEvent.click(screen.getByRole('button', { name: /^Cancel/ }));
 
     const dialog = await screen.findByRole('dialog', { name: 'Record Payment' });
     expect(within(dialog).getByLabelText('Reference # (optional)')).toHaveValue('1234');
-    expect(payCalls()).toHaveLength(0);
-  });
-
-  it('a failed duplicate check saves nothing', async () => {
-    tables({ data: null, error: { message: 'read failed' } });
-    await submitPayment();
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('This attempt was not saved')));
-    expect(payCalls()).toHaveLength(0);
+    expect(payCalls()).toHaveLength(1);
   });
 
   it('a refused edited retry stays in the form and points the user at Payment History', async () => {

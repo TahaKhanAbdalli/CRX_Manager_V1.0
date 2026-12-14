@@ -13,6 +13,7 @@ import Input from '../ui/Input';
 import DataTable, { type Column } from '../ui/DataTable';
 import { LoadFailedState } from '../ui/EmptyState';
 import Modal from '../ui/Modal';
+import ConfirmModal from '../ui/ConfirmModal';
 import CustomerSearchPicker from '../customers/CustomerSearchPicker';
 import { useToast } from '../ui/Toast';
 import { useAuth } from '../../contexts/AuthContext';
@@ -26,6 +27,7 @@ import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../../lib/parseCen
 import { logActivity } from '../../lib/activityLogger';
 import { formatCents as fmt } from '../../lib/money';
 import { getIdempotencyBindingRejection } from '../../lib/idempotency';
+import { duplicateCheckMessage, readDuplicateOutcome, showDuplicateRefusal, useTwoTapRecordAnyway, type DuplicateOutcome } from '../../lib/paymentDuplicate';
 import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../../lib/pagedRead';
 import { toSentryError } from '../../lib/sentryError';
 
@@ -67,6 +69,16 @@ const CREDIT_COLUMNS = 'id, customer_id, original_amount_cents, balance_cents, r
 /** The parts of one Prepayment Manager check: its buckets share the check's reference and entry time. */
 const checkParts = (credit: PrepayCredit, all: PrepayCredit[]) => all.filter((c) => isPrepaymentCheck(c)
   && c.customer_id === credit.customer_id && c.source_reference === credit.source_reference && c.created_at === credit.created_at);
+
+/** One validated check, frozen: what Record Anyway resends. */
+interface CheckSaveRequest {
+  customerId: string;
+  referenceNumber: string;
+  splits: { label: string; amount_cents: number }[];
+  totalCents: number;
+  bucketCount: number;
+}
+type CheckSaveOutcome = { status: 'saved' } | { status: 'duplicate'; outcome: DuplicateOutcome } | { status: 'abandoned' };
 
 interface BucketSplit {
   label: string;
@@ -147,6 +159,12 @@ export default function PrepaymentManagerPanel() {
   const [checkForm, setCheckForm] = useState({ customer_id: '', reference_number: '', total: '' });
   const [bucketSplits, setBucketSplits] = useState<BucketSplit[]>([{ label: '', amount: '' }]);
   const [savingCheck, setSavingCheck] = useState(false);
+  // The database refused a check it already holds a receipt for. The frozen request is what Record Anyway resends
+  // (same retry key, same details) with the database's token.
+  const [duplicateCheck, setDuplicateCheck] = useState<{ outcome: DuplicateOutcome; request: CheckSaveRequest } | null>(null);
+  const recordAnyway = useTwoTapRecordAnyway(duplicateCheck?.outcome);
+  // Bumped by every Save click and by closing the warning: a late reply for an earlier attempt may not open it.
+  const checkAttemptRef = useRef(0);
 
   // The A/R screens' shared customer box (?customer=, carried between tabs): narrows the table to that customer.
   const { customerId, customerLabel, setCustomer } = useCustomerParam();
@@ -448,7 +466,14 @@ export default function PrepaymentManagerPanel() {
     </p>
   ) : null;
 
+  // Closing or reopening the form ends the save in flight as the one on screen: a late warning is ignored.
+  const closeNewCheck = () => {
+    checkAttemptRef.current += 1;
+    setShowNewCheck(false);
+  };
+
   const openNewCheck = () => {
+    checkAttemptRef.current += 1;
     // Codex P2 fix (PR #59, 2026-05-16): reset the splitCheckIdem key on
     // every modal open. Without this, if check A succeeds but the response
     // is lost, then the admin edits the still-open form for a different
@@ -493,27 +518,42 @@ export default function PrepaymentManagerPanel() {
       return;
     }
 
-    await runCriticalAction({
+    await submitCheck({
+      customerId: checkForm.customer_id,
+      referenceNumber: checkForm.reference_number,
+      splits: validSplits.map((s, i) => ({ label: s.label, amount_cents: splitAmountsCents[i] })),
+      totalCents,
+      bucketCount: validSplits.length,
+    }, ++checkAttemptRef.current);
+  };
+
+  // `token` is Record Anyway: the same request again with the database's duplicate token.
+  const submitCheck = async (request: CheckSaveRequest, attempt: number, token?: string) => {
+    if (checkAttemptRef.current !== attempt) return;
+    const outcome = await runCriticalAction<CheckSaveOutcome>({
       action: async () => {
         // M6: Use atomic RPC — inserts all credits + updates customer balance in one transaction.
         // RPC restored 2026-05-11 (was never applied originally) — see migration
         // 20260511020000_create_prepay_check_splits.sql for history.
-        const splits = validSplits.map((s, i) => ({
-          label: s.label,
-          amount_cents: splitAmountsCents[i],
-        }));
         const splitKey = splitCheckIdem.getKey();
         const performedBy = (await supabase.auth.getUser()).data.user?.id;
         if (!performedBy) throw new Error('Not authenticated');
+        // The form may have been closed or reopened while the sign-in was read: send nothing then.
+        if (checkAttemptRef.current !== attempt) return { status: 'abandoned' };
         const { data, error } = await supabase.rpc('create_prepay_check_splits', {
-          p_customer_id: checkForm.customer_id,
-          p_reference_number: checkForm.reference_number,
-          p_splits: splits,
-          p_expected_total_cents: totalCents,
+          p_customer_id: request.customerId,
+          p_reference_number: request.referenceNumber,
+          p_splits: request.splits,
+          p_expected_total_cents: request.totalCents,
           p_performed_by: performedBy,
+          p_confirm_duplicate_token: token,
           p_idempotency_key: splitKey,
         });
         if (error) {
+          // A duplicate refusal rolled back: nothing saved, the retry key stays for Record Anyway. Read the
+          // code and detail BEFORE the error is wrapped (wrapping keeps only the message).
+          const duplicate = readDuplicateOutcome(error);
+          if (duplicate) return { status: 'duplicate', outcome: duplicate };
           // Refused as another request's retry key: no credit was created, so start the next try fresh.
           // Only 'intent' and 'actor' prove nothing committed under this key; a 'receipt' refusal keeps it.
           const bindingRejection = getIdempotencyBindingRejection(error);
@@ -526,23 +566,30 @@ export default function PrepaymentManagerPanel() {
         if (profile) {
           await logActivity({
             event: 'prepay_check_created',
-            description: `Prepay check #${checkForm.reference_number} (${fmt(result.total_cents)}) split into ${result.split_count} bucket(s)`,
+            description: `Prepay check #${request.referenceNumber} (${fmt(result.total_cents)}) split into ${result.split_count} bucket(s)`,
             performedBy: profile.id,
             entityType: 'customer',
-            entityId: checkForm.customer_id,
-            customerId: checkForm.customer_id,
+            entityId: request.customerId,
+            customerId: request.customerId,
           });
         }
+        return { status: 'saved' };
       },
       toast,
       setLoading: setSavingCheck,
-      successMessage: `Check #${checkForm.reference_number} split into ${validSplits.length} bucket(s)`,
       sentryTag: 'split_check',
-      onSuccess: () => {
-        setShowNewCheck(false);
-        fetchCustomers();
-      },
     });
+    if (!outcome) { setDuplicateCheck(null); return; }
+    if (outcome.status === 'abandoned') return;
+    if (outcome.status === 'saved') {
+      toast('success', `Check #${request.referenceNumber} split into ${request.bucketCount} bucket(s)`);
+      setDuplicateCheck(null);
+      setShowNewCheck(false);
+      fetchCustomers();
+    } else {
+      setDuplicateCheck(null);
+      showDuplicateRefusal(outcome.outcome, checkAttemptRef.current === attempt, (refused) => setDuplicateCheck({ outcome: refused, request }), toast);
+    }
   };
 
   const handleApply = async (customer: CustomerPrepay) => {
@@ -1137,8 +1184,26 @@ export default function PrepaymentManagerPanel() {
       </Modal>
 
       {/* Split Check Modal */}
-      <Modal open={showNewCheck} onClose={() => setShowNewCheck(false)} title="New Check — Split Into Buckets">
+      <ConfirmModal
+        open={duplicateCheck !== null}
+        onClose={() => { checkAttemptRef.current += 1; setDuplicateCheck(null); }}
+        onConfirm={() => recordAnyway.confirm(() => {
+          const refusal = duplicateCheck?.outcome.refusal;
+          if (!duplicateCheck || !refusal) return;
+          const { request } = duplicateCheck;
+          void submitCheck(request, checkAttemptRef.current, refusal.token);
+        })}
+        title="Possible Duplicate Payment"
+        message={duplicateCheck ? duplicateCheckMessage(duplicateCheck.outcome, duplicateCheck.request.referenceNumber) : ''}
+        confirmLabel={recordAnyway.label}
+        variant="warning"
+        loading={savingCheck}
+      />
+
+      <Modal open={showNewCheck && duplicateCheck === null} onClose={closeNewCheck} title="New Check — Split Into Buckets">
         <div className="space-y-4">
+          {/* Fields lock while a save is in flight, so Record Anyway can only resend what is on screen. */}
+          <fieldset disabled={savingCheck} className="m-0 min-w-0 border-0 p-0 space-y-4">
           <div>
             <label htmlFor="split-check-customer" className="text-sm font-medium text-nav-dark">Customer *</label>
             <CustomerSearchPicker
@@ -1244,9 +1309,10 @@ export default function PrepaymentManagerPanel() {
               </div>
             </div>
           )}
+          </fieldset>
 
           <div className="flex justify-end gap-3 pt-2">
-            <Button variant="ghost" onClick={() => setShowNewCheck(false)}>Cancel</Button>
+            <Button variant="ghost" onClick={closeNewCheck}>Cancel</Button>
             <Button onClick={handleSaveCheck} loading={savingCheck} icon={<Plus className="w-4 h-4" />}>
               Save Check
             </Button>

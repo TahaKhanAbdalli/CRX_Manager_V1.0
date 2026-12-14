@@ -15,10 +15,12 @@ import { useAuth } from '../contexts/AuthContext';
 import { useBelowCostApproval } from '../contexts/BelowCostApprovalContext';
 import { supabase, sanitizeError, assertRpcResult, describePostInvoiceBlock, hasRpcCode, rpcAuthErrorMessage, RpcErrorCodes } from '../lib/db';
 import {
-  DUPLICATE_CHECK_FAILED_MESSAGE,
   PAYMENT_RETRY_REFUSED_MESSAGE,
-  duplicatePaymentMessage,
-  findDuplicatePayment,
+  duplicateCheckMessage,
+  readDuplicateOutcome,
+  showDuplicateRefusal,
+  useTwoTapRecordAnyway,
+  type DuplicateOutcome,
 } from '../lib/paymentDuplicate';
 import { requireGroupVersions, requirePostVersion } from '../lib/invoicePostVersion';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
@@ -33,7 +35,7 @@ import PriceInput from '../components/invoices/PriceInput';
 import { linePriceProblem } from '../lib/priceProblem';
 import VendorSelect from '../components/orders/VendorSelect';
 import { useVendorNames } from '../lib/useVendorNames';
-import type { DuplicatePayment, Invoice, InvoiceChargeType, InvoiceType, InvoiceStatus, Product, Customer, InvoiceShare, InvoicePrintOptions } from '../types';
+import type { Invoice, InvoiceChargeType, InvoiceType, InvoiceStatus, Product, Customer, InvoiceShare, InvoicePrintOptions } from '../types';
 import { CHARGE_TYPE_OPTIONS, chargeTypeLabel, fromScratchLinesProblem, invoiceBreakdown, invoiceMarginCents, isChargeLine, isComputedChargeLine, isFromScratchInvoice } from '../lib/invoiceChargeLines';
 import { assertInvoiceLinesLoaded, isBillSplitInvoice, loadBillSplitPayers, readsBillSplitPayers, type BillSplitPayer, downloadInvoicePdf, downloadInvoicePdfPages, loadInvoiceActivity, loadInvoicePdfDataById, readablePayerPages, deriveFieldAppAppliedAcres, groupReturnCreditDisplayItems, InvoiceDetailsUnavailableError, mapInvoicePdfItem, type InvoicePdfData } from '../lib/invoicePdf';
 import { formatCents as fmt, formatCentsMinus, centsTimesQuantity, centsToDollarInput } from '../lib/money';
@@ -371,13 +373,19 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
   // amount on this invoice (the rest goes to prepay). null = this invoice takes min(payment, balance).
   const [payAllocationCents, setPayAllocationCents] = useState<number | null>(null);
   useEffect(() => { if (showPayModal) { setEarlyPayPriorAmount(null); setPayAllocationCents(null); } }, [showPayModal]);
-  // An active payment that matches the one being recorded, waiting on the user's answer.
-  const [duplicatePayment, setDuplicatePayment] = useState<{ match: DuplicatePayment; payment: PaymentEntry } | null>(null);
+  // The database refused a check it already holds a receipt for: waiting on the user's answer. paymentDate is the
+  // first attempt's day, sent explicitly by Record Anyway.
+  const [duplicatePayment, setDuplicatePayment] = useState<{ outcome: DuplicateOutcome; payment: PaymentEntry; paymentDate: string } | null>(null);
+  const recordAnyway = useTwoTapRecordAnyway(duplicatePayment?.outcome);
   // A refused edited retry: stays in the form until the next attempt, a toast is too short for it.
   const [payRetryRefused, setPayRetryRefused] = useState(false);
-  const [checkingPayment, setCheckingPayment] = useState(false);
-  // Moved on by leaving this invoice, so a duplicate check still running drops its save.
+  // Moved on by leaving this invoice (or answering the duplicate warning), so a late reply drops its warning.
   const payAttemptRef = useRef(0);
+  // The attempt the form was closed during: its late duplicate warning must not pop up over a form the person left.
+  const payClosedRef = useRef(-1);
+  // The day Record Anyway sent under each retry key: a plain retry after its lost reply must resend it, or the database
+  // sees a different request (IDEMPOTENCY_ARGUMENT_MISMATCH) instead of returning the saved receipt.
+  const overrideDayByKeyRef = useRef(new Map<string, string>());
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState('check');
   const [payRef, setPayRef] = useState('');
@@ -1837,28 +1845,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     const attempt = ++payAttemptRef.current;
     setPayRetryRefused(false);
     setPayingInvoice(true);
-    setCheckingPayment(true);
-    let match: DuplicatePayment | null;
-    try {
-      match = await findDuplicatePayment(payment.customerId, amountCents, payment.reference);
-    } catch (err: unknown) {
-      Sentry.captureException(toSentryError(err), { extra: { context: 'duplicate_payment_check' } });
-      if (payAttemptRef.current === attempt) toast('error', DUPLICATE_CHECK_FAILED_MESSAGE);
-      setPayingInvoice(false);
-      return;
-    } finally {
-      setCheckingPayment(false);
-    }
-    if (payAttemptRef.current !== attempt) {
-      setPayingInvoice(false);
-      return;
-    }
-    if (match) {
-      setDuplicatePayment({ match, payment });
-      setPayingInvoice(false);
-      return;
-    }
-    await recordPayment(payment);
+    await recordPayment(payment, attempt);
   };
 
   // S4 (Taha 2026-12-08, warn): a payment filled to take the discount saves even if the offer was withdrawn or can no
@@ -1872,13 +1859,56 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
     if (text) toast('warning', text);
   };
 
-  const recordPayment = async ({ invoiceId, customerId, amountCents, allocationCents, method, reference, notes }: PaymentEntry) => {
-    const attempt = payAttemptRef.current;
+  // Closing the form mid-save: the save still finishes, but a duplicate warning for it is no longer shown.
+  const closePayModal = () => {
+    payClosedRef.current = payAttemptRef.current;
+    setShowPayModal(false);
+  };
+
+  // A refused or failed Record Payment: the duplicate warning, the retry-refused note, or the message.
+  const handlePaymentFailure = (err: unknown, attempt: number, entry: PaymentEntry, firstDay: string) => {
+    const duplicate = readDuplicateOutcome(err);
+    // An expected refusal, not a failure: kept out of Sentry.
+    if (!duplicate) Sentry.captureException(toSentryError(err), { extra: { context: 'allocate_payment' } });
+    // Whatever came back, the Record Anyway dialog (kept open, loading, while it was sent) is done.
+    setDuplicatePayment(null);
+    // A definite refusal means nothing saved under this key (a saved one would have replayed): the day Record Anyway
+    // sent no longer binds the next try. The mismatch refusal says an earlier attempt may have saved, so it keeps it.
+    if (isDefinitiveRpcRejection(err) && !hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_ARGUMENT_MISMATCH)) {
+      overrideDayByKeyRef.current.delete(payIdem.getKey());
+    }
+    if (duplicate) {
+      showDuplicateRefusal(
+        duplicate,
+        payAttemptRef.current === attempt && payClosedRef.current !== attempt,
+        (outcome) => setDuplicatePayment({ outcome, payment: entry, paymentDate: firstDay }),
+        toast,
+      );
+    } else if (hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_ARGUMENT_MISMATCH) && payAttemptRef.current === attempt) {
+      // The form can be closed during the save, and this refusal has to be seen.
+      setPayRetryRefused(true);
+      setShowPayModal(true);
+    } else {
+      toast('error', rpcAuthErrorMessage(err) ?? sanitizeError(err));
+    }
+  };
+
+  // `override` is Record Anyway: the same attempt (same retry key and details) with the database's token and the
+  // first attempt's day.
+  const recordPayment = async (
+    { invoiceId, customerId, amountCents, allocationCents, method, reference, notes }: PaymentEntry,
+    attempt: number,
+    override?: { token: string; paymentDate: string },
+  ) => {
+    if (payAttemptRef.current !== attempt) { setPayingInvoice(false); return; }
+    const idemKey = payIdem.getKey();
+    if (override) overrideDayByKeyRef.current.set(idemKey, override.paymentDate);
+    const sentDay = overrideDayByKeyRef.current.get(idemKey);
+    const firstDay = sentDay ?? todayInBusinessTz();
     const filledOffer = earlyPay && earlyPay.offerCents > 0 && !earlyPay.takenCents
       && allocationCents === (invoice?.balance_cents ?? 0) - earlyPay.offerCents ? earlyPay.offerCents : 0;
     setPayingInvoice(true);
     try {
-      const idemKey = payIdem.getKey();
       const { data, error } = await supabase.rpc('allocate_payment', {
         p_customer_id: customerId,
         p_total_cents: amountCents,
@@ -1886,6 +1916,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         p_reference_number: reference || undefined,
         p_notes: notes || undefined,
         p_allocations: allocationCents > 0 ? [{ invoice_id: invoiceId, amount_cents: allocationCents }] : [],
+        p_confirm_duplicate_token: override?.token,
+        p_payment_date: sentDay,
         p_idempotency_key: idemKey,
       });
       if (error) throw error;
@@ -1897,26 +1929,21 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
         invoices_paid: number;
       }>(data, 'allocate_payment');
       payIdem.resetKey();
+      overrideDayByKeyRef.current.delete(idemKey);
       const payMsgParts = [`Payment of ${fmt(amountCents)} recorded`];
       if (allocResult.prepay_created_cents > 0) {
         payMsgParts.push(`${fmt(allocResult.prepay_created_cents)} added as prepay credit`);
       }
       toast('success', payMsgParts.join('. '));
       if (filledOffer > 0) void warnIfDiscountMissed(invoiceId, filledOffer);
+      setDuplicatePayment(null);
       setShowPayModal(false);
       setPayAmount('');
       setPayRef('');
       setPayNotes('');
       fetchInvoice(id!);
     } catch (err: unknown) {
-      Sentry.captureException(toSentryError(err), { extra: { context: 'allocate_payment' } });
-      if (hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_ARGUMENT_MISMATCH) && payAttemptRef.current === attempt) {
-        // The form can be closed during the save, and this refusal has to be seen.
-        setPayRetryRefused(true);
-        setShowPayModal(true);
-      } else {
-        toast('error', rpcAuthErrorMessage(err) ?? sanitizeError(err));
-      }
+      handlePaymentFailure(err, attempt, { invoiceId, customerId, amountCents, allocationCents, method, reference, notes }, firstDay);
     }
     setPayingInvoice(false);
   };
@@ -3279,9 +3306,8 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       {/* Payment Modal */}
       <Modal
         open={showPayModal && !duplicatePayment}
-        onClose={() => { if (!checkingPayment) setShowPayModal(false); }}
+        onClose={closePayModal}
         title="Record Payment"
-        closeDisabled={checkingPayment}
       >
         <div className="space-y-4">
           <Input
@@ -3338,7 +3364,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
             <p role="alert" className="text-sm text-red-600">{PAYMENT_RETRY_REFUSED_MESSAGE}</p>
           )}
           <div className="flex justify-end gap-3">
-            <Button variant="ghost" onClick={() => setShowPayModal(false)} disabled={checkingPayment}>Cancel</Button>
+            <Button variant="ghost" onClick={closePayModal}>Cancel</Button>
             <Button onClick={handlePayment} loading={payingInvoice}>Record Payment</Button>
           </div>
         </div>
@@ -3516,16 +3542,18 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
 
       <ConfirmModal
         open={duplicatePayment !== null}
-        onClose={() => setDuplicatePayment(null)}
-        onConfirm={() => {
-          if (!duplicatePayment) return;
-          setDuplicatePayment(null);
-          void recordPayment(duplicatePayment.payment);
-        }}
+        onClose={() => { payAttemptRef.current += 1; setDuplicatePayment(null); }}
+        onConfirm={() => recordAnyway.confirm(() => {
+          const refusal = duplicatePayment?.outcome.refusal;
+          if (!duplicatePayment || !refusal) return;
+          setPayingInvoice(true);
+          void recordPayment(duplicatePayment.payment, payAttemptRef.current, { token: refusal.token, paymentDate: duplicatePayment.paymentDate });
+        })}
         title="Possible Duplicate Payment"
-        message={duplicatePayment ? duplicatePaymentMessage(duplicatePayment.match, duplicatePayment.payment.amountCents) : ''}
-        confirmLabel="Record Anyway"
+        message={duplicatePayment ? duplicateCheckMessage(duplicatePayment.outcome, duplicatePayment.payment.reference) : ''}
+        confirmLabel={recordAnyway.label}
         variant="warning"
+        loading={payingInvoice}
       />
     </div>
   );

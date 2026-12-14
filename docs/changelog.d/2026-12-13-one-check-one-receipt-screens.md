@@ -1,0 +1,3 @@
+## 2026-12-13 - One check, one receipt: the warning on the screens (#3559, item 1)
+
+- Record Payment (Payments page and the invoice's Record Payment) and Prepay Credits now show the database's "Possible Duplicate Payment" warning when the same customer already has a receipt with that check number and total. It lists up to five earlier receipts (then "and N more"), says when Payment History shows a different number for the same check, and "Record Anyway" saves the check on purpose (logged in the activity log). A check that is not a duplicate behaves as before. The old screen-side lookup is gone, so two people saving at the same moment are now caught too.

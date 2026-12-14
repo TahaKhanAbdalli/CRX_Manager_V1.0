@@ -987,7 +987,7 @@ describe('money and inventory gauntlet fixes', () => {
     const prepayUi = source('src/components/prepay/PrepaymentManagerPanel.tsx');
     const workspace = source('src/components/prepay/PrepayWorkspacePanel.tsx');
     expect(prepayUi).toContain('if (splitTotal !== totalCents)');
-    expect(prepayUi).toContain('p_expected_total_cents: totalCents');
+    expect(prepayUi).toContain('p_expected_total_cents: request.totalCents');
     expect(prepayUi).not.toContain('Math.abs(splitTotal - totalCents) > 1');
     expect(workspace).toContain("supabase.rpc('batch_apply_prepayments'");
   });

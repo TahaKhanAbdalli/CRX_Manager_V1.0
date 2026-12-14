@@ -1,122 +1,76 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
+import { duplicateCheckMessage, parseDuplicateDetail, readDuplicateOutcome } from './paymentDuplicate';
 
-const { eqCalls, signals, result } = vi.hoisted(() => ({
-  eqCalls: [] as Array<[string, unknown]>,
-  signals: [] as AbortSignal[],
-  result: { value: { data: [] as unknown, error: null as unknown } },
-}));
+const match = (over: object = {}) => ({
+  kind: 'payment', payment_date: '2026-10-05', total_cents: 50000, matched_number: '1234', shown_number: '1234', shown_differs: false, ...over,
+});
+const detail = (over: object = {}) => JSON.stringify({
+  kind: 'payment', payment_date: '2026-10-05', match_count: 1, matches: [match()], match_token: 'tok', ...over,
+});
+const refusal = (details: unknown) => ({ code: 'P0001', message: 'DUPLICATE_CHECK_RECEIPT: same check', details });
 
-vi.mock('./db', () => ({
-  supabase: {
-    from: (table: string) => {
-      expect(table).toBe('allocation_sets');
-      // Unranged reads stop at the server's row cap, as they do live.
-      let range: [number, number] = [0, 999];
-      const chain = {
-        select: () => chain,
-        eq: (column: string, value: unknown) => { eqCalls.push([column, value]); return chain; },
-        order: () => chain,
-        range: (from: number, to: number) => { range = [from, to]; return chain; },
-        abortSignal: (signal: AbortSignal) => { signals.push(signal); return chain; },
-        then: (done: (r: unknown) => unknown) => Promise.resolve(result.value).then((read) => done(
-          Array.isArray(read.data)
-            ? { ...read, data: read.data.slice(range[0], range[1] + 1), count: read.data.length }
-            : read,
-        )),
-      };
-      return chain;
-    },
-  },
-}));
-
-import { duplicatePaymentMessage, findDuplicatePayment } from './paymentDuplicate';
-
-const row = (over: object) => ({ id: 'p1', reference_number: null, check_number: null, payment_date: '2026-10-05', ...over });
-
-describe('findDuplicatePayment', () => {
-  beforeEach(() => {
-    eqCalls.length = 0;
-    result.value = { data: [], error: null };
+describe('readDuplicateOutcome', () => {
+  it('ignores every other error', () => {
+    expect(readDuplicateOutcome({ message: 'STALE_INVOICE_LIST: changed' })).toBeNull();
+    expect(readDuplicateOutcome(new Error('Failed to fetch'))).toBeNull();
+    expect(readDuplicateOutcome(null)).toBeNull();
   });
 
-  it('looks only at active payments for this customer and exact amount', async () => {
-    await findDuplicatePayment('cust-1', 50000, '1234');
-    expect(eqCalls).toEqual([['customer_id', 'cust-1'], ['total_payment_cents', 50000], ['is_active', true]]);
+  it('reads the token and matches from the DETAIL', () => {
+    const outcome = readDuplicateOutcome(refusal(detail()));
+    expect(outcome?.refusal).toEqual({
+      token: 'tok', matchCount: 1,
+      matches: [{ kind: 'payment', paymentDate: '2026-10-05', totalCents: 50000, matchedNumber: '1234', shownNumber: '1234', shownDiffers: false }],
+    });
   });
 
-  it('gives every page one time limit, so a stalled check cannot leave the form locked', async () => {
-    signals.length = 0;
-    result.value = { data: Array.from({ length: 1001 }, (_, i) => row({ id: `p${i}`, reference_number: `r${i}` })), error: null };
-    await findDuplicatePayment('cust-1', 50000, '1234');
-    expect(new Set(signals).size).toBe(1);
-    expect(signals.length).toBeGreaterThan(0);
-  });
-
-  it('finds a match past the first page of same-amount payments', async () => {
-    const others = Array.from({ length: 1000 }, (_, i) => row({ id: `other-${i}`, reference_number: `r${i}` }));
-    result.value = { data: [...others, row({ id: 'old', reference_number: '1234' })], error: null };
-    expect(await findDuplicatePayment('cust-1', 50000, '1234')).toMatchObject({ id: 'old' });
-  });
-
-  it('a stall that ignores the abort still ends as a failed check', async () => {
-    const limit = new AbortController();
-    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(limit.signal);
-    result.value = new Promise(() => undefined) as never;
-    const pending = findDuplicatePayment('cust-1', 50000, '1234');
-    limit.abort(new Error('timed out'));
-    await expect(pending).rejects.toThrow('timed out');
-    expect(timeout).toHaveBeenCalledWith(15_000);
-    timeout.mockRestore();
-  });
-
-  it('compares references written in other alphabets', async () => {
-    result.value = { data: [row({ reference_number: 'Ñ-12' })], error: null };
-    expect(await findDuplicatePayment('cust-1', 50000, 'ñ12')).toMatchObject({ id: 'p1' });
-    expect(await findDuplicatePayment('cust-1', 50000, 'n\u030312')).toMatchObject({ id: 'p1' });
-    expect(await findDuplicatePayment('cust-1', 50000, 'N12')).toBeNull();
-  });
-
-  it.each(['1234', ' 1234 ', '#1234', '12-34'])('treats "%s" as check 1234', async (typed) => {
-    result.value = { data: [row({ reference_number: '#1234' })], error: null };
-    expect(await findDuplicatePayment('cust-1', 50000, typed)).toMatchObject({ id: 'p1' });
-  });
-
-  it('matches letters in any case and the older check_number column', async () => {
-    result.value = { data: [row({ reference_number: 'ach-77a' })], error: null };
-    expect(await findDuplicatePayment('cust-1', 50000, 'ACH 77A')).toMatchObject({ id: 'p1' });
-    result.value = { data: [row({ check_number: '555' })], error: null };
-    expect(await findDuplicatePayment('cust-1', 50000, '555')).toMatchObject({ id: 'p1' });
-  });
-
-  it('a different reference is not a match', async () => {
-    result.value = { data: [row({ reference_number: '1235' })], error: null };
-    expect(await findDuplicatePayment('cust-1', 50000, '1234')).toBeNull();
-  });
-
-  it.each(['', '   ', '#'])('a blank reference (%j) matches nothing and reads nothing', async (typed) => {
-    result.value = { data: [row({})], error: null };
-    expect(await findDuplicatePayment('cust-1', 50000, typed)).toBeNull();
-    expect(eqCalls).toEqual([]);
-  });
-
-  it('a failed read throws, so the caller cannot mistake it for no duplicate', async () => {
-    result.value = { data: null, error: new Error('read failed') };
-    await expect(findDuplicatePayment('cust-1', 50000, '1234')).rejects.toThrow('read failed');
-    result.value = { data: null, error: null };
-    await expect(findDuplicatePayment('cust-1', 50000, '1234')).rejects.toThrow('no list');
+  it.each([
+    ['missing', undefined],
+    ['not json', 'oops'],
+    ['an array', '[]'],
+    ['no token', detail({ match_token: undefined })],
+    ['an empty token', detail({ match_token: '' })],
+    ['no matches', detail({ matches: [] })],
+    ['a match without a total', detail({ matches: [{ kind: 'payment' }] })],
+  ])('a %s DETAIL is still the duplicate refusal, with no Record Anyway', (_name, details) => {
+    expect(readDuplicateOutcome(refusal(details))).toEqual({ refusal: null });
   });
 });
 
-describe('duplicatePaymentMessage', () => {
-  it('names the amount in dollars and the reference', () => {
-    const message = duplicatePaymentMessage(row({ reference_number: '1234' }), 50000);
-    expect(message).toContain('$500.00');
-    expect(message).toContain('reference 1234');
-    expect(message).toContain('Payment History');
+describe('parseDuplicateDetail', () => {
+  it('never reports fewer matches than it lists', () => {
+    expect(parseDuplicateDetail(detail({ match_count: 0 }))?.matchCount).toBe(1);
+    expect(parseDuplicateDetail(detail({ match_count: 9 }))?.matchCount).toBe(9);
+  });
+});
+
+describe('duplicateCheckMessage', () => {
+  it('names the earlier receipt, its date and its number', () => {
+    const text = duplicateCheckMessage({ refusal: parseDuplicateDetail(detail()) });
+    expect(text).toContain('a receipt with this check number and amount');
+    expect(text).toContain('1. A $500.00 payment dated 10/5/2026.');
   });
 
-  it('falls back to check_number and survives a missing date', () => {
-    const message = duplicatePaymentMessage(row({ check_number: '555', payment_date: null }), 100);
-    expect(message).toContain('reference 555.');
+  it('says so when Payment History shows a different number', () => {
+    const text = duplicateCheckMessage({ refusal: parseDuplicateDetail(detail({ matches: [match({ shown_number: 'A-1234', shown_differs: true })] })) });
+    expect(text).toContain('Payment History shows its number as A-1234.');
+  });
+
+  it('lists the matches sent and counts the rest', () => {
+    const five = Array.from({ length: 5 }, (_, i) => match({ total_cents: 50000 + i }));
+    const text = duplicateCheckMessage({ refusal: parseDuplicateDetail(detail({ match_count: 8, matches: five })) });
+    expect(text).toContain('8 receipts');
+    expect(text).toContain('And 3 more.');
+    expect((text.match(/\d\. A \$/g) ?? []).length).toBe(5);
+  });
+
+  it('starts with the number the person typed', () => {
+    const text = duplicateCheckMessage({ refusal: parseDuplicateDetail(detail()) }, ' #1234 ');
+    expect(text.startsWith('You entered check number #1234. ')).toBe(true);
+    expect(duplicateCheckMessage({ refusal: parseDuplicateDetail(detail()) })).not.toContain('You entered');
+  });
+
+  it('falls back to plain words without a usable detail', () => {
+    expect(duplicateCheckMessage({ refusal: null })).toContain('already has a receipt with this check number and amount');
   });
 });
