@@ -9,6 +9,7 @@ export const releaseNotes: ReleaseNotes = {
   "version": "0.4.0",
   "date": "2026-12-14",
   "items": [
+    "None from this PR alone (the screens PR shows the prepayment line on statements).",
     "On a booked quote, Remove section is greyed out, with the product and amount named, when that product was already drawn and no other section covers it.",
     "Nothing in the app. Only local test tooling changes.",
     "Example from the local browser test (Burndown, 7 acres each line):",

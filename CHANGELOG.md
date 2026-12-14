@@ -93,6 +93,7 @@ Releases of CRX Manager, newest first.
 * UI rulebook, and code-health blocks new native controls (#3319)
 
 #### 🧩 Other
+* database returns available prepayment and amount due after it (#3629, DB 1 of 2) (#3725)
 * rls reviewer: CHECK 11 database enforcement of protected business rules (#3750)
 * Quote Page Upgrades PR 3a: the right sales rep on the quote (database) (#3656)
 * Quote builder: grey out Remove section when product was already drawn (#3662) (#3717)
