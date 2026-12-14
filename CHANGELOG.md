@@ -23,6 +23,7 @@ Releases of CRX Manager, newest first.
 * M14 opening balances carried over from Chem Man (#3146)
 
 #### 🐛 Bug Fixes
+* field invoice Save money batch, 7 issues (#3726)
 * Logbook shows a recorded 0 gal as 0 gal (#3438) (#3746)
 * office review, Complete Job and My Day screen fixes (#3734)
 * member list always belongs to the open crew (#3718) (#3736)
