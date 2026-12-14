@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { accessSync, constants as fsConstants, existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { normalizeEol } from "./normalize-eol.mjs";
-import { solTargetRef } from "./write-codex-push-proof.mjs";
+import { isTrustedStoreCodexPath, solTargetRef } from "./write-codex-push-proof.mjs";
+import { localCodexExecutable } from "./lib/local-codex.mjs";
 // Named for its original test use, but the hazard is not test-specific: git exports
 // repository-local GIT_* variables to hook children, and GIT_DIR outranks BOTH `cwd`
 // and `-C <dir>`. Any check below that names a directory would otherwise silently
@@ -178,31 +179,31 @@ function runCommand(name, command, args, options = {}) {
   }
 }
 
-export function resolveNewestCodexBinary() {
-  const base = path.join(
-    process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || "", "AppData", "Local"),
-    "OpenAI",
-    "Codex",
-    "bin",
-  );
-  try {
-    const dirs = readdirSync(base, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => path.join(base, entry.name, "codex.exe"))
-      .filter((candidate) => existsSync(candidate));
-    dirs.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
-    return dirs[0] || null;
-  } catch {
-    return null;
+// The same Codex that codex-build, codex-hunt and the overnight gate start
+// (scripts/lib/local-codex.mjs: the Store copy, else a real AppData version folder; never a
+// `codex` on PATH). Looked up once per run: on Windows the lookup asks PowerShell where the
+// Store app lives.
+let trustedCodex;
+export function resolveTrustedCodexBinary(find) {
+  if (find) {
+    try { return { codex: find(), problem: "" }; } catch (error) { return { codex: null, problem: error.message }; }
   }
+  trustedCodex ??= resolveTrustedCodexBinary(localCodexExecutable);
+  return trustedCodex;
 }
 
-function checkCodexCli() {
-  const codex = resolveNewestCodexBinary();
-  if (!codex) {
-    return check("FAIL", "Codex CLI", "newest OpenAI Codex binary not found");
+export function checkCodexCli({ resolved = resolveTrustedCodexBinary(), platform = process.platform, version } = {}) {
+  if (!resolved.codex) return check("FAIL", "Codex CLI", resolved.problem || "trusted Codex CLI not found");
+  const result = version
+    ? version(resolved.codex)
+    : runCommand("Codex CLI", resolved.codex, ["--version"], { shell: false, warn: false });
+  // shortcut: when the Store copy is unavailable (not installed, or the lookup failed) the shared
+  // finder takes the newest AppData copy, which can be an old build (0.167.0-alpha on 2026-12-13);
+  // fixing that pick belongs in write-codex-push-proof.mjs.
+  if (result.status === "PASS" && platform === "win32" && !isTrustedStoreCodexPath(resolved.codex)) {
+    return check("WARN", "Codex CLI", `${result.note}; Codex Store copy unavailable, so this is the AppData copy, which can be an old build`);
   }
-  return runCommand("Codex CLI", codex, ["--version"], { shell: false, warn: false });
+  return result;
 }
 
 // Run a CLI status command and capture its outcome. Returns {ok, stdout, stderr};
@@ -231,8 +232,8 @@ function runStatus(command, args, options = {}) {
 // far more robust than inspecting auth.json's shape ourselves. `runner` is injectable for tests.
 export function checkCodexAuth(runner) {
   const run = runner || (() => {
-    const codex = resolveNewestCodexBinary();
-    if (!codex) return { ok: false, stdout: "", stderr: "newest OpenAI Codex binary not found" };
+    const { codex, problem } = resolveTrustedCodexBinary();
+    if (!codex) return { ok: false, stdout: "", stderr: problem || "trusted Codex CLI not found" };
     return runStatus(codex, ["login", "status"], { shell: false });
   });
   const r = run();
@@ -255,13 +256,13 @@ const APP_SERVER_OUTPUT_LIMIT = 4 * 1024 * 1024;
 // stdin stays open until the answer arrives: the server drops a pending request at EOF.
 // Every way out goes through finish(), which ends only the child started here.
 export function probeCodexHooks(cwd, {
-  codex = resolveNewestCodexBinary(),
+  codex = resolveTrustedCodexBinary().codex,
   spawnChild = spawn,
   timeoutMs = APP_SERVER_TIMEOUT_MS,
 } = {}) {
   return new Promise((resolve) => {
     if (!codex) {
-      resolve({ error: "newest OpenAI Codex binary not found" });
+      resolve({ error: "trusted Codex CLI not found" });
       return;
     }
     let child;

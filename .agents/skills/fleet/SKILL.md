@@ -1,6 +1,6 @@
 ---
 name: fleet
-description: "Use when the user asks for the CRX Fleet workflow; loads the canonical command from .claude/commands/fleet.md."
+description: "Use \"where are we across everything\" or \"catch me up\" for a read-only summary of ALL of Mason's parallel work in CRX. For one checkout use status. Loads the canonical CRX command .claude/commands/fleet.md."
 ---
 
 # Fleet

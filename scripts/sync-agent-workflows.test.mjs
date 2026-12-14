@@ -24,6 +24,7 @@ import { tempDir } from "./lib/test-temp-dir.mjs";
 import {
   archiveImportedSkills,
   classifyExtras,
+  commandDescription,
   commandTitle,
   gitEnvironment,
   isEntryPoint,
@@ -669,6 +670,105 @@ try {
     const parked = readFileSync(path.join(commandsRoot, "parked.md"), "utf8");
     assert.doesNotMatch(parked, /^---\r?\n/, "parked.md must not carry model/effort frontmatter");
     assert.equal(commandTitle(parked, "parked"), "Parked");
+  }
+
+  // (l) Codex picks a command-only skill from its description alone, so the adapter carries
+  //     the command's own words: a plain one-line frontmatter `description:` when present,
+  //     else the command's opening line (which names the job and how Mason asks for it).
+  {
+    assert.equal(
+      commandDescription("---\ndescription: Undo a bad deploy. Use when he says \"roll back\".\n---\nBody first line.\n"),
+      "Undo a bad deploy. Use when he says \"roll back\".",
+    );
+    // Routing frontmatter without a description, and a YAML comment that merely mentions
+    // one, fall through to the body's opening line.
+    assert.equal(
+      commandDescription("---\n# description: not this\nmodel: sonnet\neffort: low\n---\n\nShow the **dashboard**. Use when Mason says \"status\".\n\nMore.\n"),
+      "Show the dashboard. Use when Mason says \"status\".",
+    );
+    // Quoted and block-scalar values are not parsed; the opening line is used instead.
+    assert.equal(commandDescription("---\ndescription: >\n  folded\n---\nOpening.\n"), "Opening.");
+    assert.equal(commandDescription("---\ndescription: \"quoted\"\n---\nOpening.\n"), "Opening.");
+    assert.equal(commandDescription("---\r\ndescription: CRLF line.\r\n---\r\nBody.\r\n"), "CRLF line.");
+    // An empty value or a comment alone is no description; a trailing comment is dropped,
+    // while a `#` inside a word (C#) stays, as YAML reads it.
+    assert.equal(commandDescription("---\ndescription:\nmodel: sonnet\n---\nOpening.\n"), "Opening.");
+    assert.equal(commandDescription("---\ndescription: # fill in later\n---\nOpening.\n"), "Opening.");
+    assert.equal(commandDescription("---\ndescription:   #todo\n---\nOpening.\n"), "Opening.");
+    // YAML null (`~`, null, Null, NULL, with or without a comment) is no description either.
+    for (const empty of ["~", "null", "Null", "NULL", "~ # unset"]) {
+      assert.equal(commandDescription(`---\ndescription: ${empty}\n---\nOpening.\n`), "Opening.", `description: ${empty}`);
+    }
+    assert.equal(commandDescription("---\ndescription: nullable fields stay\n---\nOpening.\n"), "nullable fields stay");
+    // A plain description continued on indented lines is multiline YAML: not parsed, so the
+    // opening line wins (never just its first half). The next key at column one is not a continuation.
+    assert.equal(commandDescription("---\ndescription: Undo a bad\n  production deploy.\n---\nOpening.\n"), "Opening.");
+    assert.equal(commandDescription("---\r\ndescription: Undo a bad\r\n\tdeploy.\r\n---\r\nOpening.\r\n"), "Opening.");
+    assert.equal(commandDescription("---\ndescription: One line.\nmodel: sonnet\n---\nOpening.\n"), "One line.");
+    assert.equal(commandDescription("---\ndescription: Undo a deploy. # owner note\n---\nOpening.\n"), "Undo a deploy.");
+    assert.equal(commandDescription("---\ndescription: Port the C# helper.\n---\nOpening.\n"), "Port the C# helper.");
+    assert.equal(commandDescription("\n\n# Heading opener\n\nText.\n"), "Heading opener");
+    // A `description:` in the body is prose, not frontmatter.
+    assert.equal(commandDescription("Opening line.\n\ndescription: body text\n"), "Opening line.");
+
+    // Every real command-only adapter: the command's own description, with realistic phrases
+    // Mason uses, and a Codex adapter that points at its canonical source.
+    const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
+    const repoRoot = path.join(scriptsDir, "..");
+    const commandsRoot = path.join(repoRoot, ".claude", "commands");
+    const skillDirs = new Set(readdirSync(path.join(repoRoot, ".claude", "skills")));
+    const commandOnly = readdirSync(commandsRoot)
+      .filter((file) => file.endsWith(".md") && !skillDirs.has(file.replace(/\.md$/, "")))
+      .map((file) => file.replace(/\.md$/, ""))
+      .sort();
+    assert.ok(commandOnly.length > 0, "no command-only commands found");
+    const described = new Map(commandOnly.map((name) => [
+      name,
+      commandDescription(readFileSync(path.join(commandsRoot, `${name}.md`), "utf8")),
+    ]));
+    for (const [name, description] of described) {
+      assert.ok(description.length >= 60 && description.length <= 320, `${name}: description must be one short line (${description.length} chars)`);
+      assert.match(description, /"[^"]{4,}"/, `${name}: description must quote at least one phrase Mason would say`);
+      const adapter = readFileSync(path.join(repoRoot, ".agents", "skills", name, "SKILL.md"), "utf8");
+      const frontmatterDescription = JSON.parse(adapter.match(/^description: (".*")$/m)?.[1] ?? "null");
+      assert.equal(
+        frontmatterDescription,
+        `${description} Loads the canonical CRX command .claude/commands/${name}.md.`,
+        `${name}: the generated Codex adapter must carry the command's own description`,
+      );
+    }
+    // rollback keeps its explicit one-line description word for word.
+    const rollbackSource = readFileSync(path.join(commandsRoot, "rollback.md"), "utf8");
+    assert.equal(described.get("rollback"), rollbackSource.match(/^description: (.+)$/m)[1].trim());
+
+    // Realistic requests land on the command whose description names them.
+    const triggers = [
+      ["back up my memory", "backup-claude-memory"],
+      ["is my data backed up?", "backup-db"],
+      ["let Codex hunt and you fix", "codex-driven-bug-hunt"],
+      ["where are we across everything", "fleet"],
+      ["re-check the money section", "gauntlet-section"],
+      ["has the workflow map drifted?", "map-drift-audit"],
+      ["is this migration safe?", "migration-review"],
+      ["start the overnight bug hunt", "overnight-bug-hunt"],
+      ["what's parked", "parked"],
+      ["is this ready to commit?", "preflight"],
+      ["the app threw an error", "quick-fix"],
+      ["is my foundation solid enough to build on?", "review-workflow"],
+      ["roll back", "rollback"],
+      ["run the known-issues loop", "run-loop"],
+      ["ship it", "ship"],
+      ["does it build?", "status"],
+    ];
+    assert.deepEqual(triggers.map(([, name]) => name).sort(), commandOnly, "one realistic trigger per command-only command");
+    for (const [phrase, name] of triggers) {
+      assert.ok(described.get(name).toLowerCase().includes(phrase.toLowerCase()), `${name} must name "${phrase}"`);
+      const others = [...described].filter(([other, text]) => other !== name && text.toLowerCase().includes(`"${phrase.toLowerCase()}"`));
+      assert.deepEqual(others.map(([other]) => other), [], `"${phrase}" must point at ${name} only`);
+    }
+    // status is this checkout; fleet is every parallel window. Each names the other for the other job.
+    assert.match(described.get("status"), /this one checkout[\s\S]*use fleet/);
+    assert.match(described.get("fleet"), /ALL of Mason's parallel work[\s\S]*use status/);
   }
 
   // --archive-imported moves Codex importer output out of the active skills directory

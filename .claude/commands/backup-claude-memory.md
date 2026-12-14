@@ -1,3 +1,5 @@
+Use "back up my memory" for a private Claude memory snapshot outside the CRX app repository.
+
 Snapshot the Claude agent-memory notes to the PRIVATE off-site repo `masonwells1/CRX_Backups`. The memory notes live only on Mason's machine (`~/.claude/projects/<project>/memory/`) — nothing else backs them up, and they are the one artifact that must never land in this repo.
 
 Mason does not type this command name. Run this flow when he says anything like: "back up my memory", "back up your notes", "save the decisions somewhere", "do we have a copy of your memory?". (If he only asks *whether* they're backed up, read `claude-memory/manifest.json` in `CRX_Backups` and report its `completed_at` and `file_count` — no new snapshot needed.)

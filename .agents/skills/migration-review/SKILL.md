@@ -1,6 +1,6 @@
 ---
 name: migration-review
-description: "Use when the user asks for the CRX Migration Review workflow; loads the canonical command from .claude/commands/migration-review.md."
+description: "Use \"is this migration safe?\" or \"review this migration\" to check a CRX database change. Review alone never authorizes application. Loads the canonical CRX command .claude/commands/migration-review.md."
 ---
 
 # Migration Review

@@ -1,6 +1,6 @@
 ---
 name: overnight-bug-hunt
-description: "Use when the user asks for the CRX Overnight Bug Hunt workflow; loads the canonical command from .claude/commands/overnight-bug-hunt.md."
+description: "Use \"start the overnight bug hunt\" for an authorized Claude-led CRX find and fix cycle with independent Codex verification. Loads the canonical CRX command .claude/commands/overnight-bug-hunt.md."
 ---
 
 # Overnight Bug Hunt

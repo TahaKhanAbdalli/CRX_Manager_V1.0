@@ -1,6 +1,6 @@
 ---
 name: preflight
-description: "Use when the user asks for the CRX Preflight workflow; loads the canonical command from .claude/commands/preflight.md."
+description: "Use \"is this ready to commit?\" to check the current CRX changes before committing. Report findings without committing. Loads the canonical CRX command .claude/commands/preflight.md."
 ---
 
 # Preflight

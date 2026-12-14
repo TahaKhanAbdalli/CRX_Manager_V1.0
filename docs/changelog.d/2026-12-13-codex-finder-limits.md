@@ -1,0 +1,10 @@
+## 2026-12-13 - Codex finder: health skips linked folders; install and trust limits written down
+
+- `npm run agent-health` continues to list only real version folders under `AppData\Local\OpenAI\Codex\bin`; a symlink or junction there (which can point anywhere) is skipped, and links alone count as no install. Its warning now says the Codex Store copy is unavailable (not installed, or the Store lookup failed) and the AppData copy in use can be an old build.
+- The Codex skill descriptions generator treats an empty `description:` or one holding only a YAML comment as missing and uses the command's opening line; a trailing ` # comment` is dropped. Its test no longer pins the number of commands, but still needs one realistic trigger phrase for every command-only command.
+
+Local launchers now require an approved installation. A PATH-only install no longer suffices.
+
+- Every Codex run uses `codexExecutable()` in `scripts/write-codex-push-proof.mjs`: the Codex app's Store copy, else the newest per-user AppData copy. A `codex` on PATH is never used. With neither, the run stops. Health, `codex-build` and `codex-hunt` reach it through `scripts/lib/local-codex.mjs`, which lists only real AppData version folders (see `2026-12-13-local-codex-finder.md`). The overnight gate is a protected file, so it calls the finder directly with the same real-folder filter written inline and imports no unprotected helper (see `2026-12-14-overnight-gate-finder.md`).
+- Without the Store app, the newest AppData copy may be an old build. The shared finder itself (a protected file, used directly by reviews and proofs) still follows a linked version folder. Fixing either belongs in `write-codex-push-proof.mjs` with its own review.
+- The overnight gate does not use the one-retry fallback to the npm-installed Codex. That fallback (Mason, 2026-10-08) covers the review runner shared by `write-codex-push-proof.mjs`, `write-apply-proofs.mjs` and `luna-review.mjs`. The overnight gate fails closed instead: a Codex that cannot start its sandbox exits non-zero and prints `GATE-FAILED`, so the cycle stops with no verdict.

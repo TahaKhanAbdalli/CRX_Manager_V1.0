@@ -1,3 +1,9 @@
+Use "re-check the money section" or "run the next section" for a specific part of the recurring CRX foundation audit.
+
+For a question or read-only recheck report in chat. Do not write files or advance the queue. Only run the report and queue steps with authority to update those records. This live audit requires an authorized production target. Never substitute it for staging or local review.
+
+Before collecting evidence check for authorized read-only tools and, for encoded sections only, the Claude Workflow runtime. If missing, coordinate directly with an available Claude session for the exact read-only scope. Include the revision, target and holds. Require acknowledgment and fresh evidence. Never ask Mason to relay it. If unavailable, report incomplete coverage.
+
 Run one or more numbered sections of the **CRX Live Foundation Gauntlet** — the recurring read-only foundation audit tracked in `docs/audits/gauntlet/`.
 
 Mason does not need to remember this command name. Treat plain-English requests like these as requests to use this workflow:
@@ -8,7 +14,7 @@ Mason does not need to remember this command name. Treat plain-English requests 
 - "Run the next gauntlet section."
 - "Is the inventory foundation still solid?"
 
-This is **read-only**. It analyzes, writes one dated report, and updates the queue index. It never edits application code, applies a migration, deploys, or commits.
+Application code and live data remain read-only. For an authorized record update, write one dated report and update the queue index.
 
 ## Section map
 
@@ -34,9 +40,11 @@ Then check state:
 
 ```bash
 git status --short --branch
-git fetch origin main
+git ls-remote origin refs/heads/main
 git rev-list --left-right --count origin/main...HEAD
 ```
+
+Check the advertised main SHA against the tracking ref before using the count. If stale, refresh with `git fetch origin main` in the dedicated audit checkout and repeat the comparison. Keep a read-only source checkout untouched. Verify the fresh SHA and record the actual fetch time for Section 5. If freshness cannot be established, report the section incomplete.
 
 If the branch is **behind** `origin/main`, say so before reporting any drift finding — a behind branch manufactures false "live is ahead of the repo" findings. This is the #1 false BLOCKER in this repo.
 
@@ -61,6 +69,8 @@ The workflow **checks that the evidence is about the section**, not merely well-
 Every `source` must look like something a second person can re-run: a file path, a migration stamp, a function call, a SQL statement, a `pg_*`/`information_schema` probe, a snake_case object name, or a command starting with `git`/`gh`/`npm`/`node`/`psql`/`supabase`/`mcp`. `"I checked the money tables"` is not a source.
 
 ## Step 2 — Run the workflow
+
+For encoded sections only, require a completed workflow and verified evidence. For manual sections 10–15 follow Step 0 instead. Never infer a pass.
 
 Invoke the `gauntlet-sections-loop` Workflow with:
 
@@ -132,11 +142,13 @@ If `settled` is false, the report must say the section is **incomplete**, even w
 
 **Cite or cut applies to confirmed findings only.** A finding with no `file:line`, migration filename, constraint name, or RPC name never reaches `confirmed` — the workflow routes it to `unverified` where it blocks settlement. Do not "drop" anything from `unverified` or `blocked`; those are the gaps, and deleting them is how an unreviewed section comes to read as a pass.
 
-## Step 4 — Write the report
+## Step 4 — Write the report only when authorized
 
-Write to `docs/audits/gauntlet/<YYYY-MM-DD>-section-<NN>-<slug>-refresh.md` (real date from `TZ='America/Chicago' date +%F`), following the shape of the existing section reports in that folder: verdict, scope, method, findings by severity with citations, verified-safe, and a recommended next action per finding.
+For read-only rechecks skip Steps 4 and 5. Report findings and gaps directly without claiming a saved path or queue change.
 
-## Step 5 — Update the queue index (required)
+Write to `docs/audits/gauntlet/<YYYY-MM-DD>-section-<NN>-<slug>-refresh.md` (real date from `node -p "new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'})"`), following the shape of the existing section reports in that folder: verdict, scope, method, findings by severity with citations, verified-safe, and a recommended next action per finding.
+
+## Step 5 — Update audit records only when authorized
 
 A run that does not update `docs/audits/gauntlet/live-foundation-gauntlet-index.md` leaves the next session with a stale picture. Update:
 

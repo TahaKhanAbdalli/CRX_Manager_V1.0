@@ -1,6 +1,6 @@
 ---
 name: gauntlet-section
-description: "Use when the user asks for the CRX Gauntlet Section workflow; loads the canonical command from .claude/commands/gauntlet-section.md."
+description: "Use \"re-check the money section\" or \"run the next section\" for a specific part of the recurring CRX foundation audit. Loads the canonical CRX command .claude/commands/gauntlet-section.md."
 ---
 
 # Gauntlet Section

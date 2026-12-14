@@ -1,3 +1,5 @@
+Use "let Codex hunt and you fix" for an authorized CRX bug hunt with Codex finding issues and Claude verifying and repairing them.
+
 Run ONE cycle of the **CRX Codex-Driven Bug Hunt** — the mirror of the Claude-driven `overnight-bug-hunt`: **Codex is the hunter/driver**, **Claude is the decider + fixer**, and **Codex takes a final glance** at each fix. Codex finds candidates in the code; Claude grounds each against the LIVE DB (this loop deliberately launches the hunter with no DB connector — see below; that is a workflow choice, not a Codex limit), decides what's real, and lands the fix through the project guardrails. Fixes go to the isolated debug branch only. **Never touches production.**
 
 Mason does not type this command name. Treat plain-English requests like these as a request to run / continue this loop:

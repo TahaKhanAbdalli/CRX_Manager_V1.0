@@ -1,6 +1,8 @@
+Use "ship it", "land it" or "get this change into staging" for the protected CRX review and delivery process. Respect all holds and human-only actions.
+
 Drive a coding job through review, a pull request, and an authorized merge under `AGENTS.md` › Safety and Protected Delivery. Claude or Codex lands staging merges; production stays with Claude, Taha and Mason. Honor guard refusals and the written delivery policy below.
 
-**The job** is everything after `/ship`. If none was given, ask Mason what it is, then proceed.
+**The job** is the change identified by the request and current conversation, including any text after `/ship`. If context leaves more than one plausible job or none, ask which change Mason means.
 
 ## Codex delivery policy
 
@@ -52,6 +54,8 @@ Subagent reviewers (Step 3) → **Luna** (`gpt-6-luna`/xhigh, advisory; at most 
 **Warning, never a gate.** The lander runs `npm run pr-readiness -- <n>` immediately before the merge and reads its `final Opus review:` line; both merge gates (Claude's and Codex's) also print `FINAL OPUS REVIEW WARNING` on stderr when they reach a staging allow point with a record that is missing, unclear, incomplete or not for the head; the notice comes before the final decision, so a later check may still refuse that merge. A PR whose author is known and is not Mason (`masonwells1`) is outside the pilot. A SETTLED record always gets `CHECK BY HAND` instead of silence: the checker never judges findings prose, so before merging the lander checks each finding's settlement, and a fallback's evidence, against the review's real output, with nothing left open. The gates read only what they already hold in memory and skip descriptions or Proof sections too long to check; readiness also checks commit messages for explicit authorship wording (such as `built by Terra` or `Codex wrote`, never just a reviewer's name) and, for CLEAN, this computer's Opus receipt (left by a clean Opus 5.5 base-main or base-staging run on that commit, so it can only fail to corroborate). All of it is in `.claude/hooks/final-opus-review-lib.mjs` and reads a self-reported description, so no notice is not permission. Correct every warning before merging, except these by design. After later docs-only commits the record keeps the hash actually reviewed and Proof says why (a docs-only carry forward); a newer head is never recorded as reviewed. A `Builder:` Claude-only line on a `codex/` branch or with a commit message saying a Codex model built or wrote code is reconciled by verifying that no Codex-written code remains and recording that evidence in Proof, never by relabelling the builder or inventing a review; if that cannot be verified, use `Builder: Unknown` and get the review. A missing local receipt when the review ran in another clone or computer is reconciled only with that run's saved terminal output showing `Base-staging review decision: CLEAN` beside its matching per-run capture (`Frozen HEAD` this head, the same `Merge-base`); without both, run a fresh review.
 
 ## Step 0 — Branch
+
+For an existing change first verify the owned feature branch, worktree, base, commits and open PR. Preserve that branch and its work. Never switch away from pending changes or recreate an existing job from the base. The new-branch command below is only for starting new work.
 
 Never work on `main` or `staging`: `git fetch origin && git switch -c ship/<slug> origin/staging` (a hotfix: `hotfix/<name>` from `origin/main`). Tell Mason the branch. Re-check the branch right before every commit.
 

@@ -95,9 +95,8 @@ So the map is the **checklist**; the live DB + code are the **truth**. Your job 
 
 ## 3. Step 0 — Freshen the map, then load its claims
 
-1. **Freshen** (so the map reflects current code): `npm run generate-map`. Note the printed
-   stats line (`N routes · N RPC calls · N issues`). If `npm` isn't desired, proceed with the
-   committed map but **note in the report that the map was not re-freshened**.
+1. Use a single isolated snapshot of the exact source under review as the working root for **all** passes, map generation, source reads and comparisons. Record the revision and local changes. Verify they still match before reporting. Never mix checkout versions. Run `npm run generate-map` only in the snapshot. Stop as incomplete if isolation or fidelity fails. Note the printed
+   stats line (`N routes · N RPC calls · N issues`). If generation cannot run, mark the comparison incomplete. The committed map alone is not proof of a refresh.
 2. **Load claims** into working memory:
    - The **page set** with role labels (`page-admin` / `page-sales` / `page-all` / `page-auth`)
      and group, from the `NODES` array.
@@ -253,8 +252,7 @@ than by missed bugs.** Prefer a short, true report over a long, speculative one.
 
 ## 7. Output — the report file
 
-Write **one** file: `docs/audits/<YYYY-MM-DD>-map-drift-audit.md` (use the real date; ask the
-user or read it from the environment — never fabricate it). Nothing else is written or changed.
+Report in chat unless a file is requested. Only then write one report at `docs/audits/<YYYY-MM-DD>-map-drift-audit.md`. Read today's Chicago date from the host with `node -p "new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'})"`. Leave the source checkout otherwise unchanged.
 
 ```markdown
 # Map-Drift Audit — <YYYY-MM-DD>

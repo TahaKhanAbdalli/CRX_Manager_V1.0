@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -36,10 +36,12 @@ import {
   hookHandOff,
   compareCodexHooks,
   compareSyncedFiles,
+  checkCodexCli,
   probeCodexHooks,
-  resolveNewestCodexBinary,
+  resolveTrustedCodexBinary,
   summarizeChecks,
 } from "./agent-health-check.mjs";
+import { localCodexExecutable } from "./lib/local-codex.mjs";
 import { clearWorktreeOverride } from "./install-git-hooks.mjs";
 import { gitLocalEnvironmentNames } from "../.claude/hooks/git-test-env.mjs";
 import { tempDir } from "./lib/test-temp-dir.mjs";
@@ -262,7 +264,7 @@ try {
   // exact case a JSON-shape smoke would have falsely PASSed).
   assert.equal(checkCodexAuth(() => ({ ok: false, stdout: "", stderr: "Error checking login status: missing field `id_token`" })).status, "FAIL");
   // Binary not found → FAIL.
-  assert.equal(checkCodexAuth(() => ({ ok: false, stdout: "", stderr: "newest OpenAI Codex binary not found" })).status, "FAIL");
+  assert.equal(checkCodexAuth(() => ({ ok: false, stdout: "", stderr: "trusted Codex CLI not found" })).status, "FAIL");
 
   // Claude: PASS only on loggedIn:true; logged-out/unparseable/CLI-missing → WARN (env or
   // apiKeyHelper auth may still work for non-interactive `claude -p`).
@@ -731,24 +733,130 @@ try {
 
     const unspawnable = await probeCodexHooks("C:/repo", { codex: "codex.exe", spawnChild: () => { throw new Error("EACCES C:\\Users\\private"); }, timeoutMs: 2000 });
     assert.equal(unspawnable.error, "codex app-server could not start");
-    assert.match((await probeCodexHooks("C:/repo", { codex: null })).error, /binary not found/);
+    assert.match((await probeCodexHooks("C:/repo", { codex: null })).error, /trusted Codex CLI not found/);
   }
 
-  // Only the installed Codex folder may supply the binary: a `codex.exe` in the repository
-  // is repository content, and this check starts whatever it resolves to.
+  // The health check, codex-build, codex-hunt and the overnight gate all start the same local
+  // Codex (lib/local-codex.mjs over the shared codexExecutable): the Store app copy, else the
+  // newest real AppData version folder, and never a `codex` on PATH or a planted binary.
   {
-    const repository = path.join(root, "planted-binary");
-    mkdirSync(repository);
-    writeFileSync(path.join(repository, "codex.exe"), "");
-    const savedLocalAppData = process.env.LOCALAPPDATA;
-    process.env.LOCALAPPDATA = path.join(root, "no-codex-install");
-    try {
-      assert.equal(resolveNewestCodexBinary(repository), null);
-      assert.equal(resolveNewestCodexBinary(), null, "with no install there is no binary, whatever the repository holds");
-    } finally {
-      if (savedLocalAppData === undefined) delete process.env.LOCALAPPDATA;
-      else process.env.LOCALAPPDATA = savedLocalAppData;
+    const STORE_DIR = "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1210.1.0_x64__2p2nqsd0c76g0";
+    const STORE_EXE = `${STORE_DIR}\\app\\resources\\codex.exe`;
+    const HOME = "C:\\Users\\someone";
+    const APPDATA_EXE = `${HOME}\\AppData\\Local\\OpenAI\\Codex\\bin\\old\\codex.exe`;
+    const windows = (overrides) => () => localCodexExecutable({
+      platform: "win32",
+      home: HOME,
+      readDir: () => { throw new Error("ENOENT"); },
+      storeInstallDirs: () => { throw new Error("Store lookup found no OpenAI.Codex package"); },
+      pathExists: () => true,
+      statFn: () => ({ mtimeMs: 1 }),
+      realPath: (candidate) => candidate,
+      ...overrides,
+    });
+
+    // Missing install: no binary, the finder's reason is kept, and nothing falls back to PATH.
+    const missing = resolveTrustedCodexBinary(windows({}));
+    assert.equal(missing.codex, null);
+    assert.match(missing.problem, /Trusted Codex CLI not found/);
+    assert.match(missing.problem, /PATH shims and env overrides are intentionally refused/);
+    const missingCli = checkCodexCli({ resolved: missing, platform: "win32", version: () => assert.fail("must not run a missing binary") });
+    assert.equal(missingCli.status, "FAIL");
+    assert.match(missingCli.note, /Trusted Codex CLI not found/);
+
+    // A repository copy or a user-writable alias is not trusted even when the Store lookup names it.
+    const planted = path.join(root, "planted-binary");
+    mkdirSync(planted);
+    writeFileSync(path.join(planted, "codex.exe"), "");
+    assert.equal(resolveTrustedCodexBinary(windows({ storeInstallDirs: () => [planted] })).codex, null);
+    assert.equal(resolveTrustedCodexBinary(windows({
+      storeInstallDirs: () => [`${HOME}\\AppData\\Local\\Microsoft\\WindowsApps\\OpenAI.Codex_26.1210.1.0_x64__2p2nqsd0c76g0`],
+    })).codex, null);
+
+    // Windows with the Store app: that copy wins over AppData, and the check passes as is.
+    const store = resolveTrustedCodexBinary(windows({ storeInstallDirs: () => [STORE_DIR], readDir: () => ["old"] }));
+    assert.equal(store.codex, STORE_EXE);
+    const storeCli = checkCodexCli({ resolved: store, platform: "win32", version: (codex) => ({ status: "PASS", name: "Codex CLI", note: `codex-cli 0.177.4 (${codex === STORE_EXE})` }) });
+    assert.deepEqual(storeCli, { status: "PASS", name: "Codex CLI", note: "codex-cli 0.177.4 (true)" });
+
+    // Windows without the Store app: the AppData copy runs, but the check warns it can be stale.
+    const appData = resolveTrustedCodexBinary(windows({ readDir: () => ["old"] }));
+    assert.equal(appData.codex, APPDATA_EXE);
+    const appDataCli = checkCodexCli({ resolved: appData, platform: "win32", version: () => ({ status: "PASS", name: "Codex CLI", note: "codex-cli 0.167.0-alpha" }) });
+    assert.equal(appDataCli.status, "WARN");
+    assert.match(appDataCli.note, /0\.167\.0-alpha; Codex Store copy unavailable, so this is the AppData copy, which can be an old build/);
+
+    // The local finder skips linked AppData version folders: a junction to a newer codex.exe
+    // elsewhere loses to the real (older) version folder, and links alone count as no install.
+    {
+      // Real folders on the host (Windows in dev, Ubuntu in CI), so the host's platform and
+      // executable name; "junction" is a directory link on Windows and ignored elsewhere.
+      const exe = process.platform === "win32" ? "codex.exe" : "codex";
+      const binRoot = path.join(root, "appdata-bin");
+      const elsewhere = path.join(root, "linked-target");
+      mkdirSync(path.join(binRoot, "real"), { recursive: true });
+      mkdirSync(elsewhere);
+      writeFileSync(path.join(binRoot, "real", exe), "");
+      writeFileSync(path.join(elsewhere, exe), "");
+      utimesSync(path.join(binRoot, "real", exe), 1, 1);
+      symlinkSync(elsewhere, path.join(binRoot, "zz-linked"), "junction");
+      const noStore = { platform: process.platform, binRoot, storeInstallDirs: () => { throw new Error("Store lookup found no OpenAI.Codex package"); } };
+      assert.equal(
+        resolveTrustedCodexBinary(() => localCodexExecutable(noStore)).codex,
+        path.join(binRoot, "real", exe),
+        "a linked version folder must never be chosen",
+      );
+      // The newer linked copy is what an unfiltered listing would pick: the skip is what wins.
+      assert.equal(
+        resolveTrustedCodexBinary(() => localCodexExecutable({ ...noStore, readDir: readdirSync })).codex,
+        path.join(binRoot, "zz-linked", exe),
+      );
+      rmSync(path.join(binRoot, "real"), { recursive: true });
+      const onlyLinked = resolveTrustedCodexBinary(() => localCodexExecutable(noStore));
+      assert.equal(onlyLinked.codex, null, "a linked version folder alone is no install");
+      assert.match(onlyLinked.problem, /Trusted Codex CLI not found/);
     }
+    // A version command that fails stays a FAIL, never softened to the stale-copy WARN.
+    assert.equal(checkCodexCli({ resolved: appData, platform: "win32", version: () => ({ status: "FAIL", name: "Codex CLI", note: "boom" }) }).status, "FAIL");
+    // Linux/macOS installs have no Store copy, so no stale-copy warning there.
+    assert.equal(checkCodexCli({ resolved: { codex: "/home/x/.local/share/OpenAI/Codex/bin/a/codex", problem: "" }, platform: "linux", version: () => ({ status: "PASS", name: "Codex CLI", note: "ok" }) }).status, "PASS");
+
+    // codex-build, codex-hunt and the overnight gate start the same local finder and stop when it
+    // finds nothing; none calls the unfiltered finder directly or keeps a PATH `codex` or a
+    // hard-coded install folder as a fallback. (Each is a CLI that acts on import, so its wiring is
+    // pinned from source; the finder's behavior is exercised above and in write-codex-push-proof.test.mjs.)
+    const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
+    const noPathOrFixedFolder = (script, source) => {
+      assert.doesNotMatch(source, /=\s*['"]codex['"]|return ['"]codex['"]/, `${script} must not fall back to a PATH codex`);
+      assert.doesNotMatch(source, /AppData[\\/]+Local[\\/]+OpenAI|binRoot/i, `${script} must keep the finder's own per-user root`);
+    };
+    for (const script of ["codex-build.mjs", "codex-hunt.mjs"]) {
+      const source = readFileSync(path.join(scriptsDir, script), "utf8");
+      assert.match(source, /import \{ localCodexExecutable \} from '\.\/lib\/local-codex\.mjs'/, `${script} must import the local finder`);
+      assert.match(source, /try \{\s*codex = localCodexExecutable\(\)\s*\} catch \(error\) \{[\s\S]{0,200}?\bfail\(error\.message\)/, `${script} must stop when no trusted Codex exists`);
+      assert.doesNotMatch(source, /(?<!local)[Cc]odexExecutable\(/, `${script} must not call the unfiltered finder`);
+      noPathOrFixedFolder(script, source);
+    }
+    // The overnight gate is a protected file, so it imports no unprotected helper it did not
+    // already have: it calls the protected shared finder itself with the same real-folder filter.
+    const gate = readFileSync(path.join(scriptsDir, "overnight-codex-gate.mjs"), "utf8");
+    assert.deepEqual(
+      [...gate.matchAll(/^import .* from '([^']+)'$/gm)].map((match) => match[1]),
+      ["node:child_process", "node:fs", "./write-codex-push-proof.mjs", "./lib/codex-computer-use.mjs"],
+      "overnight gate must not gain an import",
+    );
+    assert.match(gate, /try \{\s*codex = codexExecutable\(\{ readDir: realVersionDirs \}\)\s*\} catch \(error\) \{[\s\S]{0,200}?\bfail\(error\.message\)/);
+    const linkFilter = ".filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())";
+    assert.ok(gate.includes(linkFilter), "overnight gate must skip linked version folders");
+    assert.ok(readFileSync(path.join(scriptsDir, "lib", "local-codex.mjs"), "utf8").includes(linkFilter), "the gate's filter must match the local finder's");
+    noPathOrFixedFolder("overnight-codex-gate.mjs", gate);
+    // Health uses the same local finder by default, and that finder depends only on the shared
+    // resolver, never on health's other checks.
+    const healthSource = readFileSync(path.join(scriptsDir, "agent-health-check.mjs"), "utf8");
+    assert.match(healthSource, /resolveTrustedCodexBinary\(localCodexExecutable\)/);
+    assert.doesNotMatch(healthSource, /(?<!local)[Cc]odexExecutable\(/, "health must not call the unfiltered finder");
+    const localImports = [...readFileSync(path.join(scriptsDir, "lib", "local-codex.mjs"), "utf8").matchAll(/^import .* from "([^"]+)";$/gm)].map((match) => match[1]);
+    assert.deepEqual(localImports, ["node:fs", "../write-codex-push-proof.mjs"]);
   }
 } finally {
   rmSync(root, { recursive: true, force: true });

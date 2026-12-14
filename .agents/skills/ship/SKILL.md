@@ -1,6 +1,6 @@
 ---
 name: ship
-description: "Use when the user asks for the CRX Ship workflow; loads the canonical command from .claude/commands/ship.md."
+description: "Use \"ship it\", \"land it\" or \"get this change into staging\" for the protected CRX review and delivery process. Respect all holds and human-only actions. Loads the canonical CRX command .claude/commands/ship.md."
 ---
 
 # Ship

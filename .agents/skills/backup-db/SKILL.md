@@ -1,6 +1,6 @@
 ---
 name: backup-db
-description: "Use when the user asks for the CRX Backup Db workflow; loads the canonical command from .claude/commands/backup-db.md."
+description: "Use \"back up the database\" for a local CRX data backup. For \"is my data backed up?\" only verify existing backup evidence without starting a new backup. Loads the canonical CRX command .claude/commands/backup-db.md."
 ---
 
 # Backup Db

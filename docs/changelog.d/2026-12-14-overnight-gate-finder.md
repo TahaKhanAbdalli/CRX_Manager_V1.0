@@ -1,0 +1,6 @@
+## 2026-12-14 - Overnight gate finds Codex without an unprotected helper; multiline skill descriptions fall back
+
+- `scripts/overnight-codex-gate.mjs` is a protected file, so it no longer imports `scripts/lib/local-codex.mjs`. It calls the protected shared finder (`codexExecutable()` in `scripts/write-codex-push-proof.mjs`) directly, with the same real-folder filter written inline using `node:fs`. It keeps the finder's own per-user AppData root and Store-first order. Linked version folders are still skipped, a `codex` on PATH is never used, and there is no new retry. Health, `codex-build` and `codex-hunt` keep using `local-codex.mjs`. Protections, proof tooling, verdicts and gates are unchanged.
+- `scripts/agent-health-check.test.mjs` pins that exception: the gate's import list is exactly its earlier four, it calls the shared finder with the real-folder filter and stops when none is found, and its filter matches `local-codex.mjs` word for word.
+- The skill description generator treats a plain `description:` continued on indented lines (multiline YAML) like other unsupported forms and uses the command's opening line, never just the first half.
+- Tests pass on Windows and in a Linux Node 24 container. On this PC the gate's finder call resolves to the Codex app's Store copy.
