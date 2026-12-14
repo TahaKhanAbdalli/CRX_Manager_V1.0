@@ -254,6 +254,32 @@ describe('AddCropProgramDialog', () => {
     expect(line).not.toHaveProperty('acres_source');
   });
 
+  it('blocks a rounded-up acreage until the rep enters the intended amount', () => {
+    const { onConfirm } = openDialog();
+    pick();
+    fireEvent.change(acresBox(), { target: { value: '0.0199999999999999999' } });
+    expect(acresBox()).toHaveAccessibleDescription('Enter acres with fewer significant digits.');
+    expect(confirmButton()).toBeDisabled();
+    fireEvent.keyDown(acresBox(), { key: 'Enter' });
+    expect(onConfirm).not.toHaveBeenCalled();
+    fireEvent.change(acresBox(), { target: { value: '0.02' } });
+    fireEvent.click(confirmButton());
+    expect(onConfirm.mock.calls[0][0].sections[0].items[0]).toMatchObject({ acres: 0.02, total_units_needed: 0.01 });
+  });
+
+  it('requires fresh confirmation when only the price per acre changes with blank acres', () => {
+    const { update, onConfirm } = openDialog();
+    pick();
+    expect(screen.getByText('$1.81/acre')).toBeVisible();
+    update({ conversions: [{ ...base.conversions[0], factor_oz: 64 }, base.conversions[1]] });
+    fireEvent.click(confirmButton());
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(screen.getByText('Prices or products changed. Check and confirm again.')).toBeVisible();
+    clickAfterReview();
+    expect(screen.getByText('$3.63/acre')).toBeVisible();
+    expect(onConfirm.mock.calls[0][0].sections[0].items[0]).toMatchObject({ acres: null, price_per_acre: 3.63 });
+  });
+
   it('accepts a trailing dot and confirms immediately after an acres edit', () => {
     const { onConfirm } = openDialog();
     pick();
@@ -456,6 +482,61 @@ describe('AddCropProgramDialog', () => {
     expect(onConfirm.mock.calls[0][0].sections[0].items[0]).toMatchObject({ acres: null, price_per_unit: 7.25 });
   });
 
+  it.each([true, false])('explains cleared acres for identical prices (tier ready immediately: %s)', (tierApplied) => {
+    const { update } = openDialog();
+    pick();
+    fireEvent.change(acresBox(), { target: { value: '80' } });
+    update({ customerId: 'other', tierApplied });
+    if (!tierApplied) update({ customerId: 'other', tierApplied: true });
+    const notice = 'Customer changed. Acres cleared. Check and confirm again.';
+    expect(screen.getByText(notice)).toBeVisible();
+    expect(screen.queryByText(/Prices or products changed/)).not.toBeInTheDocument();
+    fireEvent.change(acresBox(), { target: { value: '40' } });
+    expect(screen.queryByText(notice)).not.toBeInTheDocument();
+  });
+
+  it.each(['second', null])('keeps the reset notice across an intermediate customer %s', (customerId) => {
+    const { update } = openDialog();
+    pick();
+    fireEvent.change(acresBox(), { target: { value: '80' } });
+    update({ customerId, tierApplied: false });
+    update({ customerId: 'third' });
+    expect(acresBox()).toHaveValue('');
+    expect(screen.getByText(/Acres cleared/)).toBeVisible();
+    fireEvent.change(acresBox(), { target: { value: '30' } });
+    expect(screen.queryByText(/Acres cleared/)).not.toBeInTheDocument();
+  });
+
+  it('removes the reset notice when a changed program list clears the selection', () => {
+    const { update } = openDialog();
+    pick();
+    fireEvent.change(acresBox(), { target: { value: '80' } });
+    update({ customerId: 'second' });
+    expect(screen.getByText(/Acres cleared/)).toBeVisible();
+    update({ customerId: 'second', programsRead: {
+      status: 'loaded', settingValue: JSON.stringify([{ ...program, name: 'Replacement' }]),
+    } });
+    expect(screen.queryByText(/Acres cleared/)).not.toBeInTheDocument();
+  });
+
+  it('does not report a reset for blank acres', () => {
+    const { update } = openDialog();
+    pick();
+    update({ customerId: 'other' });
+    expect(screen.queryByText(/Acres cleared/)).not.toBeInTheDocument();
+  });
+
+  it('does not report a reset after the rep has reentered acres while prices load', () => {
+    const { update } = openDialog();
+    pick();
+    fireEvent.change(acresBox(), { target: { value: '80' } });
+    update({ customerId: 'other', tierApplied: false });
+    fireEvent.change(acresBox(), { target: { value: '20' } });
+    update({ customerId: 'other' });
+    expect(acresBox()).toHaveValue('20');
+    expect(screen.queryByText(/Acres cleared/)).not.toBeInTheDocument();
+  });
+
   it('waits for the new customer’s applied tier before rebuilding the preview and accepting a new Confirm', () => {
     const { update, onConfirm } = openDialog();
     pick();
@@ -468,6 +549,7 @@ describe('AddCropProgramDialog', () => {
     fireEvent.keyDown(acresBox(), { key: 'Enter' });
     expect(onConfirm).not.toHaveBeenCalled();
     update({ customerId: 'other', tierApplied: true, tier: 2 });
+    expect(screen.getByText(/Acres cleared/)).toBeVisible();
     expect(screen.getByText('32 fl oz/acre · $10.00/Gal')).toBeVisible();
     expect(screen.getByText('Prices or products changed. Check and confirm again.')).toBeVisible();
     fireEvent.click(confirmButton());

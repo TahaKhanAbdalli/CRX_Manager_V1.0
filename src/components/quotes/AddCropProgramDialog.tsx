@@ -162,6 +162,9 @@ function ProgramPreview({ preview, version, customerView }: { preview: QuoteProg
               <p className="break-words tabular-nums text-secondary">
                 {rateFormatter.format(row.line.actual_rate)} {row.line.rate_unit}/acre · {formatUSD(row.line.price_per_unit)}/{row.stockUnit}
               </p>
+              {row.line.price_per_acre !== null && (
+                <p className="break-words tabular-nums text-secondary">{formatUSD(row.line.price_per_acre)}/acre</p>
+              )}
               {row.wholeItemWarning && <p className="break-words text-amber-800">{row.wholeItemWarning}</p>}
               {row.staffNote && !customerView && (
                 <p className="whitespace-pre-wrap break-words text-secondary">
@@ -202,6 +205,7 @@ type Review = {
   settingValue: string | null;
   programsReady: boolean;
   program: Program | null;
+  acresCleared: boolean;
   acresText: string;
   snapshot: PreviewSnapshot | null;
   version: number;
@@ -211,6 +215,10 @@ type Review = {
 };
 
 type CommittedVersion = { version: number; shownAt: number };
+
+function resetAcresOnCustomerChange(review: Review, customerChanged: boolean) {
+  return customerChanged ? { acresText: '', acresCleared: review.acresCleared || review.acresText !== '' } : {};
+}
 
 function reviewAfterInputChange(review: Review, customerId: string | null, programsReady: boolean, fresh: PreviewSnapshot | null): Review {
   const customerChanged = review.customerId !== customerId;
@@ -226,7 +234,7 @@ function reviewAfterInputChange(review: Review, customerId: string | null, progr
   }
   const priceNotice = fresh && previous?.preview.acceptedCount && previewRowsChanged(previous, fresh) ? PRICES_CHANGED : null;
   return {
-    ...review, customerId, customerPreviewPending, programsReady, acresText: customerChanged ? '' : review.acresText,
+    ...review, customerId, customerPreviewPending, programsReady, ...resetAcresOnCustomerChange(review, customerChanged),
     snapshot: previewChanged ? fresh : previous, message: customerChanged || previewChanged ? priceNotice : review.message,
     version: review.version + 1, requiresReview: true, showReviewHint: false,
   };
@@ -239,6 +247,7 @@ function useProgramReview(
   const customerId = props.customerId || null;
   const [review, setReview] = useState<Review>({
     customerId, customerPreviewPending: false, settingValue: settingValue ?? null, programsReady, program: null, acresText: '',
+    acresCleared: false,
     snapshot: null, version: 0, requiresReview: false, message: null, showReviewHint: false,
   });
   const acres = parseQuoteProgramAcres(review.acresText);
@@ -254,7 +263,8 @@ function useProgramReview(
   if (settingValue !== undefined && review.settingValue !== settingValue) {
     setReview({
       ...review, customerId, customerPreviewPending: false, settingValue, programsReady, program: null, snapshot: null,
-      message: null, showReviewHint: false, version: review.version + 1, acresText: customerChanged ? '' : review.acresText,
+      acresCleared: false, acresText: customerChanged ? '' : review.acresText,
+      message: null, showReviewHint: false, version: review.version + 1,
     });
   } else {
     // Keep the previous snapshot while the new customer's prices are loading, so it can be compared on recovery.
@@ -275,7 +285,7 @@ function useProgramReview(
     const carryReview = sameProgram && review.requiresReview
       && (current?.version !== review.version || performance.now() - current.shownAt < CONFIRM_REVIEW_MS);
     setReview({
-      ...review, program, acresText, snapshot: fresh ?? (sameProgram ? review.snapshot : null),
+      ...review, program, acresText, acresCleared: false, snapshot: fresh ?? (sameProgram ? review.snapshot : null),
       version: review.version + 1, requiresReview: !!backgroundChanged || carryReview,
       message: backgroundChanged ? PRICES_CHANGED : carryReview ? review.message : null, showReviewHint: false,
     });
@@ -302,6 +312,7 @@ function ProgramReviewNotice({ review, block, acresError, confirmRefused }: {
     {loadingPrices && <Loader2 aria-hidden="true" className="mr-2 inline-block size-4 motion-safe:animate-spin" />}
     {confirmRefused ? CONFIRM_REFUSED : notice}
     {confirmRefused && notice && <span className="block">{notice}</span>}
+    {showReview && review.acresCleared && <span className="block">Customer changed. Acres cleared. Check and confirm again.</span>}
     {showReview && review.showReviewHint && <span className="block">{CHECK_PREVIEW}</span>}
   </p>;
 }

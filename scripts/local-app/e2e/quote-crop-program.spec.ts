@@ -28,7 +28,9 @@ const missingRows = missingNames.map((name, index) => ({
   rate_unit: index === 4 ? 'Dry oz' : 'oz', section_name: 'Unlinked pass',
 }));
 let adminId: string;
-let originalCropPrograms: string | null | undefined;
+type OriginalSetting = { setting_value: string | null } | null;
+let originalCropPrograms: OriginalSetting;
+let seededVersion: string;
 
 function sqlText(value: string) {
   return `'${value.replaceAll("'", "''")}'`;
@@ -46,11 +48,7 @@ function seed() {
     { ...template, id: randomUUID(), name: programName, items: [missingRows[0], ...rows] },
     { ...template, id: randomUUID(), name: missingProgramName, items: missingRows },
   ]);
-  // JSON preserves leading and trailing whitespace through localSql's trimmed output.
-  originalCropPrograms = JSON.parse(localSql(`SELECT COALESCE((
-    SELECT to_json(setting_value) FROM public.app_settings WHERE setting_key = 'crop_programs'
-  ), 'null'::json)`));
-  localSql(`BEGIN;
+  const [previous, version] = localSql(`BEGIN;
     INSERT INTO public.unit_conversions (unit, factor_oz, unit_type)
       VALUES ('Dry oz', 1, 'dry') ON CONFLICT (unit) DO NOTHING;
     INSERT INTO public.customers (id, farm_name, contact_name, assigned_tier, default_commission_split)
@@ -71,9 +69,16 @@ function seed() {
     INSERT INTO public.profiles (id, email, full_name, role, is_active)
       VALUES ${[repId, otherRepId].map((id, index) => `('${id}', '${repEmail(id)}', 'Program Proof Rep ${run} ${index + 1}', 'sales_rep', true)`).join(', ')};
     SET LOCAL session_replication_role = origin;
+    -- Capture and replace together, including when the setting does not yet exist.
+    LOCK TABLE public.app_settings IN SHARE ROW EXCLUSIVE MODE;
+    SELECT COALESCE((SELECT json_build_object('setting_value', setting_value)
+      FROM public.app_settings WHERE setting_key = 'crop_programs'), 'null'::json);
     INSERT INTO public.app_settings (setting_key, setting_value) VALUES ('crop_programs', ${sqlText(setting)})
-      ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;
-    COMMIT;`);
+      ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = clock_timestamp()
+      RETURNING xmin::text;
+    COMMIT;`).split(/\r?\n/);
+  originalCropPrograms = JSON.parse(previous);
+  seededVersion = version;
 }
 
 async function startDraft(page: Page) {
@@ -155,16 +160,73 @@ function evidence(name: string, values: unknown) {
   return test.info().attach(name, { body: JSON.stringify(values, null, 2), contentType: 'application/json' });
 }
 
+function restoreProgramSql(original: OriginalSetting, version: string) {
+  // A later write owns the row, even if it saved identical text.
+  const owned = `setting_key = 'crop_programs' AND xmin = ${sqlText(version)}::xid`;
+  if (!original) return `DELETE FROM public.app_settings WHERE ${owned}`;
+  const value = original.setting_value === null ? 'NULL' : sqlText(original.setting_value);
+  return `UPDATE public.app_settings SET setting_value = ${value}, updated_at = clock_timestamp() WHERE ${owned}`;
+}
+
 test.beforeAll(seed);
 test.afterAll(() => {
-  if (originalCropPrograms === undefined) return;
-  if (originalCropPrograms === null) {
-    localSql("DELETE FROM public.app_settings WHERE setting_key = 'crop_programs'");
-  } else {
-    localSql(`UPDATE public.app_settings SET setting_value = ${sqlText(originalCropPrograms)} WHERE setting_key = 'crop_programs'`);
-  }
+  if (seededVersion) localSql(restoreProgramSql(originalCropPrograms, seededVersion));
 });
 test.beforeEach(async ({ page }) => signIn(page));
+
+test('cleanup leaves a newer local crop program edit alone', () => {
+  const newer = JSON.stringify([{ name: `Later edit ${run}` }]);
+  // Exercise the real cleanup without leaving a change in the walkthrough database.
+  expect(localSql(`BEGIN;
+    UPDATE public.app_settings SET setting_value = setting_value WHERE setting_key = 'crop_programs';
+    ${restoreProgramSql(originalCropPrograms, seededVersion)} RETURNING 'overwrote same-value edit';
+    UPDATE public.app_settings SET setting_value = ${sqlText(newer)} WHERE setting_key = 'crop_programs';
+    ${restoreProgramSql(originalCropPrograms, seededVersion)};
+    SELECT setting_value FROM public.app_settings WHERE setting_key = 'crop_programs';
+    ROLLBACK;`)).toBe(newer);
+});
+
+test('a rejected import saves nothing and correcting the seed acres saves exactly once', async ({ page }) => {
+  test.setTimeout(90_000);
+  const before = quoteCounts();
+  await startDraft(page);
+  const note = page.getByLabel('Note at the bottom of the quote');
+  await note.fill(`Before refusal ${run}`);
+  const dialog = await openProgram(page);
+  const acres = dialog.getByRole('textbox', { name: 'Acres (optional)' });
+  await acres.fill('80.000000000000001');
+  await expect(acres).toHaveAccessibleDescription('Enter acres with fewer significant digits.');
+  await expect(confirmButton(dialog)).toBeDisabled();
+  await acres.fill('1');
+  await expect(dialog.getByText(/is sold by the whole item/)).toBeVisible();
+  await confirmButton(dialog).click();
+  const refused = page.waitForResponse(saveEndpoint);
+  await saveDraft(page).click();
+  const response = await refused;
+  expect(response.ok()).toBe(false);
+  expect((await response.json()).message).toContain('WHOLE_ITEMS_ONLY');
+  await expect(page).toHaveURL(/\/quotes\/new$/);
+  await expect(sections(page)).toHaveCount(2);
+  await expect(page.getByText(/Enter a whole number/).first()).toBeVisible();
+  await expect(note).toHaveValue(`Before refusal ${run}`);
+  const afterRefusal = quoteCounts();
+  expect(afterRefusal).toEqual(before);
+
+  const seedAcres = page.getByLabel('Acres', { exact: true }).last();
+  await expect(seedAcres).toHaveValue('1');
+  await seedAcres.fill('4');
+  const id = await saveNew(page);
+  await page.reload();
+  await expect(sections(page).last()).toHaveValue('Planting');
+  await expect(seedAcres).toHaveValue('4');
+  const afterRetry = quoteCounts();
+  expect(afterRetry).toEqual({ quotes: before.quotes + 1, sections: before.sections + 2, items: before.items + 3, holds: before.holds });
+  await expect(note).toHaveValue(`Before refusal ${run}`);
+  const lines = storedLines(id);
+  expect(lines).toHaveLength(3);
+  expect(lines[2]).toMatchObject({ product_id: products[2].id, acres: 4, total_units_needed: 1, total_price: 7.25 });
+  await evidence('rejected-import-retry', { before, afterRefusal, afterRetry, lines });
+});
 
 test('a crop program previews, saves and prints like hand-entered lines', async ({ page }) => {
   test.setTimeout(120_000);
@@ -191,7 +253,7 @@ test('a crop program previews, saves and prints like hand-entered lines', async 
   await dialog.getByRole('textbox', { name: 'Acres (optional)' }).fill('80');
   await expect(dialog.getByText(/is sold by the whole item/)).toHaveCount(0);
   await expect(wholeItemSummary).toHaveCount(0);
-  for (const width of [360, 390, 768, 1024, 1280, 1366, 1440, 1920]) {
+  for (const width of [360, 390, 430, 768, 820, 1024, 1180, 1280, 1366, 1440, 1920]) {
     await page.setViewportSize({ width, height: 900 });
     const body = dialog.locator('[data-modal-body]');
     expect(await body.evaluate((element) => element.scrollWidth - element.clientWidth), `dialog overflow at ${width}px`).toBe(0);
@@ -286,7 +348,8 @@ function quoteCounts() {
   return JSON.parse(localSql(`WITH qs AS (SELECT id FROM public.quotes WHERE customer_id IN ('${customerId}', '${tierTwoCustomerId}'))
     SELECT jsonb_build_object('quotes', (SELECT count(*) FROM qs),
       'sections', (SELECT count(*) FROM public.quote_sections WHERE quote_id IN (SELECT id FROM qs)),
-      'items', (SELECT count(*) FROM public.quote_items WHERE quote_id IN (SELECT id FROM qs)))`));
+      'items', (SELECT count(*) FROM public.quote_items WHERE quote_id IN (SELECT id FROM qs)),
+      'holds', (SELECT count(*) FROM public.inventory_holds WHERE product_id IN (${products.map((p) => sqlText(p.id)).join(', ')})))`));
 }
 
 function withoutColumns(rows: StoredRow[], ...keys: string[]) {
