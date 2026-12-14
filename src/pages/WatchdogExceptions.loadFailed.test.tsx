@@ -115,7 +115,7 @@ describe('WatchdogExceptions dismissal recovery', () => {
     await waitFor(() => expect(row.queryByRole('button', { name: 'Looks fine' })).not.toBeInTheDocument());
     expect(H.flagReply).toHaveBeenCalledWith('get_watchdog_flags', expect.objectContaining({ p_include_dismissed: true }), 'id', activeFlag.id);
     if (showDismissed) {
-      expect(row.getByText('✓ Looks fine')).toBeInTheDocument();
+      expect(row.getByText('Looks fine', { ignore: 'button, button *' })).toBeInTheDocument();
     } else {
       expect(screen.queryByText(activeFlag.message)).not.toBeInTheDocument();
     }
@@ -201,14 +201,14 @@ describe('WatchdogExceptions dismissal recovery', () => {
     const historyArgs = expect.objectContaining({ p_include_dismissed: true });
     await waitFor(() => expect(H.reply).toHaveBeenNthCalledWith(3, 'get_watchdog_flags', historyArgs));
     recheck.resolve({ data: [dismissedFlag], error: null });
-    expect(await screen.findByText('✓ Looks fine')).toBeInTheDocument();
+    expect(await screen.findByText('Looks fine', { ignore: 'button, button *' })).toBeInTheDocument();
     expect(H.reply).toHaveBeenNthCalledWith(4, 'get_watchdog_flags', historyArgs);
 
     await act(async () => {
       staleList.resolve({ data: [activeFlag], error: null });
       await staleList.promise;
     });
-    expect(screen.getByText('✓ Looks fine')).toBeInTheDocument();
+    expect(screen.getByText('Looks fine', { ignore: 'button, button *' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
   });
 });

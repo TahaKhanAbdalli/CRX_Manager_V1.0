@@ -1,0 +1,3 @@
+## 2026-12-13 - Emoji and symbol icons replaced with Lucide icons
+
+Following `DESIGN.md` › Looks generated: avoid, emoji and symbol characters used as icons are now Lucide icons beside the same words: the import tip (Lightbulb), the acreage-mismatch warning in field import and the license expiry warning in Compliance (AlertTriangle), the "Common mistakes" list on Getting Started (X), and the Watchdog dismissal label (Check or AlertTriangle). The 🎉 after "You've completed a full quote-to-cash cycle." is gone. Wording is unchanged and nothing a screen does changes. The 4 left in `QuickReceivePanel`, `VendorBills` and `PurchaseOrderDetail` wait for a change that can run the Sol review those money and inventory files need.

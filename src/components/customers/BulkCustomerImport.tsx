@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Upload, CheckCircle, AlertCircle, FileText, Sparkles } from 'lucide-react';
+import { Upload, CheckCircle, AlertCircle, FileText, Sparkles, Lightbulb } from 'lucide-react';
 import Modal from '../ui/Modal';
 import Button from '../ui/Button';
 import ConfirmModal from '../ui/ConfirmModal';
@@ -400,7 +400,7 @@ export default function BulkCustomerImport({ open, onClose, onSuccess }: BulkCus
               total_acres, corn_acres, soybean_acres, other_acres, payment_terms, notes
             </p>
             <p className="text-xs text-green-600 mt-2">
-              💡 <span className="font-medium">Tip:</span> Tier defaults to the Settings Default Tier if not specified. Valid tiers are 1, 2, or 3.
+              <Lightbulb className="inline w-3.5 h-3.5 mr-1 -mt-0.5" aria-hidden="true" /><span className="font-medium">Tip:</span> Tier defaults to the Settings Default Tier if not specified. Valid tiers are 1, 2, or 3.
             </p>
             {!isAdmin && (
               <p className="text-xs text-secondary mt-1">
