@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useSyncExternalStore, type FormEvent } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type FormEvent } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { ArrowLeft, CheckCircle, Loader2 } from 'lucide-react';
@@ -12,22 +12,27 @@ export default function ResetPasswordPage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState(false);
-  const [unknown, setUnknown] = useState(false);
+  const [keepCheckOpen, setKeepCheckOpen] = useState(false);
   const recovery = useSyncExternalStore(subscribe, getSnapshot);
   const submitting = useRef(false);
   const mounted = useRef(true);
-  const redirectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
     const unmountRecovery = markRecoveryPageMounted();
     return () => {
       unmountRecovery();
       mounted.current = false;
-      if (redirectTimer.current) clearTimeout(redirectTimer.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (recovery.state !== 'complete') return;
+    const timer = setTimeout(() => {
+      if (mounted.current && getSnapshot() === recovery) navigate('/', { replace: true });
+    }, 2000);
+    return () => clearTimeout(timer);
+  }, [navigate, recovery]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -50,17 +55,15 @@ export default function ResetPasswordPage() {
     if (!mounted.current) return;
     setLoading(false);
     submitting.current = false;
-    if (result.kind === 'busy') return;
-    if (result.kind === 'rejected') { setError(result.message); return; }
-    if (result.kind === 'unknown') { setUnknown(true); return; }
-    if (result.kind === 'expired') return;
-    setSuccess(true);
-    redirectTimer.current = setTimeout(() => navigate('/', { replace: true }), 2000);
+    if (result.kind === 'rejected' && getSnapshot().state === 'ready') setError(result.message);
   };
 
-  if (!success && !unknown && recovery.state === 'waiting') return <RecoveryWaiting />;
-  if (!success && !unknown && recovery.state === 'none') return <RecoveryExpired />;
-  if (unknown) return <RecoveryUnknown />;
+  if (recovery.state === 'interrupted') return <RecoveryExpired interrupted={recovery.sent ? 'sent' : 'unsent'} />;
+  if (keepCheckOpen || recovery.state === 'unconfirmed') {
+    return <RecoveryUnknown onSignOutStarting={() => setKeepCheckOpen(true)} />;
+  }
+  if (recovery.state === 'waiting') return <RecoveryWaiting />;
+  if (recovery.state === 'none') return <RecoveryExpired />;
 
   return (
     <div className="min-h-screen bg-cream flex">
@@ -87,7 +90,7 @@ export default function ResetPasswordPage() {
         <div className="w-full max-w-sm">
           <img src={logoDark} alt="Crop RX Solutions" className="h-12 w-auto mb-8 lg:hidden" />
 
-          {success ? (
+          {recovery.state === 'complete' ? (
             <div className="text-center">
               <div className="mx-auto w-12 h-12 rounded-full bg-crx-green/10 flex items-center justify-center mb-4">
                 <CheckCircle className="w-6 h-6 text-crx-green" />
@@ -123,6 +126,7 @@ export default function ResetPasswordPage() {
                     id="new-password"
                     type="password"
                     required
+                    disabled={loading}
                     minLength={8}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
@@ -141,6 +145,7 @@ export default function ResetPasswordPage() {
                     id="confirm-password"
                     type="password"
                     required
+                    disabled={loading}
                     minLength={8}
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
@@ -182,16 +187,21 @@ function RecoveryWaiting() {
   );
 }
 
-function RecoveryExpired() {
+function RecoveryExpired({ interrupted }: { interrupted?: 'sent' | 'unsent' }) {
+  const { session } = useAuth();
   return (
     <div className="min-h-screen bg-cream flex items-center justify-center px-6">
       <div className="w-full max-w-sm text-center">
         <img src={logoDark} alt="Crop RX Solutions" className="h-12 w-auto mb-8 mx-auto" />
         <h2 className="text-2xl font-semibold font-heading text-nav-dark mb-2">
-          Link Expired
+          {interrupted ? 'Your sign-in changed' : 'Link Expired'}
         </h2>
         <p className="text-secondary text-sm mb-6">
-          This password reset link is invalid or has expired. Please request a new one.
+          {interrupted === 'unsent'
+            ? 'Your new password was not sent. Request a new link to try again.'
+            : interrupted === 'sent'
+              ? 'Your new password may have been saved for the account you were resetting.'
+              : 'This password reset link is invalid or has expired. Please request a new one.'}
         </p>
         <Link
           to="/forgot-password"
@@ -203,11 +213,11 @@ function RecoveryExpired() {
         </Link>
         <p className="mt-4">
           <Link
-            to="/login"
+            to={session ? '/' : '/login'}
             className="inline-flex items-center gap-2 text-sm text-crx-green hover:text-crx-green-hover font-medium"
           >
             <ArrowLeft className="w-4 h-4" />
-            Back to Sign In
+            {session ? 'Back to Home' : 'Back to Sign In'}
           </Link>
         </p>
       </div>
@@ -215,14 +225,37 @@ function RecoveryExpired() {
   );
 }
 
-function RecoveryUnknown() {
+function RecoveryUnknown({ onSignOutStarting }: { onSignOutStarting: () => void }) {
   const { session, signOut } = useAuth();
   const navigate = useNavigate();
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState(false);
+  const signOutPending = useRef(false);
+  const mounted = useRef(true);
+  const requestedNewLink = useRef(false);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
   // Sign out acts on whoever is signed in on this device now, which another tab can change, so name them (#3060).
   const signedInEmail = session?.user?.email;
   const signOutAndCheck = async () => {
-    await signOut();
-    navigate('/login', { replace: true });
+    if (signOutPending.current || getSnapshot().state === 'interrupted') return;
+    signOutPending.current = true;
+    onSignOutStarting();
+    setSigningOut(true);
+    setSignOutError(false);
+    try {
+      await signOut();
+      if (mounted.current && !requestedNewLink.current) navigate('/login', { replace: true });
+    } catch {
+      if (mounted.current) setSignOutError(true);
+    } finally {
+      signOutPending.current = false;
+      if (mounted.current) setSigningOut(false);
+    }
   };
   return (
     <div className="min-h-screen bg-cream flex items-center justify-center px-6">
@@ -235,15 +268,29 @@ function RecoveryUnknown() {
         )}
         <button
           type="button"
+          disabled={signingOut}
           onClick={() => void signOutAndCheck()}
           className="inline-flex items-center justify-center gap-2 px-4 py-2.5
             bg-crx-green text-white font-medium rounded-lg
-            hover:bg-crx-green-hover transition-all duration-150 shadow-sm"
-          aria-label={signedInEmail ? `Sign out ${signedInEmail}` : undefined}
+            hover:bg-crx-green-hover disabled:opacity-50 transition-all duration-150 shadow-sm"
+          aria-label={!signingOut && signedInEmail ? `Sign out ${signedInEmail}` : undefined}
         >
-          Sign out
+          {signingOut ? 'Signing out…' : 'Sign out'}
         </button>
-        <p className="mt-4"><Link to="/forgot-password" className="text-sm text-crx-green hover:text-crx-green-hover font-medium">Request New Link</Link></p>
+        {signOutError && <p role="alert" className="mt-4 text-sm text-red-600">Could not sign out. Try again.</p>}
+        <p className="mt-4">
+          <Link
+            to="/forgot-password"
+            onClick={(event) => {
+              if (event.button === 0 && !event.metaKey && !event.altKey && !event.ctrlKey && !event.shiftKey) {
+                requestedNewLink.current = true;
+              }
+            }}
+            className="text-sm text-crx-green hover:text-crx-green-hover font-medium"
+          >
+            Request New Link
+          </Link>
+        </p>
       </div>
     </div>
   );

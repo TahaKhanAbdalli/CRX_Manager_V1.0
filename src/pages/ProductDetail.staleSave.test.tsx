@@ -49,6 +49,7 @@ vi.mock('../lib/productParents', async (original) => ({
   getParentOfProduct: async () => state.parent,
 }));
 vi.mock('react-router-dom', () => ({
+  Navigate: () => null,
   useParams: () => ({ id: 'product-1' }),
   useNavigate: () => vi.fn(),
   useLocation: () => ({ pathname: '/products/product-1', state: null }),

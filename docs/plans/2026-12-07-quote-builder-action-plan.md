@@ -45,7 +45,7 @@ The speed check is done (above). Typing lag is real but moderate, so P1 (faster 
 | B1 | "Sales rep" box: filled with the starter on **new** quotes only. Existing quotes show their saved rep, falling back to the original creator, and are never silently reassigned. Admins and office can change it. It is saved through the normal quote save (not a separate update) and counts as an unsaved change. Preview, download **and** the emailed PDF all print it. Rollover keeps the original rep. |
 | B3 | "Remove section 'Pre-emerge corn' and its 6 lines?" confirm. |
 | B4 | Roll over and Save as template are blocked while there are unsaved or saving changes: "Save first." The check happens when the action runs, not only when the menu opens. |
-| B7 | Changing the product keeps the rep's rate **only if** it was typed and the unit still fits the new product. Otherwise it takes the new product's default and shows a note. A rate and its unit always move together. |
+| B7 | **Superseded by Mason 2026-12-08 (master list PR 8):** changing the product always takes the new product's default rate and shows a "rate changed from X to Y" note. A rate and its unit always move together. |
 
 ## PR B: small polish
 | Item | Change |
@@ -77,5 +77,5 @@ F1 adds a saved program to a quote at today's prices. It does **not** reuse the 
 
 ## Risks
 - QuoteBuilder is one ~7,000-line file. PRs go one after another, not in parallel.
-- B7 and E1 decide which numbers a line keeps, so they get before-and-after money checks.
+- B7 decides when a line's rate resets and E1 decides which numbers a line keeps, so they get before-and-after money checks.
 - Astra's full report and the test results are kept as evidence; they are not proof that the future PRs are right.

@@ -9,8 +9,7 @@
  * → Done. Completion mirrors DeliveryDetail.handleComplete exactly (same
  * rpcParams, signature upload, notifications, customer email, invoice surfacing).
  * Completing needs a signal (Goal 5, Mason 2026-10-15): nothing is queued offline,
- * and a signed paper ticket photo can stand in for the on-screen signature. See
- * docs/roadmap/field-mode-build-plan.md.
+ * and a signed paper ticket photo can stand in for the on-screen signature.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';

@@ -46,6 +46,7 @@ const pricingExport: PricingWorkbookExport = {
       current_tier2_price: '148.40',
       current_tier3_margin_percent: '10.125',
       current_tier3_price: '139.53',
+      current_margins_exact: true,
       suggested_rate: '12-16 oz',
       rate_per_acre: '16',
       rate_unit: 'oz',
@@ -598,6 +599,7 @@ describe('exportedPricingMode (audit #4, Mason Q4)', () => {
     current_cost: cost,
     current_tier1_price: prices[0], current_tier2_price: prices[1], current_tier3_price: prices[2],
     current_tier1_margin_percent: margins[0], current_tier2_margin_percent: margins[1], current_tier3_margin_percent: margins[2],
+    current_margins_exact: true,
   });
 
   it('fills margin_driven when the margins re-derive the exact prices', () => {
@@ -607,7 +609,9 @@ describe('exportedPricingMode (audit #4, Mason Q4)', () => {
   });
 
   it('rounds half up like the database', () => {
-    // 1.00 / (1 - 0.2) = 1.25 exactly; 0.01 / 0.6 = 0.016667 -> 0.02.
+    // 1.00 / (1 - 0.2) = 1.25 exactly; 0.01 / 0.6 = 0.016667 -> 0.02; 0.03 / 0.4 = 0.075, a true half-cent tie -> 0.08.
+    expect(exportedPricingMode(row('0.03', ['0.08', '0.08', '0.08'], ['60', '60', '60']))).toBe('margin_driven');
+    expect(exportedPricingMode(row('0.03', ['0.07', '0.07', '0.07'], ['60', '60', '60']))).toBe('');
     expect(exportedPricingMode(row('1.00', ['1.25', '1.25', '1.25'], ['20', '20', '20']))).toBe('margin_driven');
     expect(exportedPricingMode(row('0.01', ['0.02', '0.02', '0.02'], ['40', '40', '40']))).toBe('margin_driven');
     expect(exportedPricingMode(row('0.01', ['0.01', '0.01', '0.01'], ['40', '40', '40']))).toBe('');
@@ -619,5 +623,14 @@ describe('exportedPricingMode (audit #4, Mason Q4)', () => {
     expect(exportedPricingMode(row('6.40', ['9.85', '8.00', ''], ['35', '20', '']))).toBe('');
     // Margins that no longer match the prices would re-price an untouched row.
     expect(exportedPricingMode(row('6.40', ['9.86', '8.00', '6.40'], ['35', '20', '0']))).toBe('');
+  });
+
+  it('leaves the mode blank unless the database says the margin text is exact (#2599)', () => {
+    const exact = row('6.40', ['9.85', '8.00', '6.40'], ['35', '20', '0']);
+    expect(exportedPricingMode(exact)).toBe('margin_driven');
+    expect(exportedPricingMode({ ...exact, current_margins_exact: false })).toBe('');
+    // A response from before 20270421100200 has no field.
+    const { current_margins_exact: _omitted, ...older } = exact;
+    expect(exportedPricingMode(older)).toBe('');
   });
 });

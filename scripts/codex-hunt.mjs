@@ -24,7 +24,9 @@
  *       before it read a line of code. There is no `gpt-6-spark`; Luna is the
  *       cheap tier in the GPT-6 class.
  *   --ignore-user-config : do NOT load ~/.codex/config.toml. That strips the
- *       Supabase / Vercel / GitHub / Sentry marketplace plugins off this run.
+ *       Supabase / Vercel / GitHub / Sentry marketplace plugins off this run;
+ *       NO_LIVE_TOOL_ARGS (features.apps/plugins/remote_plugin=false) strips the
+ *       ChatGPT connectors and remote plugins, which that flag alone leaves on.
  *       Auth still resolves from CODEX_HOME, so the model still works.
  *   --sandbox read-only  : model-generated shell commands cannot write or reach
  *       the network.
@@ -40,8 +42,9 @@
  * instructs Codex to READ AND REPORT ONLY — never call a non-read tool.
  */
 import { spawnSync, execSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { NO_LIVE_TOOL_ARGS } from './lib/codex-computer-use.mjs'
+import { codexExecutable } from './write-codex-push-proof.mjs'
 
 function fail(msg, code = 2) {
   console.error(`[codex-hunt] ${msg}`)
@@ -65,28 +68,14 @@ try {
   repoRoot = process.cwd()
 }
 
-// Resolve the newest codex.exe under the version-hashed bin dir; fall back to PATH `codex`.
-function resolveCodex() {
-  const binDir = 'C:/Users/mason/AppData/Local/OpenAI/Codex/bin'
-  try {
-    if (existsSync(binDir)) {
-      const candidates = readdirSync(binDir)
-        .map((d) => join(binDir, d, 'codex.exe'))
-        .filter((p) => existsSync(p))
-        .map((p) => ({ p, m: statSync(p).mtimeMs }))
-        .sort((a, b) => b.m - a.m)
-      if (candidates.length) return candidates[0].p
-    }
-  } catch { /* fall through */ }
-  return 'codex' // PATH shim
-}
-
-const codex = resolveCodex()
+// Same binary the review gates use (Store app copy first); the AppData bin folders hold stale builds.
+let codex
+try { codex = codexExecutable() } catch { codex = 'codex' } // no app install: keep the old PATH fallback
 // Prompt goes on STDIN (codex reads instructions from stdin when no positional
 // prompt is given), so there is no argv length limit.
 // Model is pinned to the cheap read-only hunter tier — `--ignore-user-config` drops
 // any workstation default, so an unpinned run would fall to the CLI's built-in model.
-const args = ['exec', '--ignore-user-config', '--model', 'gpt-6-luna', '--sandbox', 'read-only', '--ephemeral', '-c', 'approval_policy=never', '-C', repoRoot]
+const args = ['exec', '--ignore-user-config', ...NO_LIVE_TOOL_ARGS, '--model', 'gpt-6-luna', '--sandbox', 'read-only', '--ephemeral', '-c', 'approval_policy=never', '-C', repoRoot]
 // On Windows the read-only sandbox needs the elevated native backend or every command is
 // 'blocked by policy'; it stays read-only (same backend as the push-proof reviewer).
 if (process.platform === 'win32') args.splice(args.indexOf('-C'), 0, '-c', 'windows.sandbox="elevated"')

@@ -104,6 +104,19 @@ interface AddContactSaveResult {
   needsPromotion: boolean;
 }
 
+async function openRecoveredForEdit(context: AddContactSaveContext, savedContact: CustomerContact): Promise<void> {
+  const { draft, details } = context;
+  context.setEditing({ id: savedContact.id, is_primary: savedContact.is_primary });
+  context.setSavedNewContactDraft(null);
+  context.retirePendingId();
+  // The Add did create this row; later edits must not be its only history.
+  await context.logAddedContact(savedContact.id, {
+    ...draft, name: savedContact.name || '', phone_display: savedContact.phone_display || '', email: savedContact.email || '',
+  });
+  context.toast('info', recoveredEditMessage(savedContact, details, draft.is_primary));
+  void context.loadContacts();
+}
+
 async function insertOrRecoverAdd(context: AddContactSaveContext): Promise<AddContactSaveResult> {
   const { customerId, pendingId, draft, details } = context;
   const result = await contactsTable().insert({
@@ -127,11 +140,7 @@ async function insertOrRecoverAdd(context: AddContactSaveContext): Promise<AddCo
     const savedContact = savedData as CustomerContact | null;
     if (!savedContact) throw insertError;
     if (!matchesContactDetails(savedContact, details) || (savedContact.is_primary && !draft.is_primary)) {
-      context.setEditing({ id: savedContact.id, is_primary: savedContact.is_primary });
-      context.setSavedNewContactDraft(null);
-      context.retirePendingId();
-      context.toast('info', recoveredEditMessage(savedContact, details, draft.is_primary));
-      void context.loadContacts();
+      await openRecoveredForEdit(context, savedContact);
       return { handled: true, needsPromotion };
     }
     addedContact = savedContact;
@@ -141,7 +150,7 @@ async function insertOrRecoverAdd(context: AddContactSaveContext): Promise<AddCo
       context.setSavedNewContactDraft(draft);
       context.retirePendingId();
       await context.logAddedContact(savedContact.id, draft);
-      context.toast('info', 'Contact saved as a regular contact. Press Save to make them primary, or Cancel to keep them as a regular contact.');
+      context.toast('info', 'This contact is already saved as a regular contact, but making them primary has not gone through yet. Press Save to try again, or Cancel to keep them as a regular contact.');
       void context.loadContacts();
       return { handled: true, needsPromotion };
     }
@@ -224,7 +233,9 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
 
   const logAddedContact = async (contactId: string, activityDraft: ContactDraft) => {
     if (loggedAddActivityId.current === contactId) return;
-    await logActivity({
+    // Claim before the write so a retry while it is still pending cannot log a second Add; release if it fails.
+    loggedAddActivityId.current = contactId;
+    const logged = await logActivity({
       event: 'contact_added',
       description: `Added contact ${activityDraft.name.trim() || activityDraft.phone_display.trim() || activityDraft.email.trim()}`,
       performedBy,
@@ -232,8 +243,13 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
       entityId: contactId,
       customerId,
     });
-    loggedAddActivityId.current = contactId;
+    if (logged === false && loggedAddActivityId.current === contactId) loggedAddActivityId.current = null;
   };
+
+  const logUpdatedContact = (contactId: string | undefined, updateDraft: ContactDraft) => logActivity({
+    event: 'contact_updated', description: `Updated contact ${updateDraft.name.trim() || updateDraft.phone_display.trim() || updateDraft.email.trim()}`,
+    performedBy, entityType: 'customer_contact', entityId: contactId, customerId,
+  });
 
   const save = async () => {
     if (saveInFlight.current) return;
@@ -300,7 +316,17 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
         if (writePrimaryFlag && !isPrimary) update = update.eq('is_primary', false);
         const result = await update.select();
         checkMutationResult(result, 'update contact');
-        if (savedNewContactDraft) setSavedNewContactDraft(draft);
+        if (savedNewContactDraft) {
+          // An edit after a failed promotion changes the saved row; log it now, since Cancel may follow.
+          setSavedNewContactDraft(draft);
+          await logUpdatedContact(contactId, draft);
+        }
+      }
+      // Log the Add as soon as the row exists, so a failed promotion followed by Cancel still leaves a history entry.
+      // Started before promotion so a failed promotion still leaves the entry, but never awaited then: a stalled log write must not block promotion.
+      if (adding && contactId) {
+        if (needsPromotion) void logAddedContact(contactId, draft);
+        else await logAddedContact(contactId, draft);
       }
       if (needsPromotion && contactId) {
         promoting = true;
@@ -309,10 +335,8 @@ export default function CustomerContacts({ customerId, performedBy }: CustomerCo
         assertRpcResult<{ success: boolean; contact_id: string }>(data, 'set_primary_customer_contact');
         promoting = false;
       }
-      if (adding && contactId) {
-        await logAddedContact(contactId, draft);
-      } else if (!adding) {
-        await logActivity({ event: 'contact_updated', description: `Updated contact ${draft.name.trim() || draft.phone_display.trim() || draft.email.trim()}`, performedBy, entityType: 'customer_contact', entityId: contactId, customerId });
+      if (!adding) {
+        await logUpdatedContact(contactId, draft);
       }
       toast('success', adding ? 'Contact added' : 'Contact updated');
       pendingAddId.current = null;

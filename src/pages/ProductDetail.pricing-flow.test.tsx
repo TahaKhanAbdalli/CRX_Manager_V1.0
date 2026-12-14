@@ -233,6 +233,7 @@ vi.mock('../contexts/AuthContext', () => ({
 }));
 
 vi.mock('react-router-dom', () => ({
+  Navigate: () => null,
   useParams: () => ({ id: routeProductId }),
   useNavigate: () => mockNavigate,
   useLocation: () => ({ pathname: `/products/${product.id}`, state: routeState }),

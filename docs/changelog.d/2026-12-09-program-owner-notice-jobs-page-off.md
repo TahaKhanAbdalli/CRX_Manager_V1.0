@@ -1,0 +1,4 @@
+## 2026-12-09 — Program owner notice: short form when the owner's Jobs page is off (Taha, "2819 A")
+
+- `20270423234000_program_owner_link_notice.sql` (still a local candidate): if the program quote's creator has `jobs` in `denied_pages` and is not an admin, the notice is "Acres were added to your program <quote number> · <plan> (section <n>)." under the same title, related to the quote (not the job), with `created_by` NULL, so no job number, field, farm, sender or job id reaches them. Owners with the Jobs page on get the full notice as before. Decision: `docs/manual/decision-log.d/2026-12-09-program-owner-notice-jobs-page-off.md`. Postflight pin now `2a6d5d0385ba9bb3b1fe88c60c76a966`.
+- Smoke step 7 (red on the previous head: no quote notice): with rep A's Jobs page off, rep B's link sends rep A exactly the short notice, checked to carry no job number, field, farm, sender or job id. Proof: `prove-program-owner-link-notice-real-schema.mjs` passes.

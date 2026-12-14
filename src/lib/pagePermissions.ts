@@ -25,6 +25,23 @@ export const PAGE_PERMISSIONS: PagePermission[] = PAGES.flatMap((page) =>
     : [],
 );
 
+// Standalone routes and stored restrictions share the keys of the consolidated pages.
+const LEGACY_PAGE_KEYS = new Map([
+  ['receiving-hub', 'receiving'],
+  ['prepayments', 'prepay'],
+  ['prepay-workspace', 'prepay'],
+  ['integrity-report', 'integrity'],
+  ['integrity-cleanup', 'integrity'],
+]);
+
+function canonicalPageKey(key: string): string {
+  return LEGACY_PAGE_KEYS.get(key) ?? key;
+}
+
+export function normalizeDeniedPages(deniedPages: readonly string[]): string[] {
+  return [...new Set(deniedPages.map(canonicalPageKey))];
+}
+
 /**
  * Page-key first-segments that intentionally have no PAGE_PERMISSIONS entry:
  * the sign-in pages outside the app, plus the pages in src/appPages.tsx with no
@@ -54,19 +71,8 @@ export function getPageKeyFromPath(pathname: string): string | null {
     return 'field-invoices';
   }
 
-  // Legacy standalone routes redirect into consolidated tabbed pages and
-  // therefore share each destination's single permission/deny-list key.
-  const legacyPageKey: Record<string, string> = {
-    'receiving-hub': 'receiving',
-    prepayments: 'prepay',
-    'prepay-workspace': 'prepay',
-    'integrity-report': 'integrity',
-    'integrity-cleanup': 'integrity',
-  };
-  if (legacyPageKey[firstSegment]) return legacyPageKey[firstSegment];
-
-  const found = PAGE_PERMISSIONS.find((p) => p.key === firstSegment);
-  return found ? found.key : null;
+  const key = canonicalPageKey(firstSegment);
+  return PAGE_PERMISSIONS.find((page) => page.key === key)?.key ?? null;
 }
 
 /**
@@ -81,10 +87,21 @@ export function isExemptRoute(pathname: string): boolean {
 }
 
 /**
+ * Pages a role always keeps: Page Access cannot turn them off (Mason, 2026-12-10: Office always views
+ * customers' contact details and logs calls). Contract: docs/plans/2026-12-10-office-keeps-customers-CONTRACT.md.
+ */
+const ALWAYS_ALLOWED: Partial<Record<UserRole, readonly string[]>> = { office: ['customers'] };
+
+export function isAlwaysAllowed(role: UserRole | null, pageKey: string): boolean {
+  return !!role && (ALWAYS_ALLOWED[role]?.includes(pageKey) ?? false);
+}
+
+/**
  * Check if a user has access to a specific page.
  * 1. Admins always have access
  * 2. Role must be in the page's allowed roles
- * 3. Page must not be in the user's denied_pages list
+ * 3. A page the role always keeps ignores the deny list
+ * 4. Page must not be in the user's denied_pages list
  */
 export function hasPageAccess(
   role: UserRole | null,
@@ -98,19 +115,19 @@ export function hasPageAccess(
   if (!page) return false;
 
   if (!page.roles.includes(role)) return false;
-  // Preserve profile restrictions saved under route keys that existed before
-  // these standalone pages were consolidated.
-  if (pageKey === 'receiving' && deniedPages.includes('receiving-hub')) return false;
-  if (pageKey === 'prepay' && deniedPages.some((key) => key === 'prepayments' || key === 'prepay-workspace')) return false;
-  if (pageKey === 'integrity' && deniedPages.some((key) => key === 'integrity-report' || key === 'integrity-cleanup')) return false;
-  if (deniedPages.includes(pageKey)) return false;
-  return true;
+  if (isAlwaysAllowed(role, pageKey)) return true;
+  return !deniedPages.some((key) => canonicalPageKey(key) === pageKey);
 }
 
 /** Get all pages accessible by a given role (before deny-list filtering). */
 export function getPagesForRole(role: UserRole): PagePermission[] {
   if (role === 'admin') return PAGE_PERMISSIONS;
   return PAGE_PERMISSIONS.filter((p) => p.roles.includes(role));
+}
+
+/** The pages Settings > Page Access can switch off for a role: its pages minus the ones it always keeps. */
+export function getSwitchablePagesForRole(role: UserRole): PagePermission[] {
+  return getPagesForRole(role).filter((p) => !isAlwaysAllowed(role, p.key));
 }
 
 /** Get unique categories from a list of pages, preserving order. */

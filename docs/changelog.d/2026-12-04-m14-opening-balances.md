@@ -1,0 +1,9 @@
+## 2026-12-04 - Opening balances carried over from Chem Man (M14)
+
+- Admins can enter a customer's opening balance from Customer › Financials: an amount owed becomes a posted "Opening balance" invoice; a credit becomes prepay credit labelled "Opening balance". Both are dated in an open month.
+- An amount owed shows on statements, A/R Aging, Record Payment and the customer's financials. A credit shows as prepay credit on the customer's financials, statements and Record Payment; like any prepay, it is not an aging row (aging lists money owed). Both stay out of sales: Month-End's invoice figures and close receipt, and the P&L, leave them out. Month-End shows them on their own line, "Opening balances (not sales)".
+- An opening balance can't be unposted or have its line edited; a wrong one is voided (open month) or written off, and a missing part is entered as another opening balance.
+- (8 Dec, Mason's review) Opening balances draw no finance charge: the finance-charge run and its preview leave them out, as they leave out misc charges.
+- (8 Dec, Mason, Q9) A sales rep sees a customer's amount owed and year-end summary only for customers whose commission split names them: the year-end summary is refused for another rep's customer, and Call Prep leaves out its AR figure. Prepay stays open to every rep.
+- (8 Dec) The year-end summary PDF adds up with an opening balance: Total Invoiced is sales, the opening balance shows on its own line ("Opening balance carried over") and in the Invoice History as "Opening balance", and a season that holds only an opening balance is not used as the prior season.
+- (8 Dec) The dialog refuses a pasted minus sign or brackets ("-1,250.00", "(1,250.00)") and anything that is not a plain dollar amount, so a credit can never post as an amount owed. Office Cockpit and Prepayment Manager name an opening balance as one; an opening credit's amount is locked there and Delete is offered only while it is unused.

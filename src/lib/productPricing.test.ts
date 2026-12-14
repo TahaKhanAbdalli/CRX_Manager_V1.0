@@ -292,9 +292,9 @@ describe('nearCostProducts', () => {
       tier1_margin: t1Margin, tier1_margin_percent: t1Margin == null ? null : String(Number((t1Margin * 100).toFixed(6))) },
   }) as unknown as Parameters<typeof nearCostProducts>[0][number];
 
-  it('flags a margin under 1% even when rounding puts the price over 2% (Mason Q2)', () => {
-    // 1 cent cost at 0.5% margin rounds to a 2-cent price: 100% over cost, but still a likely typo.
-    expect(nearCostProducts([row('A', 1n, 2n, 0.005, 'margin_driven')])[0].tiers[0].fraction_margin_percent).toBe('0.5');
+  it('flags a margin under 1% as a likely typo (Mason Q2)', () => {
+    // As the database prices it: round(0.01 / (1 - 0.005), 2) = 0.01, so 1 cent at 0.5% stays 1 cent.
+    expect(nearCostProducts([row('A', 1n, 1n, 0.005, 'margin_driven')])[0].tiers[0].fraction_margin_percent).toBe('0.5');
     expect(nearCostProducts([row('A', 640n, 642n, 0.0035, 'margin_driven')])[0].tiers[0].fraction_margin_percent).toBe('0.35');
     const [priceDriven] = nearCostProducts([row('A', 640n, 642n, 0.0035, 'price_driven')]);
     expect(priceDriven.tiers[0]).toMatchObject({ fraction_margin_percent: '0.35', margin_driven: false });

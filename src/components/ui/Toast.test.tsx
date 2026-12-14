@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { ToastProvider, useToast } from './Toast';
 
+const auth = vi.hoisted(() => ({ session: null as null | { user: { id: string } } }));
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => auth }));
+
 // Helper component that triggers toasts
 function ToastTrigger({ type, message }: { type: 'success' | 'error' | 'info' | 'warning'; message: string }) {
   const { toast } = useToast();
@@ -104,6 +107,58 @@ describe('ToastProvider + useToast', () => {
     });
 
     expect(screen.queryByText('Will vanish')).not.toBeInTheDocument();
+  });
+
+  it('keeps a sticky toast until it is dismissed', () => {
+    function StickyTrigger() {
+      const { toast } = useToast();
+      return <button onClick={() => toast('warning', 'Stays put', { sticky: true })}>Show Sticky</button>;
+    }
+    render(
+      <ToastProvider>
+        <StickyTrigger />
+      </ToastProvider>
+    );
+
+    fireEvent.click(screen.getByText('Show Sticky'));
+    act(() => {
+      vi.advanceTimersByTime(60000);
+    });
+    expect(screen.getByText('Stays put')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('Dismiss notification'));
+    expect(screen.queryByText('Stays put')).not.toBeInTheDocument();
+  });
+
+  it('drops a sticky toast when the signed-in user changes (sign-out)', () => {
+    function StickyTrigger() {
+      const { toast } = useToast();
+      return <button onClick={() => toast('warning', 'Rep A note', { sticky: true })}>Show Sticky</button>;
+    }
+    auth.session = { user: { id: 'rep-a' } };
+    const view = render(<ToastProvider><StickyTrigger /></ToastProvider>);
+    fireEvent.click(screen.getByText('Show Sticky'));
+    expect(screen.getByText('Rep A note')).toBeInTheDocument();
+
+    auth.session = null;
+    view.rerender(<ToastProvider><StickyTrigger /></ToastProvider>);
+    expect(screen.queryByText('Rep A note')).not.toBeInTheDocument();
+  });
+
+  it('cancels pending hide timers when the provider unmounts', () => {
+    const { unmount } = render(
+      <ToastProvider>
+        <ToastTrigger type="success" message="Left open" />
+      </ToastProvider>
+    );
+    fireEvent.click(screen.getByText('Show Toast'));
+    fireEvent.click(screen.getByText('Show Toast'));
+    expect(vi.getTimerCount()).toBe(2);
+
+    unmount();
+
+    // A timer left running would fire after a test file's DOM is gone ("window is not defined", #3314).
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('removes toast when dismiss button is clicked', () => {

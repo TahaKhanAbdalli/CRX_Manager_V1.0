@@ -131,6 +131,8 @@ function makeStatementData(overrides: Partial<DetailedStatementData> = {}): Deta
     outstanding_balance_cents: 50000,
     open_credit_cents: 0,
     net_account_position_cents: 50000,
+    prepay_available_cents: 0,
+    amount_due_cents: 50000,
     as_of_date: '2026-03-15',
     mode: 'summary',
     ...overrides,
@@ -207,6 +209,7 @@ describe('generateStatementPdf', () => {
       outstanding_balance_cents: 50000,
       open_credit_cents: 12500,
       net_account_position_cents: 37500,
+      amount_due_cents: 37500,
     }));
 
     const labels = mockDoc.text.mock.calls.map(([value]) => value);
@@ -216,6 +219,72 @@ describe('generateStatementPdf', () => {
     expect(labels).toContain('Net Account Position:');
     expect(labels).not.toContain('BALANCE DUE');
     expect(labels).not.toContain('Total Outstanding:');
+  });
+
+  describe('available prepayment (#3629)', () => {
+    // $100.01 owed, no memos, $25.02 prepay -> $74.99 due
+    const prepayStatement = (mode: 'summary' | 'detailed') =>
+      makeStatementData({
+        mode,
+        outstanding_balance_cents: 10001,
+        open_credit_cents: 0,
+        net_account_position_cents: 10001,
+        prepay_available_cents: 2502,
+        amount_due_cents: 7499,
+        transactions: [makeTransaction({ total_amount_cents: 10001, balance_cents: 10001, net_due_cents: 10001 })],
+      } as unknown as Partial<DetailedStatementData>);
+    const printed = () => mockDoc.text.mock.calls.map(([value]) => value);
+
+    it.each(['summary', 'detailed'] as const)('%s: header, totals and stub show the prepayment and the $74.99 due', async (mode) => {
+      await generateStatementPdf(prepayStatement(mode));
+      const texts = printed();
+      // header box
+      expect(texts).toContain('Available prepayment: $25.02');
+      expect(texts).toContain('Net account position: $74.99');
+      // totals block
+      expect(texts).toContain('Available Prepayment:');
+      expect(texts).toContain('$25.02');
+      expect(texts).toContain('Net Account Position:');
+      expect(texts).toContain('$74.99');
+      // remittance stub
+      expect(texts).toContain('Available prepayment:');
+      expect(texts).toContain('Net account position:');
+      // the stale figure must not be presented as the net
+      expect(texts).not.toContain('Net account position: $100.01');
+    });
+
+    it('prepayment larger than the invoices: no payment line, stub says credits and prepayment cover it', async () => {
+      await generateStatementPdf(makeStatementData({
+        outstanding_balance_cents: 10000,
+        open_credit_cents: 0,
+        net_account_position_cents: 10000,
+        prepay_available_cents: 15000,
+        amount_due_cents: -5000,
+        transactions: [makeTransaction({ total_amount_cents: 10000, balance_cents: 10000, net_due_cents: 10000 })],
+      } as unknown as Partial<DetailedStatementData>));
+      const texts = printed();
+      expect(texts).toContain('Available prepayment: $150.00');
+      expect(texts).not.toContain('Amount Paid  $');
+      expect(texts).toContain('Credits and prepayment cover open invoices.');
+    });
+
+    it('no prepayment: prints no prepayment line anywhere', async () => {
+      await generateStatementPdf(makeStatementData({
+        prepay_available_cents: 0,
+        amount_due_cents: 50000,
+      } as unknown as Partial<DetailedStatementData>));
+      const texts = printed();
+      expect(texts.filter((t) => /prepay/i.test(String(t)))).toEqual([]);
+      expect(texts).toContain('Net account position: $500.00');
+    });
+
+    it('missing prepayment figure fails closed instead of printing $0.00', async () => {
+      await expect(
+        generateStatementPdf(makeStatementData({ prepay_available_cents: undefined, amount_due_cents: undefined } as unknown as Partial<DetailedStatementData>)),
+      ).rejects.toThrow(
+        /balance disclosure is not ready/,
+      );
+    });
   });
 
   it('handles transactions with shares', async () => {
@@ -269,6 +338,10 @@ describe('generateStatementPdf', () => {
         over_120_cents: 2000,
       },
       outstanding_balance_cents: 52000,
+      open_credit_cents: 0,
+      prepay_available_cents: 0,
+      net_account_position_cents: 52000,
+      amount_due_cents: 52000,
     }));
     expect(doc).toBe(mockDoc);
   });

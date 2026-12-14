@@ -32,7 +32,7 @@ function classVariant(item: EpaProposalItem): BadgeVariant {
 
 function fixHint(item: EpaProposalItem): string | null {
   if (item.class === 'differs_typed' || item.class === 'differs_epa' || item.class === 'differs_identity') {
-    return 'Kept as it is. To change it, use Correct on the chemistry card, then look up again.';
+    return 'Kept as it is. If the product label differs, use Correct from label on the chemistry card, then look up again.';
   }
   if (item.kind === 'label' && item.class === 'differs') return 'Kept as it is. Change it on the EPA registration if EPA is right.';
   return null;

@@ -9,8 +9,7 @@
 > READINESS companion was removed on 2026-09-26 and remains in git history. Current detail:
 > `docs/manual/KNOWN_ISSUES.md` §0 "Per-line split-billing".
 
-Companion to `per-line-item-split-billing-spec-2026-07-17.md` (the spec) and
-`per-line-split-billing-READINESS-2026-07-17.md` (grounding + 11 corrections).
+Companion to the [per-line split-billing spec](per-line-item-split-billing-spec-2026-07-17.md).
 This doc is the **grounded, ready-to-build design for Phase 4 (the save RPC)**,
 produced against the LIVE code + DB on 2026-07-17 night. The two foundation
 migrations it depends on are already **written, proven, and committed** on branch

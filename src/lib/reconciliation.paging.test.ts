@@ -76,3 +76,42 @@ describe('integrity checks past the 1,000-row server cap', () => {
     expect(result.discrepancies.map((d) => d.entity)).toEqual([`INV-${pad(LAST)}`]);
   });
 });
+
+describe('check 7 (delivery-invoice quantity parity): units returned before billing (#3055 follow-up)', () => {
+  const delivered = (id: string, qty: number) => ({
+    id: `di-${id}`, delivery_id: id, product_id: 'p1', quantity_delivered: qty,
+    deliveries: { order_id: 'o1', status: 'completed', deleted_at: null },
+  });
+  const remainder = (delivery_id: string, delivered_qty: number, billed_qty: number, unbilled_qty: number) => ({
+    delivery_id, order_id: 'o1', order_item_id: 'oi1', product_id: 'p1', delivered_qty, billed_qty, unbilled_qty,
+  });
+  const billed = (qty: number) => ({ id: `ii-${qty}`, product_id: 'p1', quantity: qty, invoices: { order_id: 'o1', invoice_type: 'chemical_sale', status: 'posted', deleted_at: null } });
+
+  it('a delivery returned in full before any of it was billed is not flagged', async () => {
+    H.tables.delivery_items = [delivered('d1', 10)];
+    H.tables.delivery_billing_remainders = [remainder('d1', 10, 0, 0)];
+    expect((await check('Delivery-Invoice Quantity Parity')).discrepancies).toEqual([]);
+  });
+
+  it('a partly returned delivery whose rest was billed is not flagged', async () => {
+    H.tables.delivery_items = [delivered('d1', 10)];
+    H.tables.invoice_items = [billed(6)];
+    H.tables.delivery_billing_remainders = [remainder('d1', 10, 6, 0)];
+    expect((await check('Delivery-Invoice Quantity Parity')).discrepancies).toEqual([]);
+  });
+
+  it('reads the billing view past row 1,000: a delivery returned in full on the last row is not flagged', async () => {
+    H.tables.delivery_items = many((i) => ({ ...delivered(`d${pad(i)}`, i === LAST ? 10 : 1), product_id: 'p1' }));
+    H.tables.invoice_items = [{ ...billed(LAST), quantity: LAST }];
+    H.tables.delivery_billing_remainders = many((i) => (i === LAST ? remainder(`d${pad(i)}`, 10, 0, 0) : remainder(`d${pad(i)}`, 1, 1, 0)));
+    expect((await check('Delivery-Invoice Quantity Parity')).discrepancies).toEqual([]);
+  });
+
+  it('still flags the units left unbilled after a return, and a delivery billed outside CRX stays out', async () => {
+    H.tables.delivery_items = [delivered('d1', 10), delivered('d2', 5)];
+    H.tables.delivery_billing_remainders = [remainder('d1', 10, 0, 6), remainder('d2', 5, 0, 0)];
+    H.tables.delivery_external_billings = [{ delivery_id: 'd2' }];
+    const result = await check('Delivery-Invoice Quantity Parity');
+    expect(result.discrepancies.map((d) => [d.expected, d.actual])).toEqual([[6, 0]]);
+  });
+});

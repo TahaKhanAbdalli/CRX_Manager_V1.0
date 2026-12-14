@@ -104,6 +104,8 @@ export interface PricingWorkbookExportRow {
   current_tier2_price: string | null;
   current_tier3_margin_percent: string | null;
   current_tier3_price: string | null;
+  /** True when each margin text re-uploads as the stored margin (20270421100200). Absent from older responses. */
+  current_margins_exact?: boolean;
   suggested_rate?: string | null;
   rate_per_acre?: string | null;
   rate_unit?: string | null;

@@ -49,7 +49,8 @@ const mocks = vi.hoisted(() => ({
   // When the durable store is genuinely broken, preparation rejects too — not just
   // the post-commit cleanup. That is the retry case the preparation catch must
   // describe honestly.
-  beginIntentShouldReject: false,
+  beginIntentError: '',
+  onPrepare: vi.fn(),
 }));
 
 const po = {
@@ -96,6 +97,7 @@ function query(data: unknown) {
 }
 
 vi.mock('../lib/db', async () => ({
+  ...await vi.importActual<typeof import('../lib/db')>('../lib/db'),
   supabase: { from: mocks.from, rpc: mocks.rpc },
   sanitizeError: (await vi.importActual<typeof import('../lib/errorSanitizer')>(
     '../lib/errorSanitizer',
@@ -134,6 +136,7 @@ vi.mock('../hooks/useIdempotencyKey', () => ({
 // rather than through IndexedDB: `resolveIntent` is what must be made to reject.
 // `beginIntent` echoes the intent back the way the real hook does.
 vi.mock('../hooks/useUncertainMutationIntent', () => ({
+  UNCERTAIN_MUTATION_INTENT_CONFLICT: 'DURABLE_MUTATION_INTENT_CONFLICT',
   UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE: 'other surface',
   UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE: 'reconciliation',
   useUncertainMutationIntent: () => ({
@@ -142,7 +145,8 @@ vi.mock('../hooks/useUncertainMutationIntent', () => ({
     get isIntentLocked() { return mocks.intent.isIntentLocked; },
     get unresolvedIntent() { return mocks.intent.unresolvedIntent; },
     beginIntent: async (intent: unknown) => {
-      if (mocks.beginIntentShouldReject) throw new Error('QuotaExceededError');
+      if (mocks.beginIntentError) throw new Error(mocks.beginIntentError);
+      mocks.onPrepare();
       return intent;
     },
     getIdempotencyKey: () => 'idem-1',
@@ -234,7 +238,174 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
     mocks.intent.isIntentLocked = false;
     mocks.intent.isRetryExpired = false;
     mocks.intent.isForeignIntentLocked = false;
-    mocks.beginIntentShouldReject = false;
+    mocks.beginIntentError = '';
+  });
+
+  it.each(['Ea', 'Gal'])('checks fractional %s at Review before a receipt can be posted', async (unit) => {
+    const originalFrom = mocks.from.getMockImplementation()!;
+    const line = { ...poItems[0], product: { ...poItems[0].product, inventory_unit: unit } };
+    mocks.from.mockImplementation((table: string) => table === 'purchase_order_items' ? query([line]) : originalFrom(table));
+    render(
+      <MemoryRouter initialEntries={['/purchase-orders/po-1']}>
+        <Routes><Route path="/purchase-orders/:id" element={<PurchaseOrderDetail />} /></Routes>
+      </MemoryRouter>
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Receive Items' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.change(dialog.getByRole('spinbutton', { name: 'Quantity for Test Product' }), { target: { value: '1.5' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Review (1 item)' }));
+    const confirm = dialog.queryByRole('button', { name: 'Confirm & Receive' });
+    if (unit === 'Ea') {
+      expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('Enter a whole number'));
+      expect(confirm).toBeNull();
+    } else {
+      expect(confirm).toBeInTheDocument();
+      expect(dialog.getByText('1.5 (2.5 GL)')).toBeInTheDocument();
+      expect(dialog.getByText(/PO unit.*2.5 GL.*stock unit.*Gal.*without conversion/i)).toBeInTheDocument();
+    }
+    expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items_with_excess_notice', expect.anything());
+  });
+
+  it.each([[1.1, 0.2, '0.9'], [0.3, 0.1, '0.2']] as const)('requires Good at the exact decimal balance of %s after %s', async (ordered, received, quantity) => {
+    const originalFrom = mocks.from.getMockImplementation()!;
+    mocks.from.mockImplementation((table: string) => table === 'purchase_order_items'
+      ? query([{ ...poItems[0], quantity_ordered: ordered, quantity_received: received }])
+      : originalFrom(table));
+    render(
+      <MemoryRouter initialEntries={['/purchase-orders/po-1']}>
+        <Routes><Route path="/purchase-orders/:id" element={<PurchaseOrderDetail />} /></Routes>
+      </MemoryRouter>
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Receive Items' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.change(dialog.getByRole('spinbutton'), { target: { value: quantity } });
+    fireEvent.change(dialog.getByLabelText('Condition'), { target: { value: 'short' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Review (1 item)' }));
+    expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/choose Good.*balance/i));
+    expect(dialog.queryByRole('button', { name: 'Confirm & Receive' })).toBeNull();
+    fireEvent.change(dialog.getByLabelText('Condition'), { target: { value: 'good' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Review (1 item)' }));
+    expect(dialog.getByRole('button', { name: 'Confirm & Receive' })).toBeEnabled();
+    expect(dialog.queryByText(/⚠ over/)).toBeNull();
+  });
+
+  it('prints the original order unit reviewed for an imported PO line', async () => {
+    const line = { ...poItems[0], unit_size: 'case', product: { ...poItems[0].product, inventory_unit: 'GAL' } };
+    const originalFrom = mocks.from.getMockImplementation()!;
+    mocks.from.mockImplementation((table: string) => table === 'purchase_order_items' ? query([line]) : originalFrom(table));
+    render(<MemoryRouter initialEntries={['/purchase-orders/po-1']}><Routes><Route path="/purchase-orders/:id" element={<PurchaseOrderDetail />} /></Routes></MemoryRouter>);
+    await openReceiveAndSubmit();
+    await waitFor(() => expect(mocks.downloadReceivingPdf).toHaveBeenCalledWith(expect.objectContaining({
+      items: [expect.objectContaining({ quantity_received: 4, unit_size: 'case' })],
+    })));
+  });
+
+  it.each(['changed', 'left', 'preparing'])('checks a new Short before sending when the balance changed or the page closed (%s)', async (scenario) => {
+    const originalFrom = mocks.from.getMockImplementation()!;
+    const line = { ...poItems[0], quantity_ordered: 6 };
+    mocks.from.mockImplementation((table: string) => table === 'purchase_order_items' ? query([line]) : originalFrom(table));
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/purchase-orders/po-1']}>
+        <Routes><Route path="/purchase-orders/:id" element={<PurchaseOrderDetail />} /></Routes>
+      </MemoryRouter>
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Receive Items' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.change(dialog.getByRole('spinbutton'), { target: { value: '3' } });
+    fireEvent.change(dialog.getByLabelText('Condition'), { target: { value: 'short' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Review (1 item)' }));
+    if (scenario === 'preparing') {
+      mocks.onPrepare.mockImplementationOnce(unmount);
+      fireEvent.click(dialog.getByRole('button', { name: 'Confirm & Receive' }));
+      await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/closed during receipt preparation/i)));
+      expect(mocks.rpc.mock.calls.some(([name]) => name.startsWith('receive_po_items'))).toBe(false);
+      return;
+    }
+    if (scenario === 'left') {
+      fireEvent.click(dialog.getByRole('button', { name: 'Confirm & Receive' }));
+      unmount();
+      await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('warning', expect.stringMatching(/closed before.*sent/i)));
+      expect(mocks.rpc.mock.calls.some(([name]) => name.startsWith('receive_po_items'))).toBe(false);
+      return;
+    }
+    // A separate receipt changed the database while the loaded line stayed at zero.
+    mocks.from.mockImplementation((table: string) => table === 'purchase_order_items'
+      ? query([{ ...line, quantity_received: 3 }]) : originalFrom(table));
+    fireEvent.click(dialog.getByRole('button', { name: 'Confirm & Receive' }));
+    expect(await dialog.findByRole('alert')).toHaveTextContent(/balance changed/i);
+    expect(dialog.getByRole('button', { name: 'Confirm & Receive' })).toBeDisabled();
+    expect(dialog.getByRole('button', { name: 'Reload order' })).toBeEnabled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Back' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Review (1 item)' }));
+    expect(dialog.getByRole('alert')).toHaveTextContent(/balance changed/i);
+    expect(dialog.getByRole('button', { name: 'Confirm & Receive' })).toBeDisabled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Receive Items' }));
+    const reopened = within(await screen.findByRole('dialog'));
+    fireEvent.change(reopened.getByRole('spinbutton'), { target: { value: '3' } });
+    fireEvent.click(reopened.getByRole('button', { name: 'Review (1 item)' }));
+    expect(reopened.getByRole('alert')).toHaveTextContent(/balance changed/i);
+    expect(reopened.getByRole('button', { name: 'Confirm & Receive' })).toBeDisabled();
+    expect(line.quantity_received).toBe(0);
+    expect(mocks.rpc.mock.calls.some(([name]) => name.startsWith('receive_po_items'))).toBe(false);
+  });
+
+  it('keeps a negative line or a zero line with a lot from being skipped beside a positive line', async () => {
+    const originalFrom = mocks.from.getMockImplementation()!;
+    const extraLine = { ...poItems[0], id: 'po-item-2', product: { ...poItems[0].product, product_name: 'Other Product' } };
+    mocks.from.mockImplementation((table: string) => table === 'purchase_order_items'
+      ? query([...poItems, extraLine])
+      : originalFrom(table));
+    render(
+      <MemoryRouter initialEntries={['/purchase-orders/po-1']}>
+        <Routes>
+          <Route path="/purchase-orders/:id" element={<PurchaseOrderDetail />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Receive Items' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.change(dialog.getByRole('spinbutton', { name: 'Quantity for Test Product' }), { target: { value: '2' } });
+    const otherQuantity = dialog.getByRole('spinbutton', { name: 'Quantity for Other Product' });
+    fireEvent.change(otherQuantity, { target: { value: '-1' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Review (1 item)' }));
+    expect(mocks.toast).toHaveBeenCalledWith('error', 'Enter zero or a positive quantity for "Other Product".');
+
+    fireEvent.change(otherQuantity, { target: { value: '1' } });
+    const condition = dialog.getAllByLabelText('Condition')[1];
+    expect(within(condition).getAllByRole('option').map((option) => option.textContent)).toEqual(['Good', 'Short']);
+    fireEvent.change(dialog.getAllByPlaceholderText('Optional')[1], { target: { value: 'LOT-2' } });
+    fireEvent.change(otherQuantity, { target: { value: '0' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Review (1 item)' }));
+
+    expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('remove its receipt details to skip it'));
+    expect(dialog.getByDisplayValue('LOT-2')).toBeInTheDocument();
+    expect(dialog.queryByRole('button', { name: 'Confirm & Receive' })).toBeNull();
+    expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items_with_excess_notice', expect.anything());
+  });
+
+  it('shows and keeps a frozen exception without replaying it', async () => {
+    const finalPayload = LOCKED_REQUEST.finalPayload.map((item) => ({ ...item, condition: 'mixed' }));
+    mocks.intent.unresolvedIntent = { ...LOCKED_REQUEST, finalPayload, itemsPayload: finalPayload };
+    mocks.intent.isIntentLocked = true;
+    render(
+      <MemoryRouter initialEntries={['/purchase-orders/po-1']}>
+        <Routes>
+          <Route path="/purchase-orders/:id" element={<PurchaseOrderDetail />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText('Mixed')).toBeInTheDocument();
+    expect(dialog.getByRole('button', { name: 'Retry Exact Receiving' })).toBeDisabled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Review Saved Receipt' }));
+    expect(within(screen.getByRole('dialog')).getByText(/check receiving history with an admin/i)).toBeInTheDocument();
+    expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items_with_excess_notice', expect.anything());
+    expect(mocks.resolveIntent).not.toHaveBeenCalled();
   });
 
   it('keeps the receiving form open when the local cleanup fails after the receipt committed', async () => {
@@ -342,6 +513,10 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
     mocks.intent.unresolvedIntent = LOCKED_REQUEST;
     mocks.intent.isIntentLocked = true;
 
+    mocks.resolveIntent.mockImplementationOnce(async () => {
+      mocks.intent.unresolvedIntent = null;
+      mocks.intent.isIntentLocked = false;
+    });
     // The server recognises the key and returns the STORED result as plain success.
     receiveResponse = { data: { receiving_record_ids: ['rr-1'] }, error: null };
 
@@ -367,6 +542,11 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
     await waitFor(() => {
       expect(mocks.toast).toHaveBeenCalledWith('success', expect.stringContaining('Receiving reconciled'));
     });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Receive Items' }));
+    const reopened = within(await screen.findByRole('dialog'));
+    expect(reopened.getByRole('spinbutton')).toHaveValue(0);
+    expect(reopened.queryByText(/no longer pending/i)).not.toBeInTheDocument();
 
     // No second slip stamped with this moment and this operator.
     expect(mocks.downloadReceivingPdf).not.toHaveBeenCalled();
@@ -408,7 +588,7 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
   // contradicts the warning they just read and sends them to another device, where
   // no local pending intent exists, a fresh key is minted, and the goods can be
   // received twice.
-  it('does not tell a retrying operator that nothing was received', async () => {
+  it.each(['QuotaExceededError', 'DURABLE_MUTATION_INTENT_CONFLICT'])('warns a retrying operator when preparation fails with %s', async (problem) => {
     mocks.intent.unresolvedIntent = LOCKED_REQUEST;
     mocks.intent.isIntentLocked = true;
     receiveResponse = { data: { receiving_record_ids: ['rr-1'] }, error: null };
@@ -423,8 +603,7 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
 
     const retry = await screen.findByRole('button', { name: /Retry Exact Receiving/i });
 
-    // The local store is still broken, so preparation itself now rejects.
-    mocks.beginIntentShouldReject = true;
+    mocks.beginIntentError = problem;
     fireEvent.click(retry);
 
     await waitFor(() => {
@@ -434,6 +613,9 @@ describe('PurchaseOrderDetail receiving — post-commit corridor', () => {
       'error',
       'Receiving could not be safely prepared. Nothing was received; refresh and try again.',
     );
+    expect(mocks.captureException).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
+      tags: { source: 'durable-intent', page: 'purchase-order-detail' },
+    }));
     // Nothing was sent to the server on this attempt.
     expect(mocks.rpc).not.toHaveBeenCalledWith('receive_po_items_with_excess_notice', expect.anything());
   });

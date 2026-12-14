@@ -309,8 +309,9 @@ describe('Reports commission history', () => {
     expect(csvRows.map((r) => r.location)).toEqual(['North Barn', 'South Barn', null]);
 
     fireEvent.click(screen.getByRole('button', { name: 'Chemical History' }));
-    expect(screen.getByLabelText('Start Date')).toHaveAttribute('type', 'date');
-    expect(screen.getByLabelText('End Date')).toHaveAttribute('type', 'date');
+    // Chemical History opens on Sales (M15), whose dates are the kit DatePicker, not native date inputs.
+    expect(screen.getByRole('group', { name: 'Start Date' })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'End Date' })).toBeInTheDocument();
   });
 
   it('Inventory Cost hides the value strip and blocks CSV while a reload runs', async () => {

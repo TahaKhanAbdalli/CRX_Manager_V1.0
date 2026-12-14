@@ -1,6 +1,6 @@
 # CRX Manager — Architecture Overview
 
-**Last verified:** 2026-09-26 (Edge Function list, deploy path, and payment tables re-checked against the repository; the rest carries its 2026-07-13 reading)
+**Last verified:** 2026-12-10 against staging `6659c20794` and the repository workflows. See [Current State](CURRENT_STATE.md) for dated production evidence.
 
 **Update triggers:** update this file when a new subsystem or major data
 flow is added (e.g. a new pipeline stage), a Supabase edge function is added
@@ -8,7 +8,7 @@ or removed under `supabase/functions/`, or an architectural decision changes
 system topology (new automated job, new deploy target, new data store, a
 shift in how frontend vs. database divide responsibility). Routine feature
 work inside an existing subsystem does NOT require an update here — that
-goes in `docs/workflows/*.md` or `docs/CHANGELOG.md`.
+goes in `docs/workflows/` or `docs/changelog.d/`.
 
 This file stays light on volatile detail (page counts, migration counts,
 line counts) — those drift constantly and are covered by
@@ -55,7 +55,7 @@ way you'd explain something to a smart non-technical business partner.
  │  Supabase (project rhyzpcqhnizqbxphqdkr)                     │
  │  ┌───────────────┐  ┌────────────────┐  ┌──────────────────┐ │
  │  │ Postgres       │  │ Edge Functions │  │ pg_cron          │ │
- │  │ + RLS policies │  │ (Deno, 8 fns)  │  │ (scheduled jobs) │ │
+ │  │ + RLS policies │  │ (Deno)         │  │ (scheduled jobs) │ │
  │  │ + RPCs/triggers│  └────────────────┘  └──────────────────┘ │
  │  └───────────────┘                                            │
  └─────────────────────────────────────────────────────────────┘
@@ -66,11 +66,14 @@ way you'd explain something to a smart non-technical business partner.
   website) via `vite-plugin-pwa` (see `vite.config.ts`). Error/performance
   monitoring via Sentry.
 - **Hosting/deploy**: Vercel. Feature PRs merge into `staging`, which deploys the
-  staging site with its own Supabase project (test data only). **Production deploys
+  staging site with its own Supabase project (test data only). The staging Database
+  workflow applies staging migrations. Vercel can skip builds for docs-only
+  changes. **Production app changes deploy
   when the weekly release PR (`release/next`) or a hotfix merges into `main`**, and
   Taha or Mason merges those. Since 2026-07-14 `main` is protected, so nobody can
   push to it directly; see the protected delivery path in `AGENTS.md` and
   `.claude/commands/ship.md` › Staging.
+- **Map exports**: Vercel also hosts the map export adapter under `api/`.
 - **Backend**: Supabase, which bundles a Postgres database, authentication,
   file storage, "Edge Functions" (small serverless Deno programs — see §6),
   and `pg_cron` (a Postgres extension that runs SQL on a schedule — see §7).
@@ -86,20 +89,9 @@ codebase:** business, financial, and inventory rules — the things that MUST
 be correct (can this invoice be voided, does this order have enough stock,
 did this payment already happen) — are enforced in **PostgreSQL**, via
 **RPCs** (stored functions the frontend calls, short for "Remote Procedure
-Call"), **triggers**, and **CHECK constraints**. The **React frontend is a
-thin caller**: it collects input, calls an RPC, and renders whatever the
-database returns. It does not compute money, does not decide whether a
-status transition is legal, and does not do inventory math.
+Call"), **triggers**, and **CHECK constraints**. The **React frontend** collects input and presents previews and results. Database enforcement covers every caller, including network retries and concurrent browser tabs.
 
-Why this matters: a bug in a database RPC is systematically defended (every
-caller gets the same guard); a bug that only lives in React can be bypassed
-by a different button, page, or a race between two browser tabs. See
-`docs/audits/2026-06-08-architecture-weakness-audit.md` (verdict: robust —
-idempotency, row-locking, and status-guards are near-universal on the
-busiest database functions).
-
-**Money must resolve to exact whole cents.** New storage uses `bigint` cents,
-where `100` means `$1.00`. Established PostgreSQL `numeric` dollar storage may
+**Money must resolve to exact whole cents.** New storage uses `bigint` cents. Established PostgreSQL `numeric` dollar storage may
 remain temporarily to avoid a risky unit rewrite, but it is not an approved
 compatibility exception until database math is verified as exact `numeric`, all
 existing values are finite whole cents, and an active finite whole-cent CHECK is
@@ -114,8 +106,8 @@ Concrete rules that follow from this principle (full detail in
 - Inventory and financial invariants belong in RPCs/triggers, not React.
 - Mutating RPCs require and enforce an idempotency key (`p_idempotency_key`)
   so a duplicate button-click or network retry can't double-charge or
-  double-ship. See `src/lib/db.ts`'s idempotency helpers and
-  `docs/workflows/DATABASE_CHANGE_CHECKLIST.md`.
+  double-ship. See `docs/reference/gotchas.md` and
+  `docs/workflows/DATABASE_CHANGE_CHECKLIST.md` for replay patterns.
 - Generated columns (Postgres computes them automatically, e.g.
   `invoices.balance_cents`) must never be written to directly by the app.
 
@@ -133,13 +125,9 @@ file**: `src/lib/db.ts`. Key exports and why they exist:
   carry their filter values there. **Never instantiate a second Supabase
   client elsewhere.**
 - **`assertRpcResult(data, rpcName)`** — call after every `.rpc()` call.
-  Supabase silently returns `{ data: null, error: null }` when Row Level
-  Security (RLS — Postgres's per-row permission system) denies access to a
-  function the caller isn't allowed to run; without this check, a denied
-  write looks like a successful no-op.
+  Check the returned error first. `assertRpcResult()` rejects a null or undefined result so an empty response cannot look like a successful write.
 - **`checkMutationResult(result, operation)`** — call after every
-  `.update()` / `.delete()`. Same silent-denial problem: an RLS-blocked
-  update returns `{ data: null, count: 0 }` with no thrown error.
+  `.update()` / `.delete()`. Request the affected rows back. The helper throws on errors or when no rows come back, which can happen when RLS denies the write.
 - **`RpcErrorCodes` + `hasRpcCode(err, code)`** — RPCs raise machine-readable
   string tokens (e.g. `INSUFFICIENT_HOLD_INVENTORY`) instead of raw text, so
   the frontend can branch on *why* a call failed without fragile substring
@@ -149,9 +137,7 @@ file**: `src/lib/db.ts`. Key exports and why they exist:
 
 **SECURITY DEFINER conventions** (a Postgres function that runs with the
 privileges of whoever created it — needed for RPCs that must see across RLS
-boundaries): every such function sets `SET search_path = public, pg_temp`
-(prevents privilege-escalation via schema hijacking) and uses deliberate
-`GRANT`/`REVOKE` — `anon` must be explicitly revoked. See
+boundaries): use deliberate grants and normally pin `search_path` to `public, pg_temp`. The RLS guide describes the documented fully-qualified exception and its proof. App mutators must explicitly revoke anonymous execution. See
 `docs/workflows/RLS_SECURITY_GUIDE.md` for the full pattern and
 `.claude/schema-registry.json` for the live snapshot of tables, status
 enums, and generated columns that hooks and reviewer agents check against.
@@ -160,15 +146,15 @@ enums, and generated columns that hooks and reviewer agents check against.
 
 ## 5. Frontend map
 
-- **Routing**: every signed-in page is one entry in the shared page list
-  `src/appPages.tsx`: its lazy-loaded component (`React.lazy()`, so the
-  initial bundle stays small), its routes, the roles that may open it
-  (`admin`, `sales_rep`, `driver`, `applicator`), and its Settings label.
+- **Routing**: the shared page list `src/appPages.tsx` defines each page's
+  lazy-loaded component, routes, roles, and Settings label. The staff roles
+  are `admin`, `sales_rep`, `driver`, and `applicator`.
   `src/App.tsx` builds the router from it, wrapping each route in
   `ProtectedRoute` with those roles; the page registry `PAGE_PERMISSIONS`
   (`src/lib/pagePermissions.ts`) is derived from it; and the sidebar takes
   each link's role gate from it. `src/routeBaseline.test.tsx` records who can
-  open every route and every role's sidebar.
+  open every route and every role's sidebar. `App.tsx` also defines sign-in,
+  role landing, and the two field-invoice editor routes.
 - **Pages**: `src/pages/*.tsx` — one file per screen, matched to routes in
   `src/appPages.tsx`.
 - **Shared types**: `src/types/index.ts` is the canonical place for
@@ -180,21 +166,8 @@ enums, and generated columns that hooks and reviewer agents check against.
   browser's native `confirm()`) and the toast system (never native
   `alert()`) — see `docs/workflows/UI_PATTERNS.md`.
 - **Icons/styling**: Lucide icon set, Tailwind CSS utility classes.
-- A dev-only `/design-preview` route (component gallery) is excluded from
-  the production build by hostname check in `App.tsx`.
-- **Product pricing (Phase 1a staged rollout):** the additive database bootstrap,
-  forward hardening, and production frontend are live. Admin Product-page
-  edits, Products-list inline edits, and the pricing-only `.xlsx` workflow call the same
-  preview/apply RPC engine. The preview shows server-authoritative Product
-  identity and old → new cost, margin, tier-price, and per-acre effects. The
-  bootstrap records governed history through one trigger. The live zero-cost
-  guard rejects a margin-driven zero cost, and the live strict cutover
-  (`20260718190000`) denies direct pricing/history writes from app roles. Product-page,
-  Products-list, and worksheet edits remain available because they use the
-  governed preview/apply RPC path. Bulk Product Import remains a pricing-free CSV
-  Product-details creator. The deployed `process-document` rejects supplier
-  price sheets and price-bearing Product lists before OCR; JWT verification is
-  enabled, so the permanent supplier-pricing OCR retirement is live.
+- `/design-preview` (component gallery) is available in development and on preview hosts. `App.tsx` hides it on the production domain.
+- **Product pricing**: Product Detail edits, Products-list inline edits, and the pricing worksheet use the same database preview and apply path. Bulk Product Import creates product details without pricing. The `process-document` handler refuses supplier price sheets and product lists that carry prices before OCR.
 
 ---
 
@@ -203,23 +176,21 @@ enums, and generated columns that hooks and reviewer agents check against.
 Edge Functions are small serverless programs (Deno runtime) that run
 outside the browser — used for anything that needs a secret the browser
 must never see (e.g. the service-role key), or that calls an external API.
-Current functions, one line each:
+Function entry points in the repository:
 
 | Function | Purpose |
 |---|---|
 | `create-user` | Admin-only: provisions a new staff login (auth user + profile row) using the service-role key, then activates it with the chosen name and role through `admin_update_profile`, called as the requesting admin (reply field `activated`). |
-| `customer-document-files` | The only byte path for customer documents: issues single-path upload tokens, and streams downloads after re-checking the document row (removed documents, and any path not in the server-issued shape, are refused). Admins and sales reps reach every customer (2026-10-13, matching `20261013220000`; live since the v2 deploy on 2026-10-14 UTC, after that migration applied). First deployed live as v1 on 2026-09-22 UTC with Mason's approval; the customer Documents tab calls it (merged in PR #764, 2026-09-22), and migration `20260914100700` (applied 2026-09-26) removed every browser Storage policy on the bucket. |
+| `customer-document-files` | Issues single-path upload tokens and streams downloads after re-checking the document row and caller access. |
 | `epa-lookup` | Looks up an EPA pesticide registration number against the public EPA registry and normalizes/caches the result (added 2026-07 for label data quality). |
 | `process-blend-ticket` | Legacy blend-ticket scanner. The #2563 item 1 candidate returns `410 BLEND_TICKET_OCR_DISABLED` before contacting the OCR provider. The live change requires Mason's release approval and a redeploy. |
-| `process-document` | Parses supported invoices, POs, customer lists, and quote lists into structured import data. In production it fails closed on supplier price-list/product-list requests before OCR, with JWT verification enabled. |
+| `process-document` | Parses supported business documents into structured import data. Rejects supplier price sheets and price-bearing product lists before OCR. |
 | `reset-user-password` | Admin-triggered password reset for another user (service-role privileged action, not self-service). |
 | `send-email` | Sends transactional email; hardened to an allowlist of email types per role and validates the recipient server-side rather than trusting the caller's `to` address. |
+| `send-delivery-receipts` | Sends completed-delivery receipts from the database queue. A scheduled database job wakes the worker, which authenticates the wake with a shared secret. |
 | `setup-blend-tickets-storage` | One-time/idempotent setup of the storage bucket blend-ticket photos are uploaded into. |
 
-All eight share `supabase/functions/_shared/` helpers: `cors.ts` (shared
-CORS — Cross-Origin Resource Sharing — header config), `sentry.ts`
-(`captureEdgeException`), and `auth.ts`'s `requireActiveProfile` for
-consistent caller authentication.
+The browser-facing functions use helpers under `supabase/functions/_shared/` for CORS headers, Sentry reporting, and active-profile checks. The scheduled receipts worker uses a separate authentication path.
 
 **CORS is coupled to `src/lib/db.ts`.** On 2026-07-12, every edge function
 went unreachable in production because the shared CORS config didn't allow
@@ -238,12 +209,11 @@ the other side too.
   rows into `backup_snapshots` once a week, keeps 8 weeks. This is a
   same-database safety net against an accidental bad edit/delete — **not**
   an off-site copy.
-- **Off-site encrypted backup** (GitHub Action, weekly): `pg_dump`s the live
-  database, encrypts it (AES-256), and pushes it to the private repo
-  `masonwells1/CRX_Backups` — the actual disaster-recovery copy for a
-  total-Supabase-loss scenario.
-- **Morning cron reports**: scheduled jobs that summarize overnight
-  activity for staff.
+- **Off-site backups** (GitHub Actions, weekly): the private backup repository
+  keeps an encrypted database dump and a separate encrypted archive of uploaded
+  files. The [production runbook](../operations/production-runbook.md) lists
+  recovery coverage and restore limitations.
+- **Other scheduled database jobs** include morning notification checks, invoice aging, and waking the delivery receipt worker.
 
 **Time zone gotcha:** the live database and `pg_cron` run in **UTC**. The
 business (and Mason) operate on **America/Chicago** time. Any code that
@@ -275,8 +245,7 @@ Quote --> Order --> Delivery / Blend Ticket / Job --> Invoice --> Payment / Cred
   - **Blend ticket** (`blend_tickets`) — a manually entered field mixing
     ticket that can be reviewed and turned into an invoice. Older scanned tickets
     keep their images and scan results. The #2563 item 1 candidate stops new OCR
-    jobs through a database migration and a `process-blend-ticket` redeploy. Both
-    live steps require Mason's yes at release.
+    jobs through a database migration and a `process-blend-ticket` redeploy. See [the scanner retirement record](known-issues.d/2026-12-02-blend-ticket-ocr-release.md) for its release steps.
   - **Job** (`jobs`) — a scheduled field application (spraying, etc.)
     tracked through to an **applied record** and, for job-based billing, an
     invoice.
@@ -287,25 +256,14 @@ Quote --> Order --> Delivery / Blend Ticket / Job --> Invoice --> Payment / Cred
   job, linked by `invoice_group_id`, each with its own balance and AR
   trail. See the "Field Application Workflow" section of
   `docs/workflows/QUOTE_TO_DELIVERY.md` for the split-billing pricing modes.
-- **Payment / Credit memo** (`allocation_sets`, `prepay_credits`) — payments are
-  allocated to specific invoices via `allocate_payment`; prepay credits are applied through
-  `apply_prepay_to_invoice` (bulk apply is disabled); invoices remain the single source
-  of truth for AR balance. The older `payments` table is a dead legacy table with
-  no writers (see `docs/manual/CURRENT_STATE.md`).
+- **Payments and credits**: `allocate_payment` records invoice allocations (`allocation_sets`) and `apply_prepay_to_invoice` applies prepay credits (`prepay_credits`) one invoice at a time. Invoices carry the authoritative AR balance. The old `payments` table is legacy. See [Current State](CURRENT_STATE.md) and [Quote to Delivery](../workflows/QUOTE_TO_DELIVERY.md).
 
-**Two-acre model & field mapping**: fields are captured as GPS polygons
-(draw-on-map or shapefile import). The app distinguishes a field's
-**full/legal acres** from its **applied/edited acres** for a specific job —
-because what a customer is billed for is what was actually sprayed, not the
-field's nominal size — and that feeds directly into the per-acre invoice
-split above. There is no dedicated `docs/workflows/` file for field mapping
-yet; the relevant tables (`fields`, `field_billing_defaults`, `save_field`
-RPC) and `.claude/schema-registry.json` are the closest thing to a spec.
+**Field mapping and acreage:** fields can be drawn or imported as GPS polygons. The field's size, the acres planned for a job, and the acres entered at completion are separate values. For jobs recorded under the sprayed-acre rules, Transfer to Invoice and office auto-draft use the saved sprayed acres. When a job's planned and sprayed acres both total zero, completion can still take stock from the plan and whole-job billing can use the planned quantities. Split invoicing requires billable acres. See [the KI-185 changelog](../changelog.d/2026-12-06-ki185-job-bills-sprayed-acres.md) for the exceptions.
 
 **Inventory** underlies all fulfillment paths — every stock change writes
 an immutable `inventory_transactions` row, and the one authoritative
 "where do we stand" number is the `get_inventory_position()` RPC. Full
-rules and all 12 transaction types: `docs/workflows/INVENTORY_RULES.md`.
+rules and transaction types: `docs/workflows/INVENTORY_RULES.md`.
 
 ---
 
@@ -358,5 +316,5 @@ duplicated here:
 | Hook + reviewer-agent reference | `docs/reference/agent-guardrails.md` |
 | Project-specific known gotchas | `docs/reference/gotchas.md` |
 | Shared agent contract and routing | `AGENTS.md` |
-| Change history | `docs/CHANGELOG.md` |
+| Change history | `docs/changelog.d/` and the historical `docs/CHANGELOG.md` |
 | Past architecture audits | `docs/audits/` |

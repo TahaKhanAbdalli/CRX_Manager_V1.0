@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
 import {
   findTahaLaneOverride, findTahaUnavailableOverride, isTahaGateWiring, isTahaLanePath, isTahaLaneSql, isTextOnlyPatch, prFilesOnGitHub, issueTahaLaneCode, markTahaTold, recordTahaLaneOverride,
-  pushDismissedApprovals, tahaApprovedHead, tahaApprovedOnGitHub, tahaInvoiceWritersIn, tahaLaneGate, tahaLaneProblem, tahaOverrideAttempt, tahaOverrideCommand, tellTahaOnGitHub, wiringOnly,
+  pushDismissedApprovals, tahaApprovedHead, tahaApprovedOnGitHub, tahaInvoiceWritersIn, tahaLaneGate, tahaLaneProblem, tahaOverrideAttempt, tahaOverrideCommand, tellTahaOnGitHub,
 } from "./taha-lane-lib.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -773,12 +773,9 @@ ok(readdirSync(state).includes("taha-lane-override-pr2247.json"), "the override 
   const rows = prFilesOnGitHub({ repo: undefined, number: 7, gh: () => "modified\tsrc/pages/Prepay.tsx\t\t\t@@ -1 +1 @@\\n-a\\n+b\nmodified\tdocs/x.md\t\t\t@@ x\n" });
   eq(rows[0].patch, "@@ -1 +1 @@\n-a\n+b", "an app file's patch is read");
   eq(rows[1].patch, undefined, "other files' patches are not kept");
-  // 5. Gate wiring is recognised (the bot skips it).
+  // 5. Gate wiring is recognised (no agent merge).
   ok(isTahaGateWiring(".claude/hooks/taha-lane-lib.mjs") && isTahaGateWiring(".claude\\hooks\\pr-merge-guard.mjs"), "the block's own files are wiring");
   ok(!isTahaGateWiring("src/pages/Quotes.tsx"), "a lane screen is not wiring");
-  // Taha's delta at 979ddf01a: wiringOnly is shared, so the bot and #2660's labeller skip the same files.
-  ok(wiringOnly(".claude/hooks/merge-guard-launcher.mjs") && wiringOnly(".claude\\settings.json") && wiringOnly(".codex/hooks.json"), "launchers and settings are wiring only");
-  ok(!wiringOnly(".claude/hooks/taha-lane-lib.mjs") && !wiringOnly(".claude/hooks/pr-merge-guard.mjs") && !wiringOnly("src/pages/Quotes.tsx"), "his gate's libraries and lane screens still go to him");
 }
 
 // ── shared invoice writers (Mason, 2026-12-04) ─────────────────────────────

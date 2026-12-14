@@ -36,7 +36,7 @@ export default function MixerRecipe({ jobs, recipe }: MixerRecipeProps) {
                 </p>
               </div>
               {job.rig_last_load && lines.length > 0 && (
-                <p className="text-sm text-gray-600">The office's plan. The products below start from the last tank, which may use a substitute.</p>
+                <p className="text-sm text-gray-600">The office's plan. Unless the note above says the office changed it, the products below start from the last tank, which may use a substitute.</p>
               )}
               {lines.length === 0 ? (
                 <p className="text-base text-gray-600">No products planned on this job. Ask the office if this tank needs one.</p>

@@ -91,10 +91,10 @@ BEGIN
   v_id := (v_quotes->>'A')::uuid;
   SELECT row_version INTO v_rv FROM quotes WHERE id = v_id;
   BEGIN
-    PERFORM save_quote(v_id, jsonb_build_object(
-        'quote_number', '[SMOKE] ANYREP-A-' || v_suffix, 'customer_id', v_c1, 'status', 'revised', 'tier', 1,
-        'commission_split', '{"splits": []}'::jsonb, 'row_version_expected', v_rv),
-      jsonb_build_array(jsonb_build_object('section_name', 'Products', 'sort_order', 0, 'items', jsonb_build_array(
+    PERFORM save_quote(v_id, (SELECT to_jsonb(q) FROM quotes q WHERE q.id = v_id) || jsonb_build_object(
+        'status', 'revised', 'row_version_expected', v_rv, 'section_ids_v1', true),
+      jsonb_build_array(jsonb_build_object('id', (SELECT id FROM quote_sections WHERE quote_id = v_id ORDER BY sort_order LIMIT 1),
+        'section_name', 'Products', 'sort_order', 0, 'items', jsonb_build_array(
         v_line || jsonb_build_object('id', v_lines->>'A', 'price_override', 7.00, 'price_per_unit', 7.00)))),
       v_rep_b, 'smk-anyrep-lower-A-' || v_suffix);
   EXCEPTION WHEN OTHERS THEN
@@ -111,7 +111,7 @@ BEGIN
   END IF;
   BEGIN
     v_res := draw_down_quote(v_id, jsonb_build_array(jsonb_build_object('product_id', v_p, 'quantity', 5)),
-      v_rep_b, 'smk-anyrep-draw-A-' || v_suffix, NULL);
+      v_rep_b, 'smk-anyrep-draw-A-' || v_suffix, NULL, (SELECT row_version FROM quotes WHERE id = v_id));
     IF (SELECT price_per_unit FROM order_items WHERE order_id = (v_res->>'order_id')::uuid) IS DISTINCT FROM 7.00 THEN
       v_fails := v_fails || ' (A) the draw did not bill 7.00;';
     END IF;
@@ -126,10 +126,10 @@ BEGIN
   SELECT row_version INTO v_rv FROM quotes WHERE id = v_id;
   v_err := NULL;
   BEGIN
-    PERFORM save_quote(v_id, jsonb_build_object(
-        'quote_number', '[SMOKE] ANYREP-B-' || v_suffix, 'customer_id', v_c1, 'status', 'revised', 'tier', 1,
-        'commission_split', '{"splits": []}'::jsonb, 'row_version_expected', v_rv),
-      jsonb_build_array(jsonb_build_object('section_name', 'Products', 'sort_order', 0, 'items', jsonb_build_array(
+    PERFORM save_quote(v_id, (SELECT to_jsonb(q) FROM quotes q WHERE q.id = v_id) || jsonb_build_object(
+        'status', 'revised', 'row_version_expected', v_rv, 'section_ids_v1', true),
+      jsonb_build_array(jsonb_build_object('id', (SELECT id FROM quote_sections WHERE quote_id = v_id ORDER BY sort_order LIMIT 1),
+        'section_name', 'Products', 'sort_order', 0, 'items', jsonb_build_array(
         v_line || jsonb_build_object('id', v_lines->>'B', 'price_override', 8.00, 'price_per_unit', 8.00)))),
       v_rep_b, 'smk-anyrep-raise-B-' || v_suffix);
   EXCEPTION WHEN OTHERS THEN v_err := SQLERRM; END;
@@ -137,10 +137,10 @@ BEGIN
     v_fails := v_fails || ' (B) an unticked raise by Rep B was not refused for the tick: ' || COALESCE(v_err, 'saved') || ';';
   END IF;
   BEGIN
-    PERFORM save_quote(v_id, jsonb_build_object(
-        'quote_number', '[SMOKE] ANYREP-B-' || v_suffix, 'customer_id', v_c1, 'status', 'revised', 'tier', 1,
-        'commission_split', '{"splits": []}'::jsonb, 'row_version_expected', v_rv),
-      jsonb_build_array(jsonb_build_object('section_name', 'Products', 'sort_order', 0, 'items', jsonb_build_array(
+    PERFORM save_quote(v_id, (SELECT to_jsonb(q) FROM quotes q WHERE q.id = v_id) || jsonb_build_object(
+        'status', 'revised', 'row_version_expected', v_rv, 'section_ids_v1', true),
+      jsonb_build_array(jsonb_build_object('id', (SELECT id FROM quote_sections WHERE quote_id = v_id ORDER BY sort_order LIMIT 1),
+        'section_name', 'Products', 'sort_order', 0, 'items', jsonb_build_array(
         v_line || jsonb_build_object('id', v_lines->>'B', 'price_override', 8.00, 'price_per_unit', 8.00, 'grower_confirmed', true)))),
       v_rep_b, 'smk-anyrep-raise-tick-B-' || v_suffix);
   EXCEPTION WHEN OTHERS THEN
@@ -168,10 +168,10 @@ BEGIN
   LOOP
     v_err := NULL;
     BEGIN
-      PERFORM save_quote(v_id, jsonb_build_object(
-          'quote_number', '[SMOKE] ANYREP-C-' || v_suffix, 'customer_id', v_c1, 'status', v_case.status, 'tier', 1,
-          'commission_split', '{"splits": []}'::jsonb, 'row_version_expected', v_rv) || v_case.quote_patch,
-        jsonb_build_array(jsonb_build_object('section_name', 'Products', 'sort_order', 0, 'items', jsonb_build_array(
+      PERFORM save_quote(v_id, (SELECT to_jsonb(q) FROM quotes q WHERE q.id = v_id) || jsonb_build_object(
+          'status', v_case.status, 'row_version_expected', v_rv, 'section_ids_v1', true) || v_case.quote_patch,
+        jsonb_build_array(jsonb_build_object('id', (SELECT id FROM quote_sections WHERE quote_id = v_id ORDER BY sort_order LIMIT 1),
+          'section_name', 'Products', 'sort_order', 0, 'items', jsonb_build_array(
           v_line || jsonb_build_object('id', v_lines->>'C') || v_case.line_patch))),
         v_rep_b, 'smk-anyrep-other-C-' || replace(v_case.label, ' ', '-') || '-' || v_suffix);
     EXCEPTION WHEN OTHERS THEN v_err := SQLERRM; END;
@@ -200,10 +200,10 @@ BEGIN
     SELECT row_version INTO v_rv FROM quotes WHERE id = v_draft;
     v_err := NULL;
     BEGIN
-      PERFORM save_quote(v_draft, jsonb_build_object(
-          'quote_number', '[SMOKE] ANYREP-D-' || v_suffix, 'customer_id', v_c1, 'status', 'draft', 'tier', 1,
-          'commission_split', '{"splits": []}'::jsonb, 'row_version_expected', v_rv),
-        jsonb_build_array(jsonb_build_object('section_name', 'Products', 'sort_order', 0, 'items', jsonb_build_array(
+      PERFORM save_quote(v_draft, (SELECT to_jsonb(q) FROM quotes q WHERE q.id = v_draft) || jsonb_build_object(
+          'status', 'draft', 'row_version_expected', v_rv, 'section_ids_v1', true),
+        jsonb_build_array(jsonb_build_object('id', (SELECT id FROM quote_sections WHERE quote_id = v_draft ORDER BY sort_order LIMIT 1),
+          'section_name', 'Products', 'sort_order', 0, 'items', jsonb_build_array(
           v_line || jsonb_build_object('id', v_lines->>'D', 'price_override', 7.00, 'price_per_unit', 7.00)))),
         v_rep_b, 'smk-anyrep-draft-D-' || v_letter || '-' || v_suffix);
     EXCEPTION WHEN OTHERS THEN v_err := SQLERRM; END;
@@ -221,10 +221,10 @@ BEGIN
   v_id := (v_quotes->>'E')::uuid;
   SELECT row_version INTO v_rv FROM quotes WHERE id = v_id;
   BEGIN
-    PERFORM save_quote(v_id, jsonb_build_object(
-        'quote_number', '[SMOKE] ANYREP-E-' || v_suffix, 'customer_id', v_c1, 'status', 'revised', 'tier', 1,
-        'commission_split', '{"splits": []}'::jsonb, 'row_version_expected', v_rv, 'header_notes', 'Rep A note'),
-      jsonb_build_array(jsonb_build_object('section_name', 'Products', 'sort_order', 0, 'items', jsonb_build_array(
+    PERFORM save_quote(v_id, (SELECT to_jsonb(q) FROM quotes q WHERE q.id = v_id) || jsonb_build_object(
+        'status', 'revised', 'row_version_expected', v_rv, 'section_ids_v1', true, 'header_notes', 'Rep A note'),
+      jsonb_build_array(jsonb_build_object('id', (SELECT id FROM quote_sections WHERE quote_id = v_id ORDER BY sort_order LIMIT 1),
+        'section_name', 'Products', 'sort_order', 0, 'items', jsonb_build_array(
         v_line || jsonb_build_object('id', v_lines->>'E', 'total_units_needed', 12)))),
       v_rep_a, 'smk-anyrep-owner-E-' || v_suffix);
   EXCEPTION WHEN OTHERS THEN

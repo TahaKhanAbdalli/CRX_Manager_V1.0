@@ -188,7 +188,7 @@ class CaptureBoundary extends Component<{ children: ReactNode; onError: (e: Erro
 const modules = import.meta.glob('../*.tsx');
 const pageEntries = Object.entries(modules)
   .filter(([p]) => !p.includes('.test.'))
-  .map(([p, loader]) => [p.replace('../', '').replace('.tsx', ''), loader] as const)
+  .map(([p, loader]) => [p.replace(/^\.\.\//, '').replace(/\.tsx$/, ''), loader] as const)
   .sort(([a], [b]) => a.localeCompare(b));
 
 // COVERED = pages confirmed to mount cleanly under the universal empty stub.

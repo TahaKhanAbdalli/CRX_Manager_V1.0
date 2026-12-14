@@ -124,4 +124,27 @@ describe('Prepay Manager: Prepayment Manager check amounts (M9)', () => {
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', 'Deleted the whole check CHK-1001: all 2 parts ($500.00)'));
     expect(H.rpc).toHaveBeenCalledWith('delete_prepay_credit', expect.objectContaining({ p_credit_id: 'k1', p_reason: 'entered wrong' }));
   });
+
+  it('an opening balance credit (M14): named, amount locked, Delete only while unused (Mason review LOW)', async () => {
+    H.tables.prepay_credits = [
+      credit('o1', 'OB-UNUSED', { source_type: 'opening_balance', payment_method: 'opening_balance' }),
+      credit('o2', 'OB-USED', { source_type: 'opening_balance', payment_method: 'opening_balance', balance_cents: 10000 }),
+    ];
+    H.rpc.mockResolvedValue({ data: { success: true }, error: null });
+    render(<MemoryRouter><PrepaymentManagerPanel /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: /Alpha Farm/ }));
+    const unused = (await screen.findAllByText('OB-UNUSED'))[0].closest('tr')!;
+    const used = screen.getAllByText('OB-USED')[0].closest('tr')!;
+    expect(unused).toHaveTextContent('Opening balance');
+    expect(unused).not.toHaveTextContent('opening_balance');
+    expect(unused.querySelector('[title="Delete credit"]')).not.toBeNull();
+    expect(used.querySelector('[title="Delete credit"]')).toBeNull();
+    fireEvent.click(unused.querySelector('[title="Edit credit"]')!);
+    expect(screen.queryByLabelText('Balance ($)')).not.toBeInTheDocument();
+    expect(screen.getByTestId('locked-check-balance')).toHaveTextContent('$300.00');
+    expect(screen.getByText(/An opening balance's amount can't be edited/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/ }));
+    await waitFor(() => expect(H.rpc).toHaveBeenCalledWith('edit_prepay_credit', expect.objectContaining({ p_credit_id: 'o1' })));
+    expect(H.rpc.mock.calls.at(-1)?.[1]).toHaveProperty('p_new_balance_cents', undefined);
+  });
 });

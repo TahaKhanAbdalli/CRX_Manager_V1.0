@@ -10,25 +10,26 @@ Hands a frozen diff to a separate, pinned, isolated Codex reviewer and brings th
 | Round | Model | Path | Mints a gate proof? |
 |---|---|---|---|
 | Every iterating round | `gpt-6-luna` / `xhigh` | Step 3A | No |
-| Final gate, Sol-list change only (`docs/reference/sol-required-paths.md`), once Luna is clean | `gpt-6.2-sol` / `high` | Step 3B | Yes |
+| Final gate, Sol-list change only (`docs/reference/sol-required-paths.md`), after at most two Luna rounds | `gpt-6.2-sol` / `high` | Step 3B | Yes |
 | Luna plainly out of its depth | `gpt-6.2-sol` / `high`, early | Step 3A with `--sol --reason` | No; Step 3B still runs later |
 | Final review, ordinary code OFF the Sol list | `gpt-6.1-terra` / `high`, once | `node scripts/luna-review.mjs --terra` | No |
+| Mason asks for an Astra review ("have Astra review this") | `gpt-6.3-astra` / `high`, on request | `node scripts/luna-review.mjs --astra` prints `ASTRA RESULT`. Serious findings count toward the shared stop rule. This uses no Luna round and earns no Luna receipt. | No |
 
 **Which review a change gets (Mason, 2026-11-23):** docs only (every file is `*.md` or under `docs/`): no local model review for pushes by other agents (CI and the Codex GitHub App still run). Ordinary code off the Sol list and off Taha's lanes: ONE Terra final review on the committed head (`--terra`); fix any BLOCKER/HIGH, commit, and rerun `--terra` on the new head until none remains (the `AGENTS.md` stop rule applies); fix, refute or name as a deferral every MED/LOW; then open the PR. A model never gives the final review of code it helped build: Terra-built code gets Luna, code both Terra and Luna built gets Sol. Sol is not the default for these (~20 minutes, no gate needs it); choose it only for a large or unclear change (`--sol --reason`). Sol-list changes (money, inventory, database, logins): at most two Luna rounds, then Sol until clean (Mason, 2026-12-09). `--terra` refuses (exit 2, Codex not called) a diff with a Sol-list, money (tests too) or `.sql` file, or a Taha-lane file; Terra runs print `TERRA RESULT` in place of `LUNA RESULT` below.
 
-For every Codex push, including docs, follow the Codex delivery policy in `.claude/commands/ship.md` for adversarial Luna xhigh and clean Opus 5.5. Keep other required reviews. On a Sol-list change, Sol runs **last**, after Luna and any required Opus review on the committed head. The proof binds to that exact head; a later Sol-list commit voids it. The guards accept only `gpt-6.2-sol`/`high`; do not "fix" them to accept Luna. Luna also builds (`scripts/codex-build.mjs`), so a Luna round on Codex-built code is self-review; the independent Sol gate is what guards money.
+For every Codex push, including docs, follow the Codex delivery policy in `.claude/commands/ship.md` for adversarial Luna xhigh (no pre-push Opus review since Mason, 2026-12-09). Keep other required reviews. On a Sol-list change, Sol runs **last**, after Luna on the committed head. The proof binds to that exact head; a later Sol-list commit voids it. The guards accept only `gpt-6.2-sol`/`high`; do not "fix" them to accept Luna. Luna also builds (`scripts/codex-build.mjs`), so a Luna round on Codex-built code is self-review; the independent Sol gate is what guards money.
 
 If the CLI is missing or broken, use `/codex-cross-review` (a paste doc) instead.
 
 ## Step 0: Resolve the CLI
 
 ```bash
-CODEX=$(ls -t /c/Users/mason/AppData/Local/OpenAI/Codex/bin/*/codex.exe 2>/dev/null | head -1)
+CODEX=$(command -v codex)
 [ -x "$CODEX" ] || { echo "Codex CLI not found — fall back to /codex-cross-review"; exit 1; }
 "$CODEX" --version
 ```
 
-Never hard-code the version-hash path.
+Use the `codex` on PATH, not the `AppData\Local\OpenAI\Codex\bin\*` folders: they hold old builds, and on 2026-12-13 the newest-folder pick was 0.167.0-alpha, which refused `gpt-6.3-astra`, while PATH `codex` was 0.177.1.
 
 ## Step 1: Pick the scope
 

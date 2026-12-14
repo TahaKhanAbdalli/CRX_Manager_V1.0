@@ -92,6 +92,16 @@ describe('formatCSVCell', () => {
     expect(formatCSVCell('@cmd')).toBe('"\'@cmd"');
   });
 
+  it('leaves a plain negative number as a number, but still neutralizes a minus that starts anything else', () => {
+    expect(formatCSVCell('-4.8')).toBe('"-4.8"');
+    expect(formatCSVCell('-22.50')).toBe('"-22.50"');
+    expect(formatCSVCell('-4.8+1')).toBe('"\'-4.8+1"');
+    expect(formatCSVCell('-1,2')).toBe('"\'-1,2"');
+    expect(formatCSVCell('-')).toBe('"\'-"');
+    expect(formatCSVCell('-00042')).toBe('"\'-00042"');
+    expect(formatCSVCell('-0.5')).toBe('"-0.5"');
+  });
+
   it('neutralizes tab, carriage-return, and line-feed leading values', () => {
     expect(formatCSVCell('\t=SUM(A1:A2)')).toBe('"\'\t=SUM(A1:A2)"');
     expect(formatCSVCell('\r=SUM(A1:A2)')).toBe('"\'\r=SUM(A1:A2)"');
@@ -152,6 +162,13 @@ describe('exportToCSV', () => {
     // Verify the blob was created (we can't easily inspect blob content in jsdom,
     // but we verify the flow executed)
     expect(createObjectURLSpy).toHaveBeenCalled();
+  });
+
+  it('writes a formatted negative number with no apostrophe in front', async () => {
+    const columns = [{ key: 'm', header: 'Margin %', format: (v: unknown) => Number(v).toFixed(1) }];
+    exportToCSV([{ m: -4.8 }, { m: 12 }], columns, 'margins');
+    const blob = createObjectURLSpy.mock.calls[0][0] as Blob;
+    expect(await blob.text()).toBe('"Margin %"\n"-4.8"\n"12.0"');
   });
 
   it('handles null/undefined values in data', () => {

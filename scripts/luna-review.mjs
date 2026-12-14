@@ -9,6 +9,8 @@
 //   node scripts/luna-review.mjs --sol --reason "..." advisory Sol escalation (never a gate pass)
 //   node scripts/luna-review.mjs --terra               one Terra final review of ordinary code (off
 //                                                     the Sol list; advisory, never a gate pass)
+//   node scripts/luna-review.mjs --astra              on-demand Astra review of any change (advisory,
+//                                                     never a gate pass, never counts as a round)
 //   node scripts/luna-review.mjs --settled <file>     findings already refuted or deferred (Luna only;
 //                                                      without it, a plan contract in the diff supplies them)
 //   node scripts/luna-review.mjs --after-simplify "..."   past the 6-round cap, never a Sol-list one (also --after-rebase,
@@ -29,15 +31,17 @@
 //     it, so codex cannot hang on "Reading additional input from stdin...".
 //   * Neutral temp directory, never -C <repo>: the repo's agent files tell a reviewer to run a
 //     review, and it recurses.
-//   * --ignore-user-config drops every live connector. It must accompany --sandbox read-only, or
+//   * --ignore-user-config drops the user config and NO_LIVE_TOOL_ARGS the ChatGPT connectors and
+//     remote plugins (the flag alone leaves those on). It must accompany --sandbox read-only, or
 //     the repo's Stop hook deadlocks against the sandbox.
 //   * The verdict is read from the -o final-message file, never the transcript: the transcript
 //     echoes the prompt, which contains the canary and example verdict lines.
 
 import { spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { receiptDirFor, recordReviewReceipt } from "../.claude/hooks/review-receipt-lib.mjs";
+import { NO_LIVE_TOOL_ARGS } from "./lib/codex-computer-use.mjs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -50,6 +54,7 @@ import {
   REVIEW_FAILURE_CLASS_LINES,
   RELEASE_RULES,
   REVIEW_PRE_EXISTING_LINES,
+  splitFollowUps,
   REVIEW_PURPOSE_LINES,
   REVIEW_SEVERITY_LINES,
   REVIEW_TRUST_LINES,
@@ -75,6 +80,9 @@ export const LUNA_EFFORT = "xhigh";
 // for this account like a bogus name (probed 2026-11-23), so Terra stays 6.1.
 export const TERRA_MODEL = "gpt-6.1-terra";
 export const TERRA_EFFORT = "high";
+// Mason's on-demand second opinion ("have Astra review this", 2026-12-12). Same packet as Sol; no gate accepts it.
+export const ASTRA_MODEL = "gpt-6.3-astra";
+export const ASTRA_EFFORT = "high";
 let RESULT = "LUNA";
 
 // Terra is only for ordinary code: refuse a diff touching the Sol list, money code (tests included),
@@ -123,7 +131,7 @@ const OPAQUE_CHANGE_RE = /^(?:Binary files .* differ|GIT binary patch)$/m;
 export const SETTLED_MAX_BYTES = 8 * 1024;
 
 export function parseArgs(argv) {
-  const opts = { base: null, commit: null, uncommitted: false, sol: false, terra: false, reason: "", settled: null, after: null };
+  const opts = { base: null, commit: null, uncommitted: false, sol: false, terra: false, astra: false, reason: "", settled: null, after: null };
   const value = (flag, index) => {
     const next = argv[index];
     // A leading dash would reach git as an option, and an option is not a reason.
@@ -139,6 +147,7 @@ export function parseArgs(argv) {
     else if (arg === "--uncommitted") opts.uncommitted = true;
     else if (arg === "--sol") opts.sol = true;
     else if (arg === "--terra") opts.terra = true;
+    else if (arg === "--astra") opts.astra = true;
     else if (AFTER_FLAGS[arg]) {
       if (opts.after) throw new Error("Give one --after-* flag per run: the one step you actually took.");
       opts.after = { step: AFTER_FLAGS[arg], reason: value(arg, ++i).trim() };
@@ -149,7 +158,9 @@ export function parseArgs(argv) {
   if ([opts.base, opts.commit, opts.uncommitted].filter(Boolean).length > 1) {
     throw new Error("Choose one scope: --base, --commit or --uncommitted.");
   }
-  if (opts.sol && opts.terra) throw new Error("Choose one reviewer: --sol or --terra.");
+  if ([opts.sol, opts.terra, opts.astra].filter(Boolean).length > 1) throw new Error("Choose one reviewer: --sol, --terra or --astra.");
+  // Astra stays independent and is not a round: no settled list, no cap unlock.
+  if (opts.astra && (opts.settled || opts.after)) throw new Error("--astra is an independent review; drop --settled and --after-*.");
   // Terra stays independent: it never sees what an earlier round decided.
   if (opts.terra && opts.settled) throw new Error("--terra is an independent final review; drop --settled.");
   if (opts.sol && !opts.reason) throw new Error('--sol requires --reason "<why Luna was not enough>".');
@@ -164,7 +175,7 @@ export function parseArgs(argv) {
 
 export function buildLunaExecArgs({ workDir, finalPath, model = LUNA_MODEL, effort = LUNA_EFFORT }) {
   return [
-    "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--sandbox", "read-only",
+    "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", ...NO_LIVE_TOOL_ARGS, "--sandbox", "read-only",
     "-C", workDir, "-m", model, "-c", `model_reasoning_effort="${effort}"`, "-o", finalPath,
   ];
 }
@@ -281,13 +292,11 @@ ${REVIEW_FAILURE_CLASS_LINES.join("\n")}
 
 ${REVIEW_PURPOSE_LINES.join("\n")}
 
-${(packet?.release ? RELEASE_RULES.slice(1) : [
+${packet ? `${(packet.release ? RELEASE_RULES.slice(1) : [
     ...REVIEW_PRE_EXISTING_LINES,
     "Leave [PRE-EXISTING] findings out of the LUNA_REVIEW count below; list each under the heading",
     "PRE-EXISTING FOLLOW-UPS, one line each (tag, file:line, summary).",
-  ]).join("\n")}
-
-${REVIEW_SEVERITY_LINES.join("\n")}
+  ]).join("\n")}\n\n` : ""}${REVIEW_SEVERITY_LINES.join("\n")}
 
 For each finding give: severity (BLOCKER/HIGH/MED/LOW), file:line, what breaks, and a concrete
 failure scenario (inputs -> wrong result).
@@ -333,15 +342,16 @@ export function classifyLunaRun({ status, error, stdout, stderr, finalText, cana
   if (!/^tokens used\s*$/m.test(log)) return didNotRun("no-tokens", "Codex never started: no tokens were used.");
   const text = String(finalText ?? "").replace(/\r/g, "");
   if (!text.trim()) return didNotRun("no-final", "Codex wrote no final message: the run was truncated.");
-  if (text.includes("LUNA_REVIEW: NO_DIFF")) return didNotRun("no-diff", "The reviewer reported it received no diff.");
-  if (!text.split("\n").some((line) => line.trim() === `${canary}-END`)) {
+  const lines = text.trimEnd().split("\n");
+  const last = lines.at(-1);
+  if (last === "LUNA_REVIEW: NO_DIFF") return didNotRun("no-diff", "The reviewer reported it received no diff.");
+  if (!lines.some((line) => line.trim() === `${canary}-END`)) {
     return didNotRun("canary", "The tail canary is missing: the reviewer did not read to the end of the diff.");
   }
   // A diff can induce a second, contradicting verdict.
-  if (text.split("\n").filter((line) => line.startsWith("LUNA_REVIEW: ")).length !== 1) {
+  if (lines.filter((line) => line.startsWith("LUNA_REVIEW: ")).length !== 1) {
     return didNotRun("verdict", "The reply does not hold exactly one LUNA_REVIEW line.");
   }
-  const last = text.split("\n").filter((line) => line.trim()).at(-1).trimEnd();
   const verdict = /^LUNA_REVIEW: (?:CLEAN|FINDINGS ([1-9][0-9]*))$/.exec(last);
   if (!verdict) return didNotRun("verdict", `The verdict is not the final line of the reply: '${last}'`);
   return verdict[1]
@@ -467,7 +477,7 @@ function readUncommittedDiff(git) {
   return diff;
 }
 
-function freezeDiff(git, opts) {
+function freezeDiff(git, opts, branch) {
   if (opts.uncommitted) return { label: "uncommitted changes", diff: readUncommittedDiff(git) };
   if (opts.commit) {
     const sha = resolveCommit(git, opts.commit);
@@ -481,10 +491,10 @@ function freezeDiff(git, opts) {
   }
   // The default base is the one Sol reviews against (#1914): a feature branch bound for staging
   // reads only its own changes, not the whole unreleased staging week.
-  const base = opts.base ?? defaultBase(git);
+  const base = opts.base ?? defaultBase(git, branch);
   const baseSha = resolveCommit(git, base);
   // Freeze the head too, so the printed result names exactly what was read.
-  const headSha = resolveCommit(git, "HEAD");
+  const headSha = resolveCommit(git, branch === "HEAD" ? "HEAD" : `refs/heads/${branch}`);
   return {
     label: `branch against ${base} (${baseSha.slice(0, 9)}) at head ${headSha}`,
     baseSha,
@@ -495,11 +505,9 @@ function freezeDiff(git, opts) {
   };
 }
 
-function defaultBase(git) {
-  const branch = git(["branch", "--show-current"]);
+function defaultBase(git, branch) {
   const staging = git(["rev-parse", "--verify", "--quiet", `${STAGING_BASE}^{commit}`]);
-  const ok = (r) => !r.error && r.status === 0;
-  return solTargetRef(ok(branch) ? branch.stdout.trim() : "", ok(staging) && /^[0-9a-f]{40}$/i.test(staging.stdout.trim()));
+  return solTargetRef(branch === "HEAD" ? "" : branch, !staging.error && staging.status === 0 && /^[0-9a-f]{40}$/i.test(staging.stdout.trim()));
 }
 
 // ── round caps ───────────────────────────────────────────────────────────────
@@ -515,17 +523,33 @@ export const LUNA_ROUND_LIMIT = 6;
 export const SOL_LIST_LUNA_ROUND_LIMIT = 2;
 const GUARD_DIFF_RE = /^diff --git (?:"?a\/\.(?:claude|codex)\/hooks\/|.* "?b\/\.(?:claude|codex)\/hooks\/)/m;
 
-function branchRounds(git, root, cap = LUNA_ROUND_LIMIT) {
-  const file = path.join(path.resolve(root, gitOutput(git, ["rev-parse", "--git-common-dir"]).trim()), "crx-luna-guard-rounds.json");
-  const branch = gitOutput(git, ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
-  const lunaKey = `${branch} luna-rounds`;
-  const unlockKey = `${branch} luna-unlocks`;
-  let counts = {};
-  if (existsSync(file)) {
-    // A damaged count fails closed: resetting it would reopen the cap.
+function withCounterLock(file, fn) {
+  const lock = `${file}.lock`;
+  const deadline = Date.now() + 2000;
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
     try {
-      counts = JSON.parse(readFileSync(file, "utf8"));
-    } catch {
+      writeFileSync(lock, `${process.pid}\n`, { flag: "wx" });
+      break;
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      if (Date.now() >= deadline) throw new Error(`Luna's counter is busy (${lock}). Retry after the owner finishes. If it stopped, check the recorded process before recovering the lock.`);
+      // A paused owner can still resume and save. Wait briefly for it; never steal its lock.
+      Atomics.wait(wait, 0, 0, 25);
+    }
+  }
+  try { return fn(); } finally { unlinkSync(lock); }
+}
+
+function branchRounds(git, root, cap, { branch, head, guardChange, wholeBranch }) {
+  const file = path.join(path.resolve(root, gitOutput(git, ["rev-parse", "--git-common-dir"]).trim()), "crx-luna-guard-rounds.json");
+  const scope = branch === "HEAD" ? `detached ${head}` : branch;
+  const lunaKey = `${scope} luna-rounds`;
+  const unlockKey = `${scope} luna-unlocks`;
+  const readCounts = () => {
+    let counts;
+    try { counts = JSON.parse(readFileSync(file, "utf8")); } catch (error) {
+      if (error?.code === "ENOENT") return {};
       counts = null;
     }
     const bad = !counts || typeof counts !== "object" || Array.isArray(counts)
@@ -533,29 +557,59 @@ function branchRounds(git, root, cap = LUNA_ROUND_LIMIT) {
       || (counts[unlockKey] !== undefined && !(Array.isArray(counts[unlockKey])
         && counts[unlockKey].every((entry) => typeof entry?.reason === "string" && entry.reason.trim() && Object.values(AFTER_FLAGS).includes(entry.step))));
     if (bad) throw new Error(`Luna round counter is unreadable: ${file}. Check it by hand; do not delete it to get another round.`);
-  }
-  const save = (key, value, what) => {
-    counts = { ...counts, [key]: value };
+    return counts;
+  };
+  // Reserve only the counters this review uses, in the same order across worktrees.
+  const slots = [];
+  let canRelease = true;
+  const release = () => {
+    if (!canRelease) return;
+    for (const slot of slots) unlinkSync(slot);
+  };
+  const save = (patch) => withCounterLock(file, () => {
+    const next = { ...readCounts(), ...patch };
+    const temporary = `${file}.${randomBytes(8).toString("hex")}.tmp`;
     try {
-      writeFileSync(file, JSON.stringify(counts, null, 2));
-    } catch (error) {
-      console.error(`[luna-review] WARNING: ${what} not saved (${error.message}).`);
+      writeFileSync(temporary, JSON.stringify(next, null, 2), { flag: "wx" });
+      renameSync(temporary, file);
+    } finally {
+      rmSync(temporary, { force: true });
     }
-  };
-  const guard = Number(counts[branch]) || 0;
-  const luna = Number(counts[lunaKey]) || 0;
-  const unlocks = counts[unlockKey] ?? [];
-  return {
-    branch,
-    guard,
-    luna,
-    cap,
-    // A Sol-list change never earns more Luna rounds: past the cap the path is Sol (AGENTS.md).
-    lunaLimit: cap === SOL_LIST_LUNA_ROUND_LIMIT ? cap : cap * (1 + unlocks.length),
-    recordGuard: () => save(branch, guard + 1, "guard-round count"),
-    recordLuna: () => save(lunaKey, luna + 1, "whole-branch round count"),
-    unlock: (entry) => save(unlockKey, [...unlocks, entry], "round-cap unlock"),
-  };
+  });
+  try {
+    const keys = [guardChange ? branch : null, wholeBranch ? lunaKey : null].filter(Boolean);
+    for (const key of keys) {
+      const slot = `${file}.${createHash("sha256").update(key).digest("hex")}.lock`;
+      try { writeFileSync(slot, `${process.pid}\n`, { flag: "wx" }); } catch (error) {
+        if (error?.code !== "EEXIST") throw error;
+        throw new Error(`This review slot is reserved (${slot}). Retry after the running review finishes. If it has stopped, check the recorded process and counter before recovering the slot.`);
+      }
+      slots.push(slot);
+    }
+    const counts = withCounterLock(file, readCounts);
+    const guard = counts[branch] ?? 0;
+    const luna = counts[lunaKey] ?? 0;
+    const unlocks = counts[unlockKey] ?? [];
+    return {
+      guard, luna, cap, release,
+      target: branch === "HEAD" ? "for this detached commit" : "on this branch",
+      // A Sol-list change never earns more Luna rounds: past the cap the path is Sol (AGENTS.md).
+      lunaLimit: cap === SOL_LIST_LUNA_ROUND_LIMIT ? cap : cap * (1 + unlocks.length),
+      record(guardChange, wholeBranch) {
+        // Keep the slot if a finished round cannot be recorded. Its replacement could exceed the cap.
+        canRelease = false;
+        save({
+          ...(guardChange ? { [branch]: guard + 1 } : {}),
+          ...(wholeBranch ? { [lunaKey]: luna + 1 } : {}),
+        });
+        canRelease = true;
+      },
+      unlock: (entry) => save({ [unlockKey]: [...unlocks, entry] }),
+    };
+  } catch (error) {
+    release();
+    throw error;
+  }
 }
 
 const AFTER_FLAGS = { "--after-simplify": "simplify", "--after-rebase": "rebase", "--after-new-approach": "new-approach" };
@@ -567,16 +621,16 @@ function lunaCapStop(rounds, solList) {
     console.log("Next: fix every BLOCKER/HIGH from the last round, fix, refute or defer each MED/LOW, commit, then run Sol "
       + "(/codex-review Step 3B). Fix what Sol finds and rerun Sol until it is clean; from round 6 Sol needs Mason's decision.");
     console.log("No flag buys more Luna rounds on a Sol-list change. If the design itself keeps drawing findings, ask Mason the business rule (AGENTS.md stop rule).");
-    console.log(`${RESULT} RESULT: STOPPED after ${rounds.luna} whole-branch Luna rounds on this branch (exit ${EXIT_FINDINGS}). Codex was not called.`);
+    console.log(`${RESULT} RESULT: STOPPED after ${rounds.luna} whole-branch Luna rounds ${rounds.target} (exit ${EXIT_FINDINGS}). Codex was not called.`);
     return EXIT_FINDINGS;
   }
-  console.log(`STOP: ${rounds.luna} whole-branch Luna rounds on this branch and the design keeps drawing findings `
+  console.log(`STOP: ${rounds.luna} whole-branch Luna rounds ${rounds.target} and the design keeps drawing findings `
     + "(AGENTS.md stop rule). Another patch round is the loop this cap exists to break.");
   console.log("Next: do ONE of these, then run Luna again with the matching flag and a one-line reason:");
   console.log('  (a) simplify: run a fresh "attack this plan for simplicity" session      --after-simplify "<session or reason>"');
   console.log('  (b) merge or rebase onto current main, then re-plan                      --after-rebase "<what changed>"');
   console.log('  (c) change approach: ask Mason the business rule behind the mechanism   --after-new-approach "<his answer>"');
-  console.log(`${RESULT} RESULT: STOPPED after ${rounds.luna} whole-branch Luna rounds on this branch (exit ${EXIT_FINDINGS}). Codex was not called.`);
+  console.log(`${RESULT} RESULT: STOPPED after ${rounds.luna} whole-branch Luna rounds ${rounds.target} (exit ${EXIT_FINDINGS}). Codex was not called.`);
   return EXIT_FINDINGS;
 }
 
@@ -617,7 +671,7 @@ function oversizedAdvice(git, frozen) {
 // Any mention of BLOCKER or HIGH withholds the hint, so a missed severity errs toward another round.
 export function nextStepHint(text) {
   // Pre-existing follow-ups do not count toward this change (Mason, 2026-12-09).
-  const own = String(text).split(/(?:PRE-EXISTING|RELEASE) FOLLOW-UPS/i)[0];
+  const { own } = splitFollowUps(text);
   if (/\b(?:BLOCKER|HIGH)\b/i.test(own)) return null;
   return "Next: no BLOCKER or HIGH. Fix the cheap MED/LOW items (or refute them) in one commit. If that commit "
     + "only fixes or refutes those findings and touches no rule file, it needs no whole-branch rerun; otherwise "
@@ -665,13 +719,20 @@ function report(run, { label, defaultBase, diffLines, files, model, effort, dirt
   return exitCode;
 }
 
+export function shouldRecordLunaReceipt({ outcome, wholeBranch, defaultBase, model, stubbed }) {
+  return outcome !== "void" && wholeBranch && defaultBase && model === LUNA_MODEL && !stubbed;
+}
+
 export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth = codeHealthGate } = {}) {
+  let rounds;
   try {
     const opts = parseArgs(argv);
-    const model = opts.sol ? CODEX_REVIEW_MODEL : opts.terra ? TERRA_MODEL : LUNA_MODEL;
-    const effort = opts.sol ? CODEX_REVIEW_EFFORT : opts.terra ? TERRA_EFFORT : LUNA_EFFORT;
+    const model = opts.sol ? CODEX_REVIEW_MODEL : opts.terra ? TERRA_MODEL : opts.astra ? ASTRA_MODEL : LUNA_MODEL;
+    const effort = opts.sol ? CODEX_REVIEW_EFFORT : opts.terra ? TERRA_EFFORT : opts.astra ? ASTRA_EFFORT : LUNA_EFFORT;
+    // Sol escalations and Astra reviews are extra opinions, never Luna/Terra rounds.
+    const advisory = opts.sol || opts.astra;
     if (opts.sol) console.error(`[luna-review] advisory Sol escalation, reason: ${opts.reason}`);
-    RESULT = opts.terra ? "TERRA" : "LUNA";
+    RESULT = opts.terra ? "TERRA" : opts.astra ? "ASTRA" : "LUNA";
 
     const root = spawnSync(fixedGitExecutable(), ["rev-parse", "--show-toplevel"], { encoding: "utf8", windowsHide: true });
     if (root.status !== 0) throw new Error("Not inside a git checkout.");
@@ -686,7 +747,12 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
         "Next: resolve and commit the merge (or abort it), then run Luna again.",
       );
     }
-    const frozen = freezeDiff(git, opts);
+    const currentBranch = () => gitOutput(git, ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
+    const branch = currentBranch();
+    const frozen = freezeDiff(git, opts, branch);
+    if (currentBranch() !== branch || (frozen.baseSha && resolveCommit(git, "HEAD") !== frozen.ref)) {
+      return reportDidNotRun("The checkout changed while the review diff was being selected. Retry on the intended branch or commit.");
+    }
     let settled = opts.settled ? readSettled(opts.settled) : null;
     let settledNote = settled
       ? `Settled list: ${opts.settled} (${settled.split("\n").filter((line) => line.trim()).length} line(s)) was given to Luna; it never goes to Sol.`
@@ -695,7 +761,7 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
     const readContract = frozen.ref
       ? (p) => { const r = git(["show", `${frozen.ref}:${p}`]); return r.error || r.status !== 0 ? null : r.stdout; }
       : (p) => { const file = path.join(rootDir, p); return existsSync(file) ? readFileSync(file, "utf8") : null; };
-    const fromContract = settled || opts.sol || opts.terra ? null : contractSettledFromDiff(frozen.diff, readContract);
+    const fromContract = settled || advisory || opts.terra ? null : contractSettledFromDiff(frozen.diff, readContract);
     if (fromContract && Buffer.byteLength(fromContract.text) > SETTLED_MAX_BYTES) {
       settledNote = `Settled list: NOT given to Luna; the "Settled for Luna" sections of ${fromContract.paths.join(", ")} are over ${SETTLED_MAX_BYTES} bytes. Pass a short --settled file.`;
     } else if (fromContract) {
@@ -717,26 +783,24 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
 
     // Luna rounds only: the advisory Sol escalation is the documented way past the guard cap.
     // Terra rounds count toward both caps like Luna rounds (Terra review of this change, 2026-11-23).
-    const guardChange = !opts.sol && GUARD_DIFF_RE.test(frozen.diff);
-    const wholeBranch = !opts.sol && Boolean(frozen.baseSha);
+    const guardChange = !advisory && GUARD_DIFF_RE.test(frozen.diff);
+    const wholeBranch = !advisory && Boolean(frozen.baseSha);
     // Terra refuses Sol-list diffs, so only Luna rounds take the shorter Sol-list budget.
     const solList = opts.terra ? null : solListChange(frozen.diff);
-    const rounds = guardChange || wholeBranch ? branchRounds(git, rootDir, solList ? SOL_LIST_LUNA_ROUND_LIMIT : LUNA_ROUND_LIMIT) : null;
+    if (guardChange || wholeBranch) {
+      rounds = branchRounds(git, rootDir, solList ? SOL_LIST_LUNA_ROUND_LIMIT : LUNA_ROUND_LIMIT, { branch, head: frozen.ref, guardChange, wholeBranch });
+    }
     if (guardChange && rounds.guard >= GUARD_ROUND_LIMIT) {
       console.log("STOP: third review round on a guard change — drop the carve-out or hand the decision to Mason (AGENTS.md stop rule).");
       console.log(`${RESULT} RESULT: STOPPED after ${rounds.guard} guard-change rounds on this branch (exit ${EXIT_FINDINGS}). Codex was not called.`);
       return EXIT_FINDINGS;
     }
-    // shortcut: a detached HEAD has no branch to count against, so it is not capped; check out a branch to be capped.
-    const lunaCapped = wholeBranch && rounds.branch !== "HEAD";
-    if (lunaCapped && rounds.luna >= rounds.lunaLimit) {
+    if (wholeBranch && rounds.luna >= rounds.lunaLimit) {
       if (!opts.after || solList) return lunaCapStop(rounds, solList);
       rounds.unlock({ step: opts.after.step, reason: opts.after.reason, afterRound: rounds.luna, at: new Date().toISOString() });
       console.log(`Round cap lifted after ${opts.after.step}: ${opts.after.reason}. ${rounds.cap} more whole-branch rounds allowed; recorded.`);
     } else if (opts.after) {
-      return reportDidNotRun(lunaCapped
-        ? `--after-${opts.after.step} is only accepted once the round cap stops a run; this branch has run ${rounds.luna} of ${rounds.lunaLimit} whole-branch rounds.`
-        : `--after-${opts.after.step} is only accepted once the round cap stops a run; a detached HEAD is not capped.`);
+      return reportDidNotRun(`--after-${opts.after.step} is only accepted once the round cap stops a run; this review has run ${rounds.luna} of ${rounds.lunaLimit} whole-branch rounds.`);
     }
 
     const health = codeHealth(frozen.diff, rootDir);
@@ -756,12 +820,12 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
     console.error(`[luna-review] ${model} at ${effort} reviewing ${frozen.label}: ${files} file(s), ${diffLines} diff lines.`);
     // A stubbed spawn is a test, not a paid review, so it writes no cost line.
     const usage = codexDeps.spawn ? null : {
-      role: opts.sol ? "sol-advisory" : opts.terra ? "terra" : "luna",
+      role: opts.sol ? "sol-advisory" : opts.terra ? "terra" : opts.astra ? "astra" : "luna",
       target: frozen.ref ?? frozen.label,
       // A fixed label: the free-text --reason could name a customer or carry a secret.
       rerunReason: opts.sol ? "advisory Sol escalation" : null,
     };
-    // Every whole-branch run (Luna, Terra, advisory Sol) reads the full trees; BASE_SNAPSHOT is the merge base, matching the diff.
+    // Every model gets the full trees on a whole-branch run, including advisory reviews.
     const packet = frozen.baseSha
       ? { sourceRoot: rootDir, baseSha: gitOutput(git, ["merge-base", frozen.baseSha, frozen.ref]).trim(), headSha: frozen.ref, baseLabel: frozen.baseName,
         // A release round gets Sol's release rules instead of the general pre-existing rule.
@@ -769,13 +833,19 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
       : null;
     const run = runLunaReview({ diff: frozen.diff, settled, model, effort, usage, packet, ...codexDeps });
     // Only a round that reached a verdict counts; a broken run is retried for free.
-    if (run.outcome !== "void") {
-      if (guardChange) rounds.recordGuard();
-      if (lunaCapped) rounds.recordLuna();
+    if (rounds && run.outcome !== "void") {
+      try {
+        rounds.record(guardChange, wholeBranch);
+      } catch (error) {
+        if (run.outcome === "findings") console.log(run.text);
+        return reportDidNotRun(`The reviewer finished, but its round could not be recorded. The review slot stays reserved. ${error.message}`);
+      }
     }
-    // Whole-branch Luna rounds leave a head receipt so Codex's push guard can warn when one is missing.
+    // Only a default-base, whole-branch Luna round counts for the pre-push review.
     // A stubbed spawn is a test: it must not record a review of the real head.
-    if (run.outcome !== "void" && wholeBranch && !opts.terra && !codexDeps.spawn) {
+    if (shouldRecordLunaReceipt({
+      outcome: run.outcome, wholeBranch, defaultBase: frozen.defaultBase, model, stubbed: Boolean(codexDeps.spawn),
+    })) {
       try {
         const commonDir = path.resolve(rootDir, gitOutput(git, ["rev-parse", "--git-common-dir"]).trim());
         recordReviewReceipt({ dir: receiptDirFor(commonDir), kind: "luna", head: frozen.ref, verdict: run.outcome });
@@ -788,6 +858,10 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
     return report(run, { label: frozen.label, defaultBase: frozen.defaultBase, diffLines, files, model, effort, dirty, healthNote, settledNote });
   } catch (error) {
     return reportDidNotRun(error.message);
+  } finally {
+    try { rounds?.release(); } catch (error) {
+      console.error(`[luna-review] Could not release the round slot (${error.message}).`);
+    }
   }
 }
 

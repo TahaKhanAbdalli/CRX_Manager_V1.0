@@ -39,4 +39,28 @@ const lookedUp = [];
 const record = async (dir) => { lookedUp.push(dir); return { number: 9, state: "OPEN" }; };
 assert.match(await renameWarning(`cd ${other} && git mv supabase/migrations/a.sql supabase/migrations/b.sql`, home, { view: record }), /PR #9/);
 assert.deepEqual(lookedUp, [other]);
+// #3255: operands resolve against the command's effective folder, not the raw text.
+const migDir = path.join(home, "supabase", "migrations");
+const bare = "git mv 20270101000000_a.sql 20270102000000_a.sql";
+assert.equal(renamesMigration(`cd supabase/migrations && ${bare}`, home), true, "cd into the folder first");
+assert.equal(renameDir(`cd supabase/migrations && ${bare}`, home), migDir);
+assert.equal(renamesMigration(bare, migDir), true, "tool cwd is already the folder");
+assert.equal(renamesMigration("Move-Item 20270101000000_a.sql 20270102000000_a.sql", migDir), true);
+assert.equal(renamesMigration("git -C supabase/migrations mv 20270101000000_a.sql 20270102000000_a.sql", home), true, "git -C into the folder");
+assert.equal(renamesMigration(`git -C supabase/migrations status; ${bare}`, home), false, "another command's -C does not persist");
+assert.equal(renamesMigration("git mv ../../src/a.ts ../../src/b.ts", migDir), false, "../ operands outside the folder");
+assert.equal(renamesMigration("mv ../functions/a.ts ../functions/b.ts", migDir), false);
+assert.equal(renamesMigration("git mv supabase/migrations/../functions/a.ts supabase/functions/b.ts", home), false, "operand text names the folder but leaves it");
+assert.equal(renamesMigration("git mv ../migrations/20270101000000_a.sql ../migrations/20270102000000_a.sql", path.join(home, "supabase", "functions")), true);
+lookedUp.length = 0;
+assert.match(await renameWarning(`cd supabase/migrations && ${bare}`, home, { view: record }), /PR #9/);
+assert.deepEqual(lookedUp, [migDir], "PR lookup reuses the resolved folder");
+assert.equal(await renameWarning("git mv ../../src/a.ts ../../src/b.ts", migDir, { view: record }), "");
+assert.deepEqual(lookedUp, [migDir], "no lookup for a rename outside the folder");
+// popd/Pop-Location return to the folder before the matching push (Luna on #3255).
+assert.equal(renamesMigration("pushd supabase/migrations && popd && git mv src/a.ts src/b.ts", home), false, "popd leaves the folder");
+assert.equal(renameDir("pushd supabase/migrations && popd && git mv src/a.ts src/b.ts", home), home);
+assert.equal(renamesMigration(`Push-Location supabase/migrations; ${bare}`, home), true, "Push-Location into the folder");
+assert.equal(renamesMigration("Push-Location -Path supabase/migrations; Pop-Location; Move-Item src/a.ts src/b.ts", home), false, "Pop-Location leaves the folder");
+assert.equal(renameDir(`pushd sub && pushd supabase/migrations && popd && cd supabase/migrations && ${bare}`, home), path.resolve(home, "sub", "supabase", "migrations"), "pops one level at a time");
 console.log("migration-rename-warn tests passed");

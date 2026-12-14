@@ -5,10 +5,10 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-const MIGRATION = readFileSync('supabase/migrations/20270409120000_bill_rest_minus_returns.sql', 'utf8');
-const A2 = readFileSync('supabase/migrations/20270409110000_return_credit_invoice_line.sql', 'utf8');
-const M8 = readFileSync('supabase/migrations/20270405130000_m8_office_role.sql', 'utf8');
-const CAP = readFileSync('supabase/migrations/20261029160000_cap_order_invoices_at_delivered.sql', 'utf8');
+const MIGRATION = readFileSync('supabase/migrations/20270409120000_bill_rest_minus_returns.sql', 'utf8').replaceAll('\r\n', '\n');
+const A2 = readFileSync('supabase/migrations/20270409110000_return_credit_invoice_line.sql', 'utf8').replaceAll('\r\n', '\n');
+const M8 = readFileSync('supabase/migrations/20270405130000_m8_office_role.sql', 'utf8').replaceAll('\r\n', '\n');
+const CAP = readFileSync('supabase/migrations/20261029160000_cap_order_invoices_at_delivered.sql', 'utf8').replaceAll('\r\n', '\n');
 
 function body(sql: string, name: string): string {
   const start = sql.indexOf(`FUNCTION public.${name}(`);

@@ -1,33 +1,58 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, Loader2, Mail } from 'lucide-react';
+import { useAuth } from '../../contexts/AuthContext';
 import { supabase } from '../../lib/db';
 import logoWhite from '../../assets/logo_3-01_(3).png';
 import logoDark from '../../assets/logo_3-02_(2).png';
 
 export default function ForgotPasswordPage() {
-  const [email, setEmail] = useState('');
+  const { session } = useAuth();
+  const [{ email, sentEmail, showConfirmation }, setForm] = useState({
+    email: '',
+    sentEmail: null as string | null,
+    showConfirmation: false,
+  });
   const [loading, setLoading] = useState(false);
-  const [sent, setSent] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<{ email: string; message: string } | null>(null);
+  const submitting = useRef(false);
+
+  const returnLink = (
+    <Link
+      to={session ? '/' : '/login'}
+      className="inline-flex items-center gap-2 text-sm text-crx-green hover:text-crx-green-hover font-medium"
+    >
+      <ArrowLeft className="w-4 h-4" />
+      {session ? 'Back to Home' : 'Back to Sign In'}
+    </Link>
+  );
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    setError('');
+    if (submitting.current) return;
+    submitting.current = true;
+    setError(null);
     setLoading(true);
 
-    const { error: err } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${window.location.origin}/reset-password`,
-    });
-
-    setLoading(false);
-
-    if (err) {
-      setError(err.message);
-      return;
+    try {
+      const { error: err } = await supabase.auth.resetPasswordForEmail(email, {
+        redirectTo: `${window.location.origin}/reset-password`,
+      });
+      if (err) {
+        setError({ email, message: err.message });
+        return;
+      }
+      setForm((draft) => ({
+        ...draft,
+        sentEmail: email,
+        showConfirmation: draft.email === email,
+      }));
+    } catch {
+      setError({ email, message: 'Could not request a password reset. Try again.' });
+    } finally {
+      submitting.current = false;
+      setLoading(false);
     }
-
-    setSent(true);
   };
 
   return (
@@ -55,7 +80,7 @@ export default function ForgotPasswordPage() {
         <div className="w-full max-w-sm">
           <img src={logoDark} alt="Crop RX Solutions" className="h-12 w-auto mb-8 lg:hidden" />
 
-          {sent ? (
+          {showConfirmation ? (
             <div className="text-center">
               <div className="mx-auto w-12 h-12 rounded-full bg-crx-green/10 flex items-center justify-center mb-4">
                 <Mail className="w-6 h-6 text-crx-green" />
@@ -64,19 +89,13 @@ export default function ForgotPasswordPage() {
                 Check Your Email
               </h2>
               <p className="text-secondary text-sm mb-6">
-                We sent a password reset link to <strong>{email}</strong>.
+                If an account exists for <strong>{sentEmail}</strong>, we sent a password reset link.
                 Click the link in the email to set a new password.
               </p>
               <p className="text-secondary text-xs mb-6">
                 Don&apos;t see it? Check your spam folder.
               </p>
-              <Link
-                to="/login"
-                className="inline-flex items-center gap-2 text-sm text-crx-green hover:text-crx-green-hover font-medium"
-              >
-                <ArrowLeft className="w-4 h-4" />
-                Back to Sign In
-              </Link>
+              {returnLink}
             </div>
           ) : (
             <>
@@ -87,10 +106,17 @@ export default function ForgotPasswordPage() {
                 Enter your email and we&apos;ll send you a reset link
               </p>
 
+              {sentEmail && (
+                <p role="status" className="text-secondary text-sm mb-4">
+                  We requested a reset link for <strong>{sentEmail}</strong>.
+                  {!loading && ' Select Send Reset Link to use the address below.'}
+                </p>
+              )}
               <form onSubmit={handleSubmit} className="space-y-4">
                 {error && (
-                  <div className="px-4 py-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">
-                    {error}
+                  <div role="alert" className="px-4 py-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">
+                    {error.email !== email && <>Reset request for <strong>{error.email}</strong> failed. </>}
+                    {error.message}
                   </div>
                 )}
 
@@ -103,7 +129,10 @@ export default function ForgotPasswordPage() {
                     type="email"
                     required
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      const nextEmail = e.target.value;
+                      setForm((draft) => ({ ...draft, email: nextEmail }));
+                    }}
                     className="w-full px-3 py-2.5 text-sm border border-gray-200 rounded-lg
                       focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green
                       transition-colors"
@@ -120,7 +149,7 @@ export default function ForgotPasswordPage() {
                     disabled:opacity-50 transition-all duration-150 shadow-sm"
                 >
                   {loading ? (
-                    <Loader2 className="w-5 h-5 animate-spin" />
+                    <><Loader2 aria-hidden="true" className="w-5 h-5 animate-spin" /> Sending…</>
                   ) : (
                     'Send Reset Link'
                   )}
@@ -128,13 +157,7 @@ export default function ForgotPasswordPage() {
               </form>
 
               <p className="mt-6 text-center">
-                <Link
-                  to="/login"
-                  className="inline-flex items-center gap-2 text-sm text-crx-green hover:text-crx-green-hover font-medium"
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                  Back to Sign In
-                </Link>
+                {returnLink}
               </p>
             </>
           )}

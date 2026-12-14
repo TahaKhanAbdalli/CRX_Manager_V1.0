@@ -32,7 +32,7 @@ This was read at `origin/main` `00003d8a2`:
 - PR #1989 head `30f880e70`.
 
 For the build, copy this to `docs/plans/2026-11-21-booking-reservations-CONTRACT.md` on #1989's branch.
-- It **replaces** `docs/plans/2026-11-18-purchasing-held-stock-CONTRACT.md` (no longer in the repo; see git history) entirely.
+- It **replaces** the November 18 purchasing held-stock design entirely.
 - It keeps only that contract's rule 6 (window fixes), rule 8 (safe draw guess) and rule 11 (draw lists), as implemented at #1989 head `30f880e70`. They are not in the #1990 base.
 
 No screen calls `get_purchasing_plan` today: `grep -rln get_purchasing_plan src` is empty. #1980 adds the first one, so a change to the buy numbers reaches no user before #1980 ships.

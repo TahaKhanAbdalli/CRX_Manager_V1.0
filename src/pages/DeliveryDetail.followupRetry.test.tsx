@@ -22,10 +22,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
-const { auth, mockCreateSignedUrl, mockFrom, mockRpc, mockToast, route, tables } = vi.hoisted(() => ({
+const { auth, mockCreateSignedUrl, mockFrom, mockNavigate, mockRpc, mockToast, route, tables } = vi.hoisted(() => ({
   auth: { role: 'admin', profile: { id: 'user-1', role: 'admin' }, deniedPages: [] },
   mockCreateSignedUrl: vi.fn(),
   mockFrom: vi.fn(),
+  mockNavigate: vi.fn(),
   mockRpc: vi.fn(),
   mockToast: vi.fn(),
   route: { id: 'del-1' },
@@ -82,7 +83,7 @@ vi.mock('../components/team/RelatedNotes', () => ({ default: () => null }));
 vi.mock('../components/ui/SignatureCanvas', () => ({ default: () => null }));
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual<typeof import('react-router-dom')>('react-router-dom');
-  return { ...actual, useParams: () => ({ id: route.id }), useNavigate: () => vi.fn() };
+  return { ...actual, useParams: () => ({ id: route.id }), useNavigate: () => mockNavigate };
 });
 
 import DeliveryDetail from './DeliveryDetail';
@@ -174,11 +175,43 @@ describe('F1 — an ambiguous follow-up reply leaves the retry REACHABLE', () =>
     fireEvent.click(button);
     await waitFor(() => expect(mockRpc).toHaveBeenCalledTimes(2));
 
+    expect(mockNavigate).toHaveBeenCalledWith('/deliveries/del-2');
     expect(
       mockRpc.mock.calls[1][1].p_idempotency_key,
       'a CONFIRMED success must retire the key — reusing it would make a genuine second follow-up replay the first',
     ).not.toBe(mockRpc.mock.calls[0][1].p_idempotency_key);
   });
+});
+
+it('reports a saved follow-up without redirecting after the original delivery page unmounts', async () => {
+  const result = { data: { delivery_id: 'del-2', delivery_number: 'DEL-2', item_count: 1 }, error: null };
+  const request = deferred<typeof result>();
+  mockRpc.mockReturnValue(request.promise);
+  const page = render(<MemoryRouter><DeliveryDetail /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Create Follow-up Delivery' }));
+  await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('create_followup_delivery',
+    expect.objectContaining({ p_original_delivery_id: 'del-1' })));
+  page.unmount();
+  await act(async () => { request.resolve(result); });
+  expect(mockToast).toHaveBeenCalledWith('success', expect.stringMatching(/Follow-up delivery DEL-2 created/));
+  expect(mockNavigate).not.toHaveBeenCalled();
+});
+
+it('keeps the new location when it changes while the old delivery page is still mounted', async () => {
+  const result = { data: { delivery_id: 'del-2', delivery_number: 'DEL-2', item_count: 1 }, error: null };
+  const request = deferred<typeof result>();
+  mockRpc.mockReturnValue(request.promise);
+  const priorUrl = window.location.href;
+  try {
+    window.history.replaceState(null, '', '/deliveries/del-1');
+    fireEvent.click(await renderAndFindButton());
+    window.history.replaceState(null, '', '/office-cockpit');
+    await act(async () => { request.resolve(result); });
+    expect(mockToast).toHaveBeenCalledWith('success', expect.stringMatching(/Follow-up delivery DEL-2 created/));
+    expect(mockNavigate).not.toHaveBeenCalled();
+  } finally {
+    window.history.replaceState(null, '', priorUrl);
+  }
 });
 
 describe('PR #18 — signature URLs belong to the current delivery route', () => {

@@ -74,8 +74,8 @@ Save lists every plain form problem at once and jumps to the first, opening coll
 | E1 | "Acres for this section" fills only blank lines and never touches typed acres or typed quantities. |
 | F2 | $/acre for each pass **for staff while building**: the pass total divided by the pass's acres, shown only when the lines share acres ("mixed acres" otherwise). |
 
-### PR 8: B7, keep the typed rate (with Taha)
-It recalculates price and quantity, so it is its own PR with Taha. The new product's default only replaces a rate the rep didn't choose, and the change is always visible on the line.
+### PR 8: B7, show the rate change when a product is switched
+**Mason 2026-12-08: switching a product loads the new product's suggested rate, never the old typed rate** (different products need different rates; a carried-over rate could over-apply). The app already does this when the new product has a default rate. PR 8 does two things: (1) when the new product has **no** default rate, the rate is left blank for the rep to fill in instead of carrying the old one over (today `assignProduct` in `QuoteBuilder.tsx` falls back to the old `actual_rate`); (2) a visible note on the line ("Rate changed from 32 oz to 1 pt", or "Enter a rate for this product") so the rep notices. The rate that fills the line is the product's default rate (`products.rate_per_acre`); `suggested_rate` stays as the "Suggested …" hint text under the line and is not copied into the rate. Proof covers both cases. Taha was told it goes to him for Approve.
 
 ### PR 9: small polish
 - E9: hide "Reset note" after a deliberate blank.

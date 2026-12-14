@@ -24,3 +24,6 @@ export const useIsPhone = mediaQueryHook('(max-width: 767px)');
 
 /** True below 1280 px (Tailwind's xl), the same way: the quote line table becomes cards there. */
 export const useIsBelowXl = mediaQueryHook('(max-width: 1279px)');
+
+/** True below 1024 px (Tailwind's lg): the chemical sale history table becomes cards there. */
+export const useIsBelowLg = mediaQueryHook('(max-width: 1023px)');

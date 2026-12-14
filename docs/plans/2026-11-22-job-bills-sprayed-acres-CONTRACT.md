@@ -164,6 +164,12 @@ Full text: shared notes `lane-a-a4-astra-challenge.md`. Contract changes from it
 5. **Build a "correct sprayed acres" action after completion.** The bill and the stock both follow the corrected
    figure, through the one stored figure, so they never disagree. (Design below; its own challenge and questions.)
 
+**Released behavior for answer 4 (verified 2026-12-10).** Completion refuses zero sprayed acres when the job
+had positive planned acres. If every field has zero planned acres and the job has zero sprayed acres,
+completion can still take stock from the plan. Whole-job billing can use the planned quantities. Split
+invoicing still requires billable acres. Mason accepted leaving this exception in place for PR #3242.
+See [the December 7 decision](../manual/decision-log.d/2026-12-07-pr3242-sol-skip-bf10b65b10c8.md).
+
 ## Correcting sprayed acres after completion (answer 5)
 
 Facts:

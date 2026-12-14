@@ -181,6 +181,15 @@ describe('ProductStockCard', () => {
     expect(mocks.rpc).not.toHaveBeenCalled();
   });
 
+  it('shows Office the stock but no Open in Inventory link (Office cannot open Inventory)', async () => {
+    mocks.useAuth.mockReturnValue({ role: 'office', deniedPages: [] });
+    mocks.rpc.mockResolvedValue({ data: [position()], error: null });
+    renderCard();
+
+    expect(await screen.findByText('Main Warehouse')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Open in Inventory' })).not.toBeInTheDocument();
+  });
+
   it('allows the stock card when deniedPages is missing', async () => {
     mocks.useAuth.mockReturnValue({ role: 'sales_rep' });
     mocks.rpc.mockResolvedValue({ data: [position()], error: null });

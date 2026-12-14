@@ -226,7 +226,7 @@ for (const [name, terms] of autonomousLandingChecks) {
   record(hasAll(autonomousLandingBullet, terms), `ship.md autonomous-landing rule requires ${name}`);
 }
 record(
-  hasAll(unitWith(protectedDelivery, ["Autonomous landing"]), ["Codex never merges", "live apply", "to Claude", "into `staging`", "merge gate", "owner hold", "NON-destructive migration", "apply gate", "ship.md` Step 8"]),
+  hasAll(unitWith(protectedDelivery, ["Autonomous landing"]), ["Codex never touches production", "live apply", "to Claude", "into `staging`", "merge gate", "owner hold", "NON-destructive migration", "apply gate", "ship.md` Step 8"]),
   "AGENTS.md keeps the autonomous-landing summary: roles, both gates, the owner hold, and the ship.md Step 8 pointer",
 );
 record(unitWith(protectedDelivery, [".claude/commands/ship.md"]), "AGENTS.md routes volatile delivery mechanics to the ship workflow");

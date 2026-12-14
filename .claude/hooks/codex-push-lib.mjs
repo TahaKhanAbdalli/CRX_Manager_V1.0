@@ -682,13 +682,14 @@ export function pushSourceRefs(cmd) {
 }
 
 // True when the push can send commits pushSourceRefs does not name: `--all`/`--branches`/`--mirror`/`--tags`
-// a wildcard refspec, or no refspec under `push.default=matching` (the caller reads that from git config).
-// shortcut: a `remote.<name>.push` config refspec is not read; read it too if Codex pushes ever rely on one.
-export function pushSendsUnnamedRefs(cmd, { pushDefault = "" } = {}) {
+// a wildcard refspec, the bare `:` matching refspec, or no refspec under `push.default=matching` or any
+// `remote.<name>.push` mapping (git then pushes the mapping, not HEAD; the caller reads both from git config).
+export function pushSendsUnnamedRefs(cmd, { pushDefault = "", remotePushMapping = false } = {}) {
   const args = pushArgs(cmd);
   if (args == null || args.options.some(isPushDeleteOption)) return false;
-  if (args.refspecs.length === 0 && pushDefault.trim() === "matching") return true;
-  return args.options.some(isWholeSetOption) || args.refspecs.some((refspec) => refspec.includes("*"));
+  if (args.refspecs.length === 0 && (pushDefault.trim() === "matching" || remotePushMapping)) return true;
+  return args.options.some(isWholeSetOption)
+    || args.refspecs.some((refspec) => refspec.includes("*") || refspec.replace(/^\+/, "") === ":");
 }
 
 function tokensPushCurrentHeadOnly(tokens, normalizedBranch) {

@@ -46,7 +46,7 @@ const companyInfo = vi.hoisted(() => ({ load: vi.fn() }));
 vi.mock('./companyInfoForPdf', () => ({ loadCompanyInfoForPdf: companyInfo.load }));
 
 import { DEFAULT_COMPANY_INFO } from './companyInfo';
-import { generateInvoicePdf, downloadInvoicePdf, generateBatchInvoicePdf, groupReturnCreditDisplayItems, mapInvoicePdfItem } from './invoicePdf';
+import { generateInvoicePdf, downloadInvoicePdf, downloadInvoicePdfPages, generateBatchInvoicePdf, groupReturnCreditDisplayItems, mapInvoicePdfItem } from './invoicePdf';
 import { centsPerAcre, INVOICE_PDF_ITEM_COLUMNS } from '../../supabase/functions/_shared/pdf/invoicePdf.ts';
 
 companyInfo.load.mockResolvedValue(DEFAULT_COMPANY_INFO);
@@ -273,18 +273,6 @@ describe('generateInvoicePdf', () => {
     expect(heads.some((h) => h.includes('"Customer"') && h.includes('"Shares"'))).toBe(true);
   });
 
-  it('handles field_application with finance charges', async () => {
-    const doc = await generateInvoicePdf(makeInvoiceData({
-      finance_charge_cents: 1500,
-    }));
-    expect(doc).toBe(mockDoc);
-    const textCalls = mockDoc.text.mock.calls.flat();
-    const hasFinanceCharges = textCalls.some((arg: unknown) =>
-      typeof arg === 'string' && arg.includes('Finance Charges'),
-    );
-    expect(hasFinanceCharges).toBe(true);
-  });
-
   it('prints a Write-off line so the current-format totals reconcile to Balance Due', async () => {
     // Posted invoice WITH a hidden write-off: Subtotal 18500, Payments 5000,
     // Prepay 1500, Write-off 3000 → Balance Due 9000. Without the Write-off
@@ -340,6 +328,25 @@ describe('generateInvoicePdf', () => {
     await generateInvoicePdf(makeInvoiceData({ discount_earned_cents: 0 }));
     const noDisc = mockDoc.text.mock.calls.flat();
     expect(noDisc.some((a: unknown) => typeof a === 'string' && /discount earned/i.test(a))).toBe(false);
+  });
+
+  // M5: a chemical sale's early-pay discount taken prints as its own row (part of write_off_cents), and the offer as
+  // a note under Balance due; the words come from get_invoice_early_pay through the builder.
+  it.each([['current', undefined], ['legacy', { show_shares: true, show_price_per_acre: true, show_epa_registration: true, format: 'legacy' as const }]] as const)('prints the early-pay discount taken and the offer (%s format)', async (_name, options) => {
+    await generateInvoicePdf(makeInvoiceData({
+      options, invoice_type: 'chemical_sale', total_amount_cents: 123700, paid_amount_cents: 121226, prepay_applied_cents: 0,
+      write_off_cents: 2474, balance_cents: 0, early_pay_row: { label: 'Early-pay discount (paid 12/9, by 12/11)', cents: 2474 },
+    }));
+    const taken = mockDoc.text.mock.calls.flat();
+    expect(taken.some((a: unknown) => typeof a === 'string' && a.startsWith('Early-pay discount (paid 12/9, by 12/11)'))).toBe(true);
+    expect(taken).toContain('-$24.74');
+    expect(taken.some((a: unknown) => typeof a === 'string' && /^Write-off/.test(a))).toBe(false);
+    mockDoc.text.mockClear();
+    await generateInvoicePdf(makeInvoiceData({
+      options, invoice_type: 'chemical_sale', total_amount_cents: 123700, paid_amount_cents: 0, prepay_applied_cents: 0, write_off_cents: 0,
+      balance_cents: 123700, early_pay_note: 'Early-pay discount: $24.74 if paid in full by 12/11/2026 (pay $1,212.26).',
+    }));
+    expect(mockDoc.text.mock.calls.flat()).toContain('Early-pay discount: $24.74 if paid in full by 12/11/2026 (pay $1,212.26).');
   });
 
   it('prints the PO Reference label + value in the current format (#33)', async () => {
@@ -618,7 +625,7 @@ describe('generateInvoicePdf — legacy "Old Print" format', () => {
     expect(has('-$50.00')).toBe(true);      // Payments
     expect(has('-$15.00')).toBe(true);      // Prepay Applied
     expect(has('$120.00')).toBe(true);      // Balance Due (reconciles)
-    expect(has('BALANCE DUE:')).toBe(true);
+    expect(has('TOTAL DUE:')).toBe(true);
   });
 
   it('prints a Write-off line so the legacy-format totals reconcile to Balance Due', async () => {
@@ -641,7 +648,7 @@ describe('generateInvoicePdf — legacy "Old Print" format', () => {
     expect(has('-$15.00')).toBe(true);     // Prepay Applied
     expect(has('-$30.00')).toBe(true);     // Write-off (was hidden before)
     expect(has('$90.00')).toBe(true);      // Balance Due (now reconciles)
-    expect(has('BALANCE DUE:')).toBe(true);
+    expect(has('TOTAL DUE:')).toBe(true);
     // 18500 − 5000 − 1500 − 3000 === 9000
     expect(18500 - 5000 - 1500 - 3000).toBe(9000);
   });
@@ -846,7 +853,6 @@ const moneyFixtures: Record<string, InvoicePdfData> = {
     prepay_applied_cents: 25000,
     write_off_cents: 1500,
     discount_earned_cents: 2000,
-    finance_charge_cents: 1250,
     balance_cents: 152500,
   }),
   chemicalSaleSplit: makeInvoiceData({
@@ -912,12 +918,15 @@ const PRINTED_AFTER: Record<string, string[]> = {
     B.fieldApplication[4], '$24.00', B.fieldApplication[6],
     B.fieldApplication[7], '$8.00', B.fieldApplication[9],
     '$23.25', // price per acre, from whole cents with a "$" (MED 4)
-    ...B.fieldApplication.slice(11, 21), // total, grower shares, the finance strip's charge
-    '$1,525.00', // Net Due is the balance due (review #1873 HIGH 1): the balance already holds the finance charge
+    ...B.fieldApplication.slice(11, 20), // total, grower shares
+    // removed (M10 pick 4): B[20] and Net Due, the finance strip; finance charges become FIN rows of the activity log
     '$2,790.00', // added: the Subtotal row (one row, the lines' sum), above Invoice total
     ...B.fieldApplication.slice(22, 26), // Invoice total (was "Subtotal"), payments, prepay, write-off
     // removed: B[26], the "+Finance charges" totals row (HIGH 1: it is not added to the balance)
-    ...B.fieldApplication.slice(27), // balance, discount earned
+    ...B.fieldApplication.slice(27), // Total due (was "Balance due"), discount earned
+    // added (M10): the Invoice Activity Log, each row's amount and the balance after it, ending at the total due
+    '$2,790.00', '$2,790.00', '-$1,000.00', '$1,790.00', '-$250.00', '$1,540.00', '-$15.00', '$1,525.00', '$1,525.00',
+    '$2,790.00', '$1,525.00', // added (M10): the remittance stub's invoice amount and total due
   ],
   chemicalSaleSplit: [
     ...B.chemicalSaleSplit.slice(0, 12), // three products and the Freight line (quantity, price, amount)
@@ -929,17 +938,22 @@ const PRINTED_AFTER: Record<string, string[]> = {
     '$45.00', // added: Freight row (the same amount as the Freight line)
     ...B.chemicalSaleSplit.slice(12, 15), // moved: Standing discount 3%, "Sales tax 6.25%" label, its amount
     B.chemicalSaleSplit[18], // Invoice total (was "Subtotal")
-    ...B.chemicalSaleSplit.slice(19), // payments, write-off, balance due
+    ...B.chemicalSaleSplit.slice(19), // payments, write-off, Total due (was "Balance due")
+    // added (M10): the activity log, then the remittance stub
+    '$734.83', '$734.83', '-$100.00', '$634.83', '-$5.00', '$629.83', '$629.83',
+    '$734.83', '$629.83',
   ],
   creditMemo: [
     ...B.creditMemo.slice(0, 2), // the table
     ...B.creditMemo.slice(0, 2), // added: the Products and Other rows, the same amounts as the two lines
-    ...B.creditMemo.slice(2), // Invoice total (was "Subtotal"), balance due
+    ...B.creditMemo.slice(2), // Invoice total (was "Subtotal"), Credit remaining (was "Balance due")
+    '-$39.75', '-$39.75', '-$39.75', // added (M10): the activity log; no stub, nothing is owed
   ],
   miscCharge: [
     ...B.miscCharge.slice(0, 2), // the table
     ...B.miscCharge.slice(0, 2), // added: the Service and Other rows, the same amounts as the two lines
-    ...B.miscCharge.slice(2), // Invoice total (was "Subtotal"), payments, balance due
+    ...B.miscCharge.slice(2), // Invoice total (was "Subtotal"), payments, Total due (was "Balance due")
+    '$105.00', '$105.00', '-$105.00', '$0.00', '$0.00', // added (M10): the activity log; no stub at $0
   ],
 };
 
@@ -947,15 +961,14 @@ const PRINTED_AFTER: Record<string, string[]> = {
 const LABELLED: Record<string, Array<[string, string]>> = {
   fieldApplication: [
     ['Subtotal', '$2,790.00'], ['Invoice total', '$2,790.00'], ['Payments', '-$1,000.00'], ['Prepay applied', '-$250.00'],
-    ['Write-off', '-$15.00'], ['Finance Charges (included in the balance due)', '$12.50'], ['Net Due (INV-2026-0001):', '$1,525.00'],
-    ['Balance due', '$1,525.00'], ['Discount earned (if paid early)', '$20.00'],
+    ['Write-off', '-$15.00'], ['Total due', '$1,525.00'], ['Discount earned (if paid early)', '$20.00'],
   ],
   chemicalSaleSplit: [
     ['Products', '$666.60'], ['Freight', '$45.00'], ['Standing discount 3%', '-$20.00'], ['Sales tax 6.25%', '$43.23'],
-    ['Invoice total', '$734.83'], ['Payments', '-$100.00'], ['Write-off', '-$5.00'], ['Balance due', '$629.83'],
+    ['Invoice total', '$734.83'], ['Payments', '-$100.00'], ['Write-off', '-$5.00'], ['Total due', '$629.83'],
   ],
-  creditMemo: [['Products', '-$44.75'], ['Other', '$5.00'], ['Invoice total', '-$39.75'], ['Balance due', '-$39.75']],
-  miscCharge: [['Service', '$120.00'], ['Other', '-$15.00'], ['Invoice total', '$105.00'], ['Payments', '-$105.00'], ['Balance due', '$0.00']],
+  creditMemo: [['Products', '-$44.75'], ['Other', '$5.00'], ['Invoice total', '-$39.75'], ['Credit remaining', '-$39.75']],
+  miscCharge: [['Service', '$120.00'], ['Other', '-$15.00'], ['Invoice total', '$105.00'], ['Payments', '-$105.00'], ['Total due', '$0.00']],
 };
 
 const texts = () => mockDoc.text.mock.calls.map((c) => c[0]).flat(Infinity) as unknown[];
@@ -1032,7 +1045,7 @@ describe('invoice PDF in the quote style', () => {
     await generateInvoicePdf(split());
     for (const [label, value] of [
       ['Products', '$666.60'], ['Freight', '$45.00'], ['Standing discount 3%', '-$20.00'], ['Sales tax 6.25%', '$43.23'],
-      ['Invoice total', '$734.83'], ['Payments', '-$100.00'], ['Write-off', '-$5.00'], ['Balance due', '$629.83'],
+      ['Invoice total', '$734.83'], ['Payments', '-$100.00'], ['Write-off', '-$5.00'], ['Total due', '$629.83'],
     ]) expect(valueAfter(label)).toBe(value);
   });
 
@@ -1061,7 +1074,7 @@ describe('invoice PDF in the quote style', () => {
     await generateInvoicePdf({ ...split(), status });
     expect(texts().includes('Please pay by 04/01/2026.')).toBe(prints);
     expect(texts().some((t) => typeof t === 'string' && t.startsWith('Make checks payable'))).toBe(prints);
-    expect(valueAfter('Balance due')).toBe('$629.83');
+    expect(valueAfter('Total due')).toBe('$629.83');
   });
 
   it('a posted invoice with nothing owed prints no pay note', async () => {
@@ -1075,11 +1088,12 @@ describe('invoice PDF in the quote style', () => {
     expect((await tables()).some((t) => t.head[0] === 'Payer')).toBe(false);
   });
 
-  it('numbers every page "Page n of m" and draws the logo small from page 2', async () => {
+  it('numbers every page "<invoice> · Page n of m" and draws the logo small from page 2', async () => {
     mockDoc.getNumberOfPages.mockReturnValue(2);
-    await generateInvoicePdf(split());
-    expect(texts()).toContain('Page 1 of 2');
-    expect(texts()).toContain('Page 2 of 2');
+    const data = split();
+    await generateInvoicePdf(data);
+    expect(texts()).toContain(`${data.invoice_number} · Page 1 of 2`);
+    expect(texts()).toContain(`${data.invoice_number} · Page 2 of 2`);
     expect(mockDoc.setPage.mock.calls.map((c) => c[0])).toEqual([1, 2]);
     expect(mockDoc.addImage).toHaveBeenCalledTimes(2);
   });
@@ -1089,7 +1103,7 @@ describe('invoice PDF in the quote style', () => {
       vi.clearAllMocks();
       await generateInvoicePdf(moneyFixtures[name]);
       expect(texts()).toContain('Invoice total');
-      expect(texts()).toContain('Page 1 of 1');
+      expect(texts()).toContain(`${moneyFixtures[name].invoice_number} · Page 1 of 1`);
     }
     vi.clearAllMocks();
     await generateInvoicePdf(moneyFixtures.fieldApplication);
@@ -1131,7 +1145,7 @@ describe('invoice PDF in the quote style', () => {
       const at = (text: string) => log.find((l) => l.text === text)!;
       const whoPays = at('WHO PAYS FOR THIS DELIVERY');
       expect(whoPays.page).toBe(1);
-      for (const label of ['Products', 'Invoice total', 'Balance due']) {
+      for (const label of ['Products', 'Invoice total', 'Total due']) {
         expect(at(label).page).toBe(1);
         expect(at(label).y).toBeGreaterThan(whoPays.y - 9);
         // To the right of the payer table, so the two never overlap.
@@ -1185,15 +1199,6 @@ describe('review #1873: the printed amounts agree and add up', () => {
     return colours[colours.length - 1];
   };
 
-  // HIGH 1: the database keeps a finance charge in the balance of its own invoice (20260803221244 stopped
-  // net_due_cents adding it a second time), so Net Due is the balance due.
-  it('Net Due equals Balance due on an invoice with finance charges', async () => {
-    await generateInvoicePdf(moneyFixtures.fieldApplication);
-    expect(valueAfter('Net Due (INV-2026-0001):')).toBe('$1,525.00');
-    expect(valueAfter('Net Due (INV-2026-0001):')).toBe(valueAfter('Balance due'));
-    expect(texts()).not.toContain('Finance charges'); // no "+" row between the total and the balance
-  });
-
   // MED 2: balance_cents = total - paid - prepay - write-off - credit applied (a credit memo: + credit used).
   it('prints a signed Credits applied row, so Total - payments - credits = Balance due', async () => {
     await generateInvoicePdf(makeInvoiceData({
@@ -1202,14 +1207,14 @@ describe('review #1873: the printed amounts agree and add up', () => {
     }));
     expect(valueAfter('Invoice total')).toBe('$1,000.00');
     expect(valueAfter('Credits applied')).toBe('-$200.00');
-    expect(valueAfter('Balance due')).toBe('$800.00');
+    expect(valueAfter('Total due')).toBe('$800.00');
   });
 
   it("a credit memo's Credits applied row is positive: using the credit brings its balance up toward $0", async () => {
     await generateInvoicePdf({ ...moneyFixtures.creditMemo, credit_applied_cents: 1000, balance_cents: -2975 });
     expect(valueAfter('Invoice total')).toBe('-$39.75');
     expect(valueAfter('Credits applied')).toBe('$10.00');
-    expect(valueAfter('Balance due')).toBe('-$29.75');
+    expect(valueAfter('Credit remaining')).toBe('-$29.75'); // M10: a credit memo's balance is the credit it has left
   });
 
   it('prints no Credits applied row when none was applied', async () => {
@@ -1220,7 +1225,7 @@ describe('review #1873: the printed amounts agree and add up', () => {
   it('Old Print prints the Credits applied row too', async () => {
     await generateInvoicePdf(makeInvoiceData({ options: legacy, total_amount_cents: 18500, credit_applied_cents: 5000, balance_cents: 13500 }));
     expect(valueAfter('Credits Applied:')).toBe('-$50.00');
-    expect(valueAfter('BALANCE DUE:')).toBe('$135.00');
+    expect(valueAfter('TOTAL DUE:')).toBe('$135.00');
   });
 
   // MED 4: whole cents divided once and rounded half away from zero, as the database's round(..., 2) does.
@@ -1343,17 +1348,67 @@ describe('review #1873, Sol round', () => {
     expect(texts()).toContain('Price per acre: $0.04');
   });
 
-  // MED 4: the finance charge is already in the balance (see the current layout), so Old Print shows it after BALANCE
-  // DUE as information, not as a row the balance would have to add.
-  it('Old Print shows a finance charge after BALANCE DUE, not between the total and it', async () => {
+});
+
+// ── M10: Old Print gets the same Chem Man additions; one file holds every payer's invoice ─────
+describe('M10 Old Print additions and one page per payer', () => {
+  const legacy = { show_shares: true, show_price_per_acre: false, show_epa_registration: true, format: 'legacy' as const };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockDoc.lastAutoTable = { finalY: 300 };
+    mockDoc.getNumberOfPages.mockReturnValue(1);
+  });
+
+  it('labels TOTAL DUE, prints the Comment, the activity log ending at the total due, the pay-by line and the stub', async () => {
+    const autoTable = vi.mocked((await import('jspdf-autotable')).default);
     await generateInvoicePdf(makeInvoiceData({
-      options: { show_shares: true, show_price_per_acre: true, show_epa_registration: true, format: 'legacy' },
-      total_amount_cents: 1250, items: [makeItem({ extended_cents: 1250 })], finance_charge_cents: 1250, balance_cents: 1250,
+      invoice_type: 'chemical_sale', options: legacy, header_notes: 'Pre-emerge, north 80',
+      total_amount_cents: 18500, paid_amount_cents: 5000, balance_cents: 13500,
+      activity: [{ kind: 'PAY', date: '2026-03-10', cents: 5000, description: 'Payment, check #1043' }],
     }));
-    const all = texts();
-    expect(all).not.toContain('Finance Charges:');
-    expect(valueAfter('Finance charge (in balance):')).toBe('$12.50');
-    expect(all.indexOf('Finance charge (in balance):')).toBeGreaterThan(all.indexOf('BALANCE DUE:'));
-    expect(valueAfter('BALANCE DUE:')).toBe('$12.50');
+    expect(valueAfter('TOTAL DUE:')).toBe('$135.00');
+    expect(texts()).toContain('Comment: Pre-emerge, north 80');
+    expect(texts()).toContain('INVOICE ACTIVITY LOG');
+    const log = autoTable.mock.calls.map((c) => (c[1] as { body?: unknown[][] }).body ?? []).find((b) => JSON.stringify(b).includes('Payment, check #1043'))!;
+    expect(log.map((r) => r.map(cellText))).toEqual([
+      ['INV-2026-0001', '03/01/2026', 'Chemical sale', '$185.00', '$185.00'],
+      ['PAY', '03/10/2026', 'Payment, check #1043', '-$50.00', '$135.00'],
+      ['TOTAL DUE', '', '', '', '$135.00'],
+    ]);
+    expect(texts().some((t) => typeof t === 'string' && t.startsWith('PLEASE PAY BY 04/01/2026.'))).toBe(true);
+    expect(texts()).toContain('Amount enclosed');
+  });
+
+  it('no stub and no pay-by line when nothing is due; a taken discount reads Early-pay discount', async () => {
+    await generateInvoicePdf(makeInvoiceData({
+      options: legacy, status: 'paid', total_amount_cents: 18500, paid_amount_cents: 18130, write_off_cents: 370, discount_earned_cents: 0, balance_cents: 0,
+      early_pay_row: { label: 'Early-pay discount', cents: 370 }, early_pay_on: '2026-11-10',
+    }));
+    expect(texts()).not.toContain('Amount enclosed');
+    expect(texts().some((t) => typeof t === 'string' && t.startsWith('PLEASE PAY BY'))).toBe(false);
+    expect(valueAfter('Early-pay discount:')).toBe('-$3.70');
+    expect(texts()).not.toContain('Write-off:');
+    expect(texts()).not.toContain('Discount Earned (if paid early):');
+  });
+
+  it('Old Print: a dispute write-off equal to the offer reads Write-off, not Early-pay discount (M5 kind)', async () => {
+    await generateInvoicePdf(makeInvoiceData({
+      options: legacy, status: 'paid', total_amount_cents: 18500, paid_amount_cents: 18130, write_off_cents: 370, discount_earned_cents: 370, balance_cents: 0,
+      activity: [{ kind: 'PAY', date: '2026-11-10', cents: 18130, description: 'Payment' }, { kind: 'WRITE-OFF', date: '2026-11-30', cents: 370, description: 'Write-off' }],
+    }));
+    expect(valueAfter('Write-off:')).toBe('-$3.70');
+    expect(texts()).not.toContain('Early-pay discount:');
+    expect(texts().some((t) => typeof t === 'string' && t.startsWith('Paid in full'))).toBe(false);
+  });
+
+  it('downloadInvoicePdfPages draws each invoice after a new page into one file', async () => {
+    await downloadInvoicePdfPages([
+      makeInvoiceData({ invoice_number: 'CS-2026-0012-1' }),
+      makeInvoiceData({ invoice_number: 'CS-2026-0012-2' }),
+    ]);
+    expect(mockDoc.addPage).toHaveBeenCalled();
+    expect(mockDoc.save).toHaveBeenCalledTimes(1);
+    expect(mockDoc.save).toHaveBeenCalledWith('CS-2026-0012-1 (2 invoices).pdf');
+    expect(texts()).toContain('CS-2026-0012-2');
   });
 });

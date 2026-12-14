@@ -18,18 +18,22 @@ const H = vi.hoisted(() => ({
   queued: new Set<string>(),
   queueAction: vi.fn(),
   completeJob: vi.fn(),
+  startJob: vi.fn(),
+  jobStatus: 'in_progress',
   plannedAcres: 40 as number | null,
   showSecondJob: false,
   listLoads: 0,
 }));
 
 const SAVED_TEXT = 'Completion saved on this phone — will send when signal returns';
+const JOB_VERSION = '2026-12-10T16:00:00.123456+00:00';
 
 const DISPATCHED = [{
   dispatch_id: 'd1', job_field_id: 'jf1', job_id: 'job-1', job_number: 'J-100', job_status: 'in_progress',
   job_date: null, field_id: 'f1', dispatch_status: 'dispatched', assignee_kind: 'applicator', applicator_id: 'user-1',
   crew_id: null, assignee_name: 'Applicator', field_name: 'North 40', customer_name: 'Big Farm',
   location_acres: 40, job_applied_acres: 0, job_total_acres: 40,
+  job_updated_at: JOB_VERSION,
 }];
 
 // Every query chain answers with its rows (none unless given).
@@ -51,9 +55,10 @@ vi.mock('../lib/db', async () => {
       from: () => reply(),
       rpc: (name: string, params: unknown) => {
         if (name === 'complete_job') return H.completeJob(params);
+        if (name === 'start_job') return H.startJob(params);
         if (name === 'get_dispatched_list') {
           H.listLoads += 1;
-          const rows = DISPATCHED.map((row) => ({ ...row, location_acres: H.plannedAcres }));
+          const rows = DISPATCHED.map((row) => ({ ...row, location_acres: H.plannedAcres, job_status: H.jobStatus }));
           if (H.showSecondJob) {
             rows.push({ ...rows[0], dispatch_id: 'd2', job_field_id: 'jf2', job_id: 'job-2', job_number: 'J-101', field_id: 'f2' });
           }
@@ -90,6 +95,8 @@ beforeEach(() => {
   H.queued = new Set();
   H.plannedAcres = 40;
   H.showSecondJob = false;
+  H.jobStatus = 'in_progress';
+  H.startJob.mockReset().mockResolvedValue({ data: { success: true }, error: null });
   H.completeJob.mockReset().mockResolvedValue({ data: { record_number: 'AR-100' }, error: null, status: 200 });
   H.queueAction.mockImplementation(async () => {
     H.queued.add('job-1');
@@ -173,11 +180,17 @@ describe('FieldView: completion submission', () => {
     expect(H.queueAction).toHaveBeenCalledTimes(1);
     expect(H.completeJob).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       p_idempotency_key: expect.any(String),
-      p_applied_info: expect.objectContaining({ field_acres: [{ field_id: 'f1', acres_applied: 39.5 }] }),
+      p_applied_info: expect.objectContaining({
+        field_acres: [{ field_id: 'f1', acres_applied: 39.5 }],
+        expected_job_updated_at: JOB_VERSION,
+      }),
     }));
+    const { p_applied_info: onlineInfo, ...request } = H.completeJob.mock.calls[0][0];
+    const { expected_job_updated_at: sentVersion, ...queuedInfo } = onlineInfo;
     expect(H.queueAction).toHaveBeenCalledWith(expect.objectContaining({
       operation: 'complete_job', ownerUserId: 'user-1', entityId: 'job-1', status: 'pending',
-      params: H.completeJob.mock.calls[0][0],
+      params: { ...request, p_applied_info: queuedInfo },
+      snapshotAt: sentVersion,
     }));
     expect(await screen.findByRole('status')).toHaveTextContent(SAVED_TEXT);
   });
@@ -325,5 +338,49 @@ describe('FieldView: a completion saved offline', () => {
     H.queued = new Set();
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     await waitFor(() => expect(H.listLoads).toBeGreaterThan(loadsAtStart));
+  });
+});
+
+describe('FieldView: late replies and lost replies', () => {
+  it('a late completion reply does not clear the same job\'s form reopened meanwhile (#3529)', async () => {
+    H.online = true;
+    let reply!: (value: unknown) => void;
+    H.completeJob.mockReturnValueOnce(new Promise((resolve) => { reply = resolve; }));
+    await renderFieldView();
+    const confirm = await openCompleteConfirm('40');
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Complete' })); });
+    // The crew cancels and reopens the form while the first reply is still out, and types a new value.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    const card = within(screen.getByRole('button', { name: /J-100/ }).parentElement!);
+    fireEvent.click(card.getAllByRole('button', { name: 'Complete Job' })[0]);
+    fireEvent.change(await card.findByRole('spinbutton', { name: 'North 40' }), { target: { value: '33' } });
+    await act(async () => { reply({ data: { record_number: 'AR-100' }, error: null, status: 200 }); });
+    expect(H.toast).toHaveBeenCalledWith('success', expect.stringContaining('J-100 completed'));
+    expect(screen.getByRole('spinbutton', { name: 'North 40' })).toHaveValue(33);
+  });
+
+  it('a lost Start reply keeps its key for that job only; another job starts with its own key (#3530)', async () => {
+    H.online = true;
+    H.jobStatus = 'scheduled';
+    H.showSecondJob = true;
+    H.startJob.mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } });
+    await renderFieldView();
+    const start = async (jobNumber: string) => {
+      const card = within(screen.getByRole('button', { name: new RegExp(jobNumber) }).parentElement!);
+      fireEvent.click(card.getByRole('button', { name: /Start Job/ }));
+      const dialog = await screen.findByRole('alertdialog');
+      await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Start Job' })); });
+      // A failed Start leaves its confirmation open; the crew backs out of it.
+      const still = screen.queryByRole('alertdialog');
+      if (still) fireEvent.click(within(still).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    };
+    await start('J-100');
+    const firstKey = H.startJob.mock.calls[0][0].p_idempotency_key;
+    await start('J-101');
+    expect(H.startJob.mock.calls[1][0]).toMatchObject({ p_job_id: 'job-2' });
+    expect(H.startJob.mock.calls[1][0].p_idempotency_key).not.toBe(firstKey);
+    await start('J-100');
+    expect(H.startJob.mock.calls[2][0]).toMatchObject({ p_job_id: 'job-1', p_idempotency_key: firstKey });
   });
 });

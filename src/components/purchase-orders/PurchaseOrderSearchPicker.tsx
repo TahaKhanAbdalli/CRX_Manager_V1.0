@@ -61,7 +61,7 @@ export default function PurchaseOrderSearchPicker({
       search={async (pattern, limit) => {
         let query = supabase
           .from('purchase_orders')
-          .select(`${PURCHASE_ORDER_COLUMNS}, vendor_id`)
+          .select(PURCHASE_ORDER_COLUMNS)
           .or(`po_number.ilike.${pattern},vendor.ilike.${pattern}`)
           .in('status', [...statuses]);
         if (excludeIds?.length) query = query.not('id', 'in', excludedIdList(excludeIds));

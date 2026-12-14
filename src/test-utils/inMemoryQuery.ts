@@ -98,7 +98,7 @@ export function pagedRpcReply(reply: unknown) {
   let range: [number, number] | null = null;
   const chain: Record<string, unknown> = {};
   const self = () => chain;
-  for (const m of ['order', 'eq', 'limit']) chain[m] = vi.fn(self);
+  for (const m of ['order', 'eq', 'limit', 'abortSignal']) chain[m] = vi.fn(self);
   chain.range = vi.fn((from: number, to: number) => { range = [from, to]; return chain; });
   chain.then = (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
     Promise.resolve(reply).then((value) => {

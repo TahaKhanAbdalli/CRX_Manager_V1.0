@@ -385,7 +385,9 @@ BEGIN
   IF v_export->>'export_id' IS NULL
      OR jsonb_typeof(v_export->'rows') IS DISTINCT FROM 'array'
      OR jsonb_array_length(v_export->'rows') IS DISTINCT FROM 1
-     OR jsonb_typeof(v_export->'rows'->0) IS DISTINCT FROM 'object' THEN
+     OR jsonb_typeof(v_export->'rows'->0) IS DISTINCT FROM 'object'
+     -- 20270421100200 (#2599): each row says whether its margin text is the stored margin.
+     OR jsonb_typeof(v_export->'rows'->0->'current_margins_exact') IS DISTINCT FROM 'boolean' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: workbook export payload drifted: %', v_export;
   END IF;
 END;

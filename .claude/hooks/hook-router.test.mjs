@@ -251,10 +251,12 @@ for (const toolName of ["Write", "Edit", "apply_patch"]) {
   const done = attempt();
   ok(done.note.includes("PR #7") && done.wrote.length === 2, "clean Sol + lane + current head: label and review request");
   ok(done.wrote[0].includes("reviewers[]=TahaKhanAbdalli") && done.wrote[1].includes("labels[]=ready-for-taha"), "the same two calls the bot makes, the review request first (Taha LOW 5)");
+  // Mason, 2026-12-08: guard-file PRs need Taha's review, so launcher/settings-only PRs are asked too.
+  const wiringOnlyAsk = attempt({ files: wiringFiles });
+  ok(wiringOnlyAsk.wrote.length === 2 && wiringOnlyAsk.wrote[0].includes("reviewers[]=TahaKhanAbdalli"), "only the lane block's launchers and settings: Taha's review requested and labelled");
   for (const [why, args] of [
     ["no clean Sol proof", { proofs: {} }],
     ["not in Taha's lane", { files: otherFiles }],
-    ["only the lane block's own wiring (Taha on #2639)", { files: wiringFiles }],
     ["draft", { pr: { isDraft: true } }],
     ["Taha's own PR (author)", { pr: { author: { login: "TahaKhanAbdalli" } } }],
     ["Taha's own PR (branch)", { pr: { headRefName: "taha/billing" } }],

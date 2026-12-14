@@ -104,6 +104,8 @@ export default function CustomerDocuments({ customerId, userId }: CustomerDocume
   );
   const requestSeq = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const fileSelectionSeq = useRef(0);
+  const draftEdits = useRef({ documentType: 0, effectiveDate: 0, expirationDate: 0, notes: 0 });
 
   const loadDocuments = useCallback(async () => {
     const seq = ++requestSeq.current;
@@ -146,6 +148,7 @@ export default function CustomerDocuments({ customerId, userId }: CustomerDocume
   const isAdmin = profile?.role === 'admin';
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    fileSelectionSeq.current += 1;
     const file = event.target.files?.[0] ?? null;
     if (!file) {
       setSelectedFile(null);
@@ -187,6 +190,8 @@ export default function CustomerDocuments({ customerId, userId }: CustomerDocume
       return;
     }
 
+    const submittedSelection = fileSelectionSeq.current;
+    const submittedDraft = { ...draftEdits.current };
     setSaving(true);
     try {
       const storagePath = await uploadCustomerDocumentFile(customerId, selectedFile);
@@ -221,12 +226,15 @@ export default function CustomerDocuments({ customerId, userId }: CustomerDocume
         customerId,
       });
       toast('success', 'Document uploaded');
-      setSelectedFile(null);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-      setDocumentType('other');
-      setEffectiveDate('');
-      setExpirationDate('');
-      setNotes('');
+      if (fileSelectionSeq.current === submittedSelection) {
+        setSelectedFile(null);
+        if (fileInputRef.current) fileInputRef.current.value = '';
+      }
+      // Keep edits made for the next document and clear fields still from this upload.
+      if (draftEdits.current.documentType === submittedDraft.documentType) setDocumentType('other');
+      if (draftEdits.current.effectiveDate === submittedDraft.effectiveDate) setEffectiveDate('');
+      if (draftEdits.current.expirationDate === submittedDraft.expirationDate) setExpirationDate('');
+      if (draftEdits.current.notes === submittedDraft.notes) setNotes('');
       // The new file is a current document: leave the removed view so the admin sees it.
       if (showRemoved) setShowRemoved(false);
       else await loadDocuments();
@@ -374,16 +382,28 @@ export default function CustomerDocuments({ customerId, userId }: CustomerDocume
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
               <label htmlFor="customer-document-type" className="mb-1 block text-sm font-medium text-secondary">Document type</label>
-              <select id="customer-document-type" value={documentType} onChange={(event) => setDocumentType(event.target.value as DocumentType)} className="min-h-11 w-full rounded-lg border border-gray-300 px-3 text-sm text-nav-dark">
+              <select id="customer-document-type" value={documentType} onChange={(event) => {
+                  draftEdits.current.documentType += 1;
+                  setDocumentType(event.target.value as DocumentType);
+                }} className="min-h-11 w-full rounded-lg border border-gray-300 px-3 text-sm text-nav-dark">
                 {DOCUMENT_TYPES.map((type) => <option key={type} value={type}>{type.replace('_', ' ')}</option>)}
               </select>
             </div>
-            <Input label="Effective date" type="date" value={effectiveDate} onChange={(event) => setEffectiveDate(event.target.value)} />
-            <Input label="Expiration date" type="date" value={expirationDate} onChange={(event) => setExpirationDate(event.target.value)} />
+            <Input label="Effective date" type="date" value={effectiveDate} onChange={(event) => {
+                draftEdits.current.effectiveDate += 1;
+                setEffectiveDate(event.target.value);
+              }} />
+            <Input label="Expiration date" type="date" value={expirationDate} onChange={(event) => {
+                draftEdits.current.expirationDate += 1;
+                setExpirationDate(event.target.value);
+              }} />
           </div>
           <div>
             <label htmlFor="customer-document-notes" className="mb-1 block text-sm font-medium text-secondary">Notes <span className="font-normal">(optional)</span></label>
-            <textarea id="customer-document-notes" value={notes} onChange={(event) => setNotes(event.target.value)} rows={3} className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-nav-dark focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20" />
+            <textarea id="customer-document-notes" value={notes} onChange={(event) => {
+                draftEdits.current.notes += 1;
+                setNotes(event.target.value);
+              }} rows={3} className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-nav-dark focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20" />
           </div>
           <div className="flex justify-end">
             <Button type="submit" loading={saving} disabled={!selectedFile} icon={<Upload className="h-4 w-4" />} showChevron={false} className="min-h-11">Upload document</Button>

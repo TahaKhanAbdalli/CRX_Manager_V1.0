@@ -166,7 +166,7 @@ export default function Modal({
           ref={dialogRef}
           data-modal-panel
           tabIndex={-1}
-          className="relative flex max-h-[90dvh] w-full max-w-full flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl motion-safe:transition-[translate,scale,opacity] motion-safe:duration-200 motion-safe:ease-out max-md:starting:translate-y-full md:mx-4 md:max-w-md md:rounded-2xl md:border md:border-gray-100 md:starting:scale-95 md:starting:opacity-0"
+          className={`relative flex max-h-[90dvh] w-full max-w-full flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl motion-safe:transition-[translate,scale,opacity] motion-safe:duration-200 motion-safe:ease-out max-md:starting:translate-y-full md:mx-4 ${maxWidth ?? 'md:max-w-md'} md:rounded-2xl md:border md:border-gray-100 md:starting:scale-95 md:starting:opacity-0`}
         >
           <span aria-hidden="true" className="mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-gray-300 md:hidden" />
           <div data-modal-body className="flex min-h-0 gap-3.5 overflow-y-auto overscroll-contain px-5 pb-4 pt-4 md:px-6 md:pb-5 md:pt-6">

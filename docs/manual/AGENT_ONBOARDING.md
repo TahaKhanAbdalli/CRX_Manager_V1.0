@@ -1,6 +1,6 @@
 # Agent Onboarding — How Not to Fail Here
 
-**Last verified: 2026-10-21**
+**Last verified:** 2026-12-10 against the task routing, guard wiring, and code references on staging `6659c20794`.
 **Update triggers: when a new recurring failure class is identified or the guard system changes.**
 
 You are a new coding agent starting your first session in CRX Manager. This file is the front door. It assumes you've already read the short shared contract in `AGENTS.md` and exists to make you behave like a senior engineer on this codebase instead of a junior one, on your very first turn.
@@ -23,10 +23,10 @@ Do not skip the routing decision because the task "looks simple." Start with the
 
 ## The 8 recurring bug classes
 
-These are distilled from roughly 90 fix commits over about 20 days of this project's history (source: `.claude/workflows/money-inventory-hunt.js`, lines ~14–26). Every one of them has recurred more than once. Before you claim a change involving money, inventory, or a mutating RPC is clean, check it against every class below that applies.
+These failure classes come from the project's money and inventory audits. The current patterns are in [Gotchas](../reference/gotchas.md), [SQL Canonical Patterns](../reference/sql-canonical-patterns.md), and the task-specific workflow. Before you claim a change involving money, inventory, or a mutating RPC is clean, check it against every class below that applies.
 
 **1. IDEMPOTENCY** — a mutating RPC that (a) reads/writes `idempotency_keys` with the wrong columns (correct: `idempotency_key` / `operation` / `result`; NEVER `key` / `entity_type` / `entity_id` / `result_id`), (b) does an UNSCOPED lookup not filtered by `operation='<this_rpc>'` (returns another op's cached row — the `restore_quote_version` bug class), (c) declares `p_idempotency_key` but the body never uses it, or (d) has no `p_idempotency_key` at all on a money/inventory write.
-*Check before claiming clean:* grep the RPC body for `check_idempotency` / `save_idempotency` (or the canonical pattern in `gotchas.md`); confirm the operation string matches the function name; confirm the idempotency hook (`idempotency-body-check.mjs`) didn't block your write.
+*Check before claiming clean:* read the replay lookup and receipt write or the intent-bound helper that owns them. Confirm the operation scope and key handling, then follow the canonical pattern for the RPC you are changing.
 
 **2. FORGEABLE ACTOR** — a mutating financial/inventory RPC that trusts a `p_performed_by` / `p_actor` parameter instead of binding to `auth.uid()` and rejecting a mismatch. Canonical: `v_actor := auth.uid(); IF p_performed_by IS DISTINCT FROM v_actor THEN RAISE 'ACTOR_MISMATCH'`. A forged actor landing in `financial_audit_log` is a BLOCKER.
 *Check before claiming clean:* grep the function body for every use of a caller-supplied actor param; confirm it's compared against a bound `auth.uid()`, never written to the audit log unchecked.
@@ -41,7 +41,7 @@ These are distilled from roughly 90 fix commits over about 20 days of this proje
 *Check before claiming clean:* list every derived/sibling column that depends on the value you changed; confirm each is recomputed in the same transaction, not just the primary total.
 
 **6. LIFECYCLE / SEGREGATION** — a status string written by frontend or RPC that is NOT in the live CHECK constraint for that table (the `void` vs `voided` class); a documented lifecycle transition no trigger/RPC actually enforces; an invoice-type leak (e.g. field-application rows showing in chemical-sales lists); a route/edit-lock bypassable by direct URL or once status is past the editable point.
-*Check before claiming clean:* read the live CHECK constraint (`pg_constraint`, or `.claude/schema-registry.json`) for every status string you write — don't trust memory of what values "should" exist.
+*Check before claiming clean:* check the live constraint for every status string you write. Treat `.claude/schema-registry.json` as a snapshot that needs to be current.
 
 **7. UNCHECKED-ERRORS / TYPE-GUARDS** — a Supabase `.update()`/`.delete()` not followed by `checkMutationResult()`; an RPC result used without `assertRpcResult()`; a Supabase `{ error }` ignored; an untyped cast or `select('*')` that silently tolerates a renamed column; a page that throws blank on a null.
 *Check before claiming clean:* grep your diff for every `.update(`, `.delete(`, and `.rpc(` call; confirm each has the matching check immediately after it.
@@ -55,13 +55,13 @@ These are distilled from roughly 90 fix commits over about 20 days of this proje
 
 These are not code bugs — they're *how an agent convinced itself something was done when it wasn't.* Each has a concrete countermeasure baked into the guard system, not just a reminder.
 
-- **Claiming done without running it.** Mason's global verify-before-stop hook (the project's own `stop-verify.mjs` was unwired on 2026-10-27) blocks "done" on a session that changed code unless the transcript shows a real `PROOF —` block or an actual preview/fetch/`execute_sql` run. It is a nudge, not a wall: it blocks at most twice per change-set and then fails open, so the discipline is yours. "Tests pass" is not accepted proof. Countermeasure: before you say a change is complete, write a line in the form `PROOF — Ran: … · Saw: … · Not verified: …` describing exactly what you executed and what you observed.
+- **Claiming done without running it.** Claude uses Mason's global verify-before-stop hook. Codex keeps the project `stop-verify.mjs` hook wired. Record what you ran, what you saw, and any unverified behavior. A passing build or test suite alone cannot prove the business behavior.
 
-- **Trusting a handoff or summary over live state.** A prior session's summary, a stale doc, or another agent's claim of "this is already fixed/shipped" is often wrong or outdated. Countermeasure: verify the actual code and the live database yourself before acting on any handoff claim — read the function body, query the live table, don't take the word of a prior note.
+- **Trusting a handoff or summary over live state.** Check the owning code and GitHub before acting. For a claim about the live database, use current read-only evidence appropriate to the task.
 
-- **Parallel-session blindness.** Mason frequently runs multiple sessions/worktrees at once. Claiming something "isn't shipped yet" or "needs a fix" without checking whether a sibling session already did it wastes work and can cause conflicting migrations. Countermeasure: run `/fleet`, and check git ancestry (`git fetch origin` + `git rev-list --left-right --count origin/main...HEAD`) before claiming something is or isn't live.
+- **Parallel-session blindness.** Check the current branch, worktrees, and open PRs before concluding a change is unshipped. Use the fleet workflow when checking work across sessions.
 
-- **Stale schema registry.** `.claude/schema-registry.json` powers the schema-aware hooks, the session staleness check, and the schema-aware review subagents. If SessionStart warns it's behind a registry-relevant migration, working against it means your status/generated-column/RLS checks are checking against outdated facts. Countermeasure: regenerate it via the `regen-schema-registry` skill (live Supabase introspection → `--from-introspection` mode) before doing schema-aware work. Trap: running `node scripts/regenerate-schema-registry.mjs` with no arguments is "stamp" mode — it only bumps the date and refreshes nothing.
+- **Stale schema registry.** The registry is a schema snapshot used by the guards. Check whether a warned-about migration is pending or already applied. Use the `regen-schema-registry` skill's live introspection route when it needs refreshing. The timestamp-only script mode does not refresh schema facts.
 
 - **Doc-count drift.** Never hardcode counts of migrations, pages, or functions into always-loaded agent files (`AGENTS.md`, `CLAUDE.md`) — they go stale immediately and `npm run check:docs` will catch the drift. Countermeasure: put volatile counts only in `docs/reference/` files that the check validates, or don't hardcode them at all.
 
@@ -75,7 +75,7 @@ These are not code bugs — they're *how an agent convinced itself something was
 
 ## The guard net will stop you — that's normal
 
-This project has a real, enforced safety net: PreToolUse hooks that refuse a Write/Edit that matches a known bug pattern, a migration-apply-guard that requires a fresh review proof before `apply_migration` runs, a push-guard that requires a fresh, HEAD-bound Codex Sol proof before a risky push to `main`, a pre-commit ledger guard that blocks agent-surface commits with no ledger update staged alongside, and Stop/PostToolUse hooks that force verification and flag loose ends. Full behavior is documented in `docs/reference/agent-guardrails.md` — read it, don't re-derive it here.
+The safety net covers incorrect write patterns, migration apply proofs, reviews before push and merge, and verification at closeout. See [Agent Guardrails](../reference/agent-guardrails.md) for the active hook wiring and [Ship](../../.claude/commands/ship.md) for the current delivery gates.
 
 If a guard blocks you, the correct response is to **fix the underlying problem the guard is pointing at** — never to look for a way around it, disable it, edit the hook, or add an exemption comment you're not sure is warranted. If you genuinely believe a guard is wrong (a false positive on legitimate code), say so to Mason in plain English and let him decide — don't silently bypass it and don't unilaterally change guard config.
 
@@ -83,16 +83,17 @@ If a guard blocks you, the correct response is to **fix the underlying problem t
 
 ## Which review workflow do I use?
 
-| Situation | Entry point | What it does NOT cover |
+| Situation | Entry point | Scope |
 |---|---|---|
-| Wrote or changed a **migration** | `/migration-review` | Produces the apply-guard proof for that migration; doesn't review unrelated frontend changes or push the migration live itself |
-| Any **SQL / RLS / money / edge-fn** change, before push | `codex-review` | Two tiers, defined in `AGENTS.md` (model IDs in `docs/reference/codex-model-tuning.md`): **Luna** rounds iterate until clean; then a change on `docs/reference/sol-required-paths.md` needs one independent **Sol** high-effort review before the PR opens (a later commit that touches that list needs another; a pure merge of a newer main can carry the review with `--carry-forward`; Mason, 2026-10-30). Other changes land on green checks. A clean Luna round is not the Sol proof, and a Luna round must never go through the proof wrapper. Neither replaces the migration-review proof for `apply_migration` |
-| A **substantive feature** end to end | `/ship` pipeline | Includes the review fan-out. Under Mason's autonomous-landing rule (2026-09-26, `AGENTS.md`), once a clean Sol proof covers the PR (needed only for a change on `docs/reference/sol-required-paths.md`) and every required check is green, it applies the change's NON-destructive migration (its GRANT/REVOKE lines routine, none widening access) through the migration-apply-guard proof gate and then merges by itself, in any session, no ask. It always stops for Mason before a migration that deletes rows or drops data, overwrites existing rows, or widens access, an edge-function deploy, data deletion, and every other `AGENTS.md` hard gate |
-| "**Is the whole app healthy?**" | `/audit` or `spot-check-prod` (live) | A point-in-time health read; doesn't fix anything it finds, and doesn't substitute for reviewing your specific change |
-| Broad **foundation safety** sweep | `codex-gauntlet` (foundation mode) / `review-workflow` | Wide and read-only; not scoped to your one change, so still run a focused review on what you actually touched |
-| **Two-model reconciliation** (Claude vs Codex disagree, or you want both) | `agent-pair-review` | Compares notes between models; doesn't apply fixes itself |
+| Wrote or changed a migration | Migration Review and Ship | Specialist review and apply proofs. Staging migrations run through CI after merge. A live apply belongs to Claude and follows the Ship gates. |
+| Preparing a Codex push | Codex Review and Ship | Review the whole committed branch against its current PR base with Luna at extra-high effort. A qualifying Sol proof can cover a Sol-list push under Ship's rules. |
+| Ordinary qualifying code | Ship | Terra final review under the workflow's off-list rules. |
+| A change on the Sol list | Ship | At most two Luna rounds, then Sol at high effort before opening the PR. The exact paths and when Sol must run again are linked in Ship. |
+| Whole-project or live health check | Audit or Spot Check Prod | Point-in-time health report. |
+| Foundation-wide review | Codex Gauntlet or Review Workflow | Wide review that complements review of a specific change. |
+| Compare Claude and Codex findings | Agent Pair Review | Reconciles evidence and verdicts. |
 
-Direct reviews are read-only. PR comment posting defaults to dry-run. None of these workflows may push, deploy, apply a live migration, mutate/delete live data, or expose secrets without the authorization `AGENTS.md` requires. Under Mason's autonomous-landing rule (2026-09-26) an eligible NON-destructive migration (its grants routine, none widening access) applies in any session with no in-chat ask once the required review, check and migration-apply-guard gates pass. A destructive migration is refused for agents until Mason approves that exact file by his `I approve` reply in this conversation (`scripts/owner-approve-migration.mjs` builds the request), after which the agent applies it through `scripts/apply-migration-file.mjs`; a migration that overwrites existing rows or widens access, an Edge Function deploy, data deletion, and changes to secrets, authentication, permissions (beyond a migration's routine grants), billing, domains or ownership always need his explicit go-ahead in this conversation.
+Use the authority in `AGENTS.md`. Codex opens the PR and stops at readiness. Claude handles eligible staging merges and live applies. Taha or Mason merges releases and hotfixes into production. Destructive live migrations need Mason's explicit approval of the exact SQL. Follow the generated approval request and apply workflow.
 
 ---
 

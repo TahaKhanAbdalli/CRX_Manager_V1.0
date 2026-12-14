@@ -966,6 +966,37 @@ describe('useUncertainMutationIntent', () => {
       return { firstTab, secondTab };
     }
 
+    it('accepts two consecutive receipts on the same screen with distinct keys', async () => {
+      const { result } = renderHook(() => useUncertainMutationIntent({
+        ...options, operation: 'receive_po_items', surface: 'quick-receive',
+      }));
+      const receipt = { batch: 'same delivery size' };
+      await act(async () => result.current.beginIntent(receipt, result.current.reviewedRequest));
+      const firstKey = result.current.getIdempotencyKey();
+      await act(async () => result.current.resolveIntent());
+      await act(async () => result.current.beginIntent(receipt, result.current.reviewedRequest));
+      expect(result.current.getPendingIdempotencyKey()).toBeTruthy();
+      expect(result.current.getIdempotencyKey()).not.toBe(firstKey);
+      await act(async () => result.current.resolveIntent());
+      expect(result.current.getPendingIdempotencyKey()).toBeNull();
+    });
+
+    it('refuses a fresh confirmation when another tab finished during a balance read', async () => {
+      const { firstTab, secondTab } = renderTwoTabs();
+      const review = secondTab.result.current.reviewedRequest;
+      await act(async () => firstTab.result.current.beginIntent({ batch: 'B-1' }));
+      await act(async () => firstTab.result.current.resolveIntent());
+      const saved = window.localStorage.getItem(storageKey);
+      await act(async () => {
+        await expect(secondTab.result.current.beginIntent({ batch: 'B-1' }, review))
+          .rejects.toThrow('DURABLE_MUTATION_INTENT_CONFLICT');
+      });
+      expect(window.localStorage.getItem(storageKey)).toBe(saved);
+      expect(secondTab.result.current.getPendingIdempotencyKey()).toBeNull();
+      await act(async () => secondTab.result.current.beginIntent({ batch: 'B-2' }, secondTab.result.current.reviewedRequest));
+      expect(secondTab.result.current.getPendingIdempotencyKey()).toBeTruthy();
+    });
+
     it('retries under the required key while that request is still pending', async () => {
       const { firstTab, secondTab } = renderTwoTabs();
       await act(async () => firstTab.result.current.beginIntent({ batch: 'B-1' }));
@@ -986,6 +1017,7 @@ describe('useUncertainMutationIntent', () => {
       const originalKey = firstTab.result.current.getIdempotencyKey();
       deliverStorageEvent();
       const shownKey = secondTab.result.current.getPendingIdempotencyKey()!;
+      expect(secondTab.result.current.reviewedRequest).toEqual({ requireIdempotencyKey: shownKey });
 
       // The peer finishes the request; this tab has not heard about it yet.
       await act(async () => firstTab.result.current.resolveIntent());

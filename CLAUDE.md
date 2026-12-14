@@ -18,6 +18,7 @@ Route Mason's plain-English requests; he should not need workflow names.
 |---|---|
 | Plan a money, stock, data, permission or lifecycle change before code | `plan-contract` |
 | Read-only second-model review | `codex-review` from Claude; `claude-review` from Codex |
+| Hand a build job to Codex Terra, run from Claude, then Luna review | `terra-build` |
 | Claude + Codex reconciliation | `agent-pair-review` |
 | Adversarial review | `codex-gauntlet` or `codex-review` |
 | Durable handoff | `codex-to-claude-handoff` |

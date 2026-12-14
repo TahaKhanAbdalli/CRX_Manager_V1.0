@@ -20,7 +20,7 @@ const BelowCostApprovalContext = createContext<ContextValue>({
 
 /** Final Sol HIGH 4/6: a save whose screen has left (another invoice or visit) shows and retries nothing. */
 function assertStillCurrent(options?: BelowCostApprovalOptions) {
-  if (options?.isCurrent?.() === false) throw new BelowCostApprovalHandledError();
+  if (options?.signal?.aborted || options?.isCurrent?.() === false) throw new BelowCostApprovalHandledError();
 }
 
 type Toast = ReturnType<typeof useToast>['toast'];
@@ -53,13 +53,27 @@ export function BelowCostApprovalProvider({ children }: { children: ReactNode })
   const [promptId, setPromptId] = useState(0);
   const resolverRef = useRef<((reason: string | null) => void) | null>(null);
 
-  const requestReason = useCallback((nextDetail: BelowCostApprovalDetail | null, prefill = '') => {
+  const requestReason = useCallback((nextDetail: BelowCostApprovalDetail | null, prefill = '', signal?: AbortSignal) => {
     resolverRef.current?.(null);
     setDetail(nextDetail);
     setInitialReason(prefill);
     setPromptId((id) => id + 1);
     setOpen(true);
-    return new Promise<string | null>((resolve) => { resolverRef.current = resolve; });
+    return new Promise<string | null>((resolve) => {
+      const settle = (reason: string | null) => {
+        signal?.removeEventListener('abort', cancel);
+        resolve(reason);
+      };
+      const cancel = () => {
+        if (resolverRef.current !== settle) return;
+        resolverRef.current = null;
+        setOpen(false);
+        settle(null);
+      };
+      resolverRef.current = settle;
+      signal?.addEventListener('abort', cancel, { once: true });
+      if (signal?.aborted) cancel();
+    });
   }, []);
 
   const finishPrompt = useCallback((reason: string | null) => {
@@ -103,7 +117,7 @@ export function BelowCostApprovalProvider({ children }: { children: ReactNode })
         }
         toast('warning', 'Prices, costs or quantities changed since you approved. Nothing was saved. Review the new list.');
       }
-      const typed = await requestReason(parsed.detail, options?.initialReason?.(parsed.detail) ?? '');
+      const typed = await requestReason(parsed.detail, options?.initialReason?.(parsed.detail) ?? '', options?.signal);
       if (!typed) throw new BelowCostApprovalHandledError();
       // An approval confirmed after its save's screen left never retries that save.
       assertStillCurrent(options);

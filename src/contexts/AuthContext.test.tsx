@@ -611,6 +611,37 @@ describe('AuthContext', () => {
       expect(mockSignOut).toHaveBeenCalledTimes(1);
     });
 
+    it('asks the user to retry signing in until the previous sign-out finishes', async () => {
+      let finishGlobalSignOut!: (result: { error: Error }) => void;
+      mockSignOut.mockImplementationOnce(
+        () => new Promise((resolve) => { finishGlobalSignOut = resolve; }),
+      );
+      mockSignIn.mockResolvedValue({ data: {}, error: null });
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      await act(async () => {});
+
+      let signOut!: Promise<void>;
+      let secondSignOut!: Promise<void>;
+      await act(async () => {
+        signOut = result.current.signOut();
+        secondSignOut = result.current.signOut();
+        await expect(result.current.signIn('new@example.test', 'invented-password')).resolves.toEqual({
+          error: 'Sign-out is still finishing. Please try again.',
+        });
+      });
+      expect(mockSignOut).toHaveBeenCalledTimes(1);
+      expect(mockSignIn).not.toHaveBeenCalled();
+
+      await act(async () => {
+        finishGlobalSignOut({ error: new Error('Request timed out') });
+        await Promise.all([signOut, secondSignOut]);
+        await expect(result.current.signIn('new@example.test', 'invented-password')).resolves.toEqual({ error: null });
+      });
+
+      expect(mockSignOut).toHaveBeenNthCalledWith(2, { scope: 'local' });
+      expect(mockSignIn).toHaveBeenCalledTimes(1);
+    });
+
     it('clears profile and session immediately', async () => {
       // Start with a session
       const session = makeSession();

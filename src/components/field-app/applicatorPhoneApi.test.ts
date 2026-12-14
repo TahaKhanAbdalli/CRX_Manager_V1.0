@@ -36,13 +36,15 @@ vi.mock('../../lib/sentry', () => ({
 interface QueryResult {
   data: unknown;
   error: Error | null;
+  count?: number;
 }
 
 class MockQueryBuilder implements PromiseLike<QueryResult> {
   readonly select = vi.fn((_columns: string) => this);
   readonly in = vi.fn((_column: string, _values: string[]) => this);
   readonly eq = vi.fn((_column: string, _value: string) => this);
-  readonly order = vi.fn((_column: string, _options: { ascending: boolean; nullsFirst?: boolean }) => this);
+  readonly order = vi.fn((_column: string, _options?: { ascending: boolean; nullsFirst?: boolean }) => this);
+  readonly range = vi.fn((_from: number, _to: number) => this);
 
   constructor(private readonly result: QueryResult) {}
 
@@ -75,6 +77,8 @@ const draft: ApplicatorWorkEntryDraft = {
   fieldId: 'field-1',
   applicatorId: 'applicator-1',
   startedAt: '2026-11-25T08:00',
+  startedNow: null,
+  finishedNow: null,
   finishedAt: '',
   segments: [{ loadId: 'load-1', revisionId: 'rev-1', observedRevisionId: 'rev-2', vehicleId: 'rig-1', acres: '18', tankGallons: 400, savedLeftoverGallons: null, mixedAt: null }],
   gauge: { disposition: 'carried', gallonsLeft: ' 40 ' },
@@ -95,14 +99,32 @@ describe('applicatorPhoneApi', () => {
         scheduled_time: null, total_acres: 40, applied_acres: 18, remaining_acres: 22,
       }],
       error: null,
+      count: 1,
     });
     const fields = new MockQueryBuilder({
       data: [{ id: 'field-1', customer_id: 'cust-1', county: 'Story', fsa_farm_number: '1234', fsa_tract_number: '56', fsa_field_number: '7' }],
       error: null,
+      count: 1,
     });
     mocks.from.mockImplementation((table: string) => (table === 'fields' ? fields : jobsCrew));
     mocks.rpc.mockResolvedValue({ data: [{ job_id: 'job-1', customer_id: 'cust-1', farm_name: 'Acme Farm', account_number: 'A-1', is_primary: true }], error: null });
     mocks.untypedRpc.mockResolvedValue({ data: fieldWork, error: null });
+  });
+
+  it('reads the growers for a long job list in chunks, and the field details paged (#3294 follow-up)', async () => {
+    const rows = Array.from({ length: 250 }, (_, index) => ({
+      id: `job-${index}`, job_number: `J-${index}`, status: 'scheduled', job_date: '2026-11-25',
+      scheduled_time: null, total_acres: 40, applied_acres: 0, remaining_acres: 40,
+    }));
+    const fields = new MockQueryBuilder({ data: [], error: null, count: 0 });
+    mocks.from.mockImplementation((table: string) => (table === 'fields' ? fields : new MockQueryBuilder({ data: rows, error: null, count: rows.length })));
+
+    await loadApplicatorPhoneJobs('applicator-1');
+
+    const chunks = mocks.rpc.mock.calls.map((call) => (call[1] as { p_job_ids: string[] }).p_job_ids.length);
+    expect(chunks).toEqual([50, 50, 50, 50, 50]);
+    expect(fields.order).toHaveBeenCalledWith('id');
+    expect(fields.range).toHaveBeenCalledWith(0, 999);
   });
 
   it('reads jobs through the crew view and each job\'s fields and passes through get_field_job_work', async () => {
@@ -111,6 +133,9 @@ describe('applicatorPhoneApi', () => {
     expect(mocks.from).toHaveBeenCalledWith('jobs_crew');
     // Only the signed-in applicator's own jobs, even for a user the view shows more.
     expect(mocks.from.mock.results[0].value.eq).toHaveBeenCalledWith('applicator_id', 'applicator-1');
+    // Paged on a unique sort key, so a long list is never cut off at the row cap (#3294).
+    expect(mocks.from.mock.results[0].value.order).toHaveBeenLastCalledWith('id');
+    expect(mocks.from.mock.results[0].value.range).toHaveBeenCalledWith(0, 999);
     expect(mocks.from).toHaveBeenCalledWith('fields');
     expect(mocks.from).toHaveBeenCalledTimes(2);
     expect(mocks.rpc).toHaveBeenCalledWith('get_jobs_billed_customers', { p_job_ids: ['job-1'] });

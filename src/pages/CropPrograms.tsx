@@ -26,7 +26,11 @@ import HelpTip from '../components/ui/HelpTip';
 import { LoadFailedState } from '../components/ui/EmptyState';
 import { computeSeason } from '../utils/season';
 import { unitOptionsForForm, isKnownUnit } from '../lib/units';
-import type { ProductSearchResult, UnitConversion } from '../types';
+import { pickedProgramRate, firstItemMissingRate } from '../lib/cropProgramHelpers';
+import type { Product, ProductSearchResult, UnitConversion } from '../types';
+
+/** The picker's query already returns product_form; the unit rule needs it. */
+type PickedProduct = ProductSearchResult & Pick<Product, 'product_form'>;
 
 interface ProgramItem {
   product_id: string;
@@ -194,7 +198,7 @@ export default function CropPrograms() {
     setFormDesc('');
     setFormCrop('Corn');
     setFormSeason(SEASONS[1]);
-    setFormItems([{ product_id: '', product_name: '', rate: 0, rate_unit: 'oz', section_name: 'Pre-Emerge', notes: '' }]);
+    setFormItems([{ product_id: '', product_name: '', rate: 0, rate_unit: '', section_name: 'Pre-Emerge', notes: '' }]);
     setModalOpen(true);
   };
 
@@ -238,7 +242,7 @@ export default function CropPrograms() {
   };
 
   const addItem = () => {
-    setFormItems([...formItems, { product_id: '', product_name: '', rate: 0, rate_unit: 'oz', section_name: 'Pre-Emerge', notes: '' }]);
+    setFormItems([...formItems, { product_id: '', product_name: '', rate: 0, rate_unit: '', section_name: 'Pre-Emerge', notes: '' }]);
   };
 
   const removeItem = (idx: number) => {
@@ -249,11 +253,12 @@ export default function CropPrograms() {
     setFormItems(formItems.map((item, i) => (i === idx ? { ...item, [field]: value } : item)));
   };
 
-  const selectItemProduct = (idx: number, prod: ProductSearchResult | null) => {
+  const selectItemProduct = (idx: number, prod: PickedProduct | null) => {
     const updated = [...formItems];
-    updated[idx] = { ...updated[idx], product_id: prod?.id ?? '', product_name: prod?.product_name ?? '' };
-    if (prod?.rate_unit) updated[idx].rate_unit = prod.rate_unit;
-    if (prod?.rate_per_acre) updated[idx].rate = prod.rate_per_acre;
+    // A different product never keeps the old rate number (#3537).
+    // Clearing the product blanks the rate and unit, so the next product cannot inherit either.
+    const rate = prod ? pickedProgramRate(updated[idx], prod) : { rate: 0, rate_unit: '' };
+    updated[idx] = { ...updated[idx], ...rate, product_id: prod?.id ?? '', product_name: prod?.product_name ?? '' };
     setFormItems(updated);
   };
 
@@ -264,6 +269,12 @@ export default function CropPrograms() {
     }
     if (formItems.filter((i) => i.product_id).length === 0) {
       toast('error', 'Add at least one product');
+      return;
+    }
+
+    const missing = firstItemMissingRate(formItems);
+    if (missing >= 0) {
+      toast('error', `Enter a rate and unit for item ${missing + 1}`);
       return;
     }
 
@@ -341,7 +352,7 @@ export default function CropPrograms() {
       <div className="flex items-center justify-between">
         <span className="flex items-center gap-1">
           <SplitHeading title="Crop" accent="Programs" />
-          <HelpTip text="Reusable product templates for common crop programs (e.g. '2026 Corn Program'). On a job, use 'Load Program' to add its products and rates. Quotes can't load a program yet." />
+          <HelpTip text="Build reusable programs for jobs and quotes. On a job, choose Load Program. On a quote, choose the customer first. Then choose Add a crop program and review the sections and prices. Add the products and save. If a product is missing or inactive, an admin can edit the program and choose the product again." />
         </span>
         {/* Saving rewrites the whole program list, so it must never start from a list that failed to load.
             (Until a read finishes, the page renders only the loading skeleton above, so no save can start early.) */}
@@ -577,7 +588,7 @@ export default function CropPrograms() {
                     </div>
                     <div className="col-span-2 sm:col-span-4">
                       <label className="block text-xs font-medium text-secondary mb-1">Product</label>
-                      <ProductSearchPicker
+                      <ProductSearchPicker<PickedProduct>
                         value={item.product_id}
                         selectedLabel={item.product_name}
                         onSelect={(prod) => selectItemProduct(idx, prod)}

@@ -371,7 +371,7 @@
         "driver": "/ shows / (index)",
         "driver, customers denied": "/ shows / (index)",
         "office": "/customers shows /customers",
-        "office, customers denied": "/ shows / (index)"
+        "office, customers denied": "/customers shows /customers"
       }
     },
     "/customers/:id": {
@@ -389,7 +389,7 @@
         "driver": "/ shows / (index)",
         "driver, customers denied": "/ shows / (index)",
         "office": "/customers/id-123 shows /customers/:id",
-        "office, customers denied": "/ shows / (index)"
+        "office, customers denied": "/customers/id-123 shows /customers/:id"
       }
     },
     "/cycle-counts": {
@@ -4167,29 +4167,6 @@
       "button Expand Sell & Deliver navigation",
       "button Expand Billing navigation",
       "button Expand Customers & Fields navigation",
-      "button Expand Inventory & Buying navigation",
-      "Team Board -> /team-board",
-      "button Expand Setup navigation"
-    ],
-    "office, customers denied": [
-      "[Sell & Deliver]",
-      "Orders -> /orders",
-      "Deliveries -> /deliveries",
-      "[Billing]",
-      "Chemical Invoices -> /invoices",
-      "Record Payments -> /payments",
-      "Prepayments -> /prepay",
-      "Accounts Receivable -> /accounts-receivable",
-      "Aging & Statements -> /ar-aging",
-      "Payment History -> /payment-history",
-      "[Inventory & Buying]",
-      "Products & Pricing -> /products",
-      "Team Board -> /team-board",
-      "[Setup]",
-      "Getting Started -> /getting-started",
-      "-- desktop --",
-      "button Expand Sell & Deliver navigation",
-      "button Expand Billing navigation",
       "button Expand Inventory & Buying navigation",
       "Team Board -> /team-board",
       "button Expand Setup navigation"

@@ -8,8 +8,18 @@ vi.mock('./db', () => ({
 
 import {
   casValid, centsText, plainRefusal, ChemistrySaveUncertain, costReasonText, finishChemistrySave, pendingSaves, refusalCode, startChemistrySave,
-  isChemistryAuthorizationRefusal,
+  isChemistryAuthorizationRefusal, epaNumbersOf,
 } from './productChemistry';
+
+describe('label correction EPA numbers (CMP2-10)', () => {
+  it('reads the numbers the D-Z gate names, and nothing from an ungated product', () => {
+    expect(epaNumbersOf('CHEMISTRY_FROM_EPA_ONLY: this product has EPA number(s) 100-1282, 524-659; its chemistry comes from the EPA auto-fill'))
+      .toEqual(['100-1282', '524-659']);
+    expect(epaNumbersOf('CHEMISTRY_FROM_EPA_ONLY: this product has EPA number(s) 55467-15; its chemistry comes from the EPA auto-fill')).toEqual(['55467-15']);
+    expect(epaNumbersOf(null)).toEqual([]);
+    expect(epaNumbersOf('something else')).toEqual([]);
+  });
+});
 
 describe('chemistry helpers', () => {
   it('checks CAS format and check digit the way the database does', () => {

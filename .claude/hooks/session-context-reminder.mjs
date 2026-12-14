@@ -79,8 +79,8 @@ const SESSION_ONBOARDING =
   "and explain outcomes and risk in plain English. Post a short plan, then continue routine implementation " +
   "without waiting for approval or repeated pauses (Mason, 2026-10-03). Every hard-gated live action listed in AGENTS.md—including each destructive migration, " +
   "Edge Function deployment, and data deletion—requires Mason's current approval immediately beforehand. " +
-  "Landing follows AGENTS.md and .claude/commands/ship.md: Codex follows the pre-push reviews and stops at PR readiness; " +
-  "Claude handles guarded staging merges. Mason's explicit holds apply to both roles. CodeRabbit is advisory. " +
+  "Landing follows AGENTS.md and .claude/commands/ship.md: Codex follows the pre-push reviews; " +
+  "Claude and Codex both land guarded staging merges, and Codex never touches production. Mason's explicit holds apply to both roles. CodeRabbit is advisory. " +
   "A change touching no file on docs/reference/sol-required-paths.md needs no Sol proof; the merge gates check its file list. " +
   "Clearly identify the rare action or business decision only Mason can make.";
 

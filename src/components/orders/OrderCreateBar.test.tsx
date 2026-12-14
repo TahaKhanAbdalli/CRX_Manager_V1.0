@@ -29,4 +29,14 @@ describe('OrderCreateBar', () => {
     rerender(<OrderCreateBar placement="inline" totalDollars={0} priceLater saving={false} onCreate={vi.fn()} />);
     expect(screen.getByText('Priced later')).toBeInTheDocument();
   });
+
+  it('switches Create off and offers Finish previous order while an earlier request waits', () => {
+    const onCreate = vi.fn();
+    const onFinish = vi.fn();
+    render(<OrderCreateBar placement="bottom" totalDollars={10} priceLater={false} saving={false} onCreate={onCreate} pendingPrevious onFinishPrevious={onFinish} />);
+    expect(screen.getByRole('button', { name: 'Create Order' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Finish previous order' }));
+    expect(onFinish).toHaveBeenCalledTimes(1);
+    expect(onCreate).not.toHaveBeenCalled();
+  });
 });

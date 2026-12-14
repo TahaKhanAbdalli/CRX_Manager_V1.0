@@ -25,7 +25,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
-  approvalAttemptIn, approvalCodeFromReply, isPlainApprovalReply, lastAgentMessageText, ownerRequestDirs, recordPromptHookSeen, recordReplyApproval, replyMark,
+  approvalAttemptIn, approvalCodeFromReply, isPlainApprovalReply, lastAgentMessageText, ownerRequestDirs, recentAgentMessageTexts, recordPromptHookSeen, recordReplyApproval, replyMark,
   replyWithoutReminders, repositoryCheckouts, resolvePlainReply, usedCodeMarkerName,
 } from "./owner-approval-lib.mjs";
 import { OWNER_SOL_SKIP_PURPOSE, acceptAttemptIn, acceptFromReply, skipFromReply } from "./sol-accept-lib.mjs";
@@ -56,6 +56,8 @@ const replyDirs = () => (listed ??= ownerRequestDirs([payload?.cwd, process.env.
 // The app's reminder block in front of his words is not part of his reply (2026-10-20).
 const reply = replyWithoutReminders(payload?.prompt);
 const readShown = () => lastAgentMessageText(payload?.transcript_path, reply);
+// A Sol `skip` also counts when the request was the agent's message before its last (Mason, 2026-12-08).
+const readShownForSkip = () => recentAgentMessageTexts(payload?.transcript_path, reply);
 
 // Nothing found to answer. If the other checkouts could not be listed and the agent's last message
 // showed a request, he meant it: say it did not count instead of losing it (Luna MED, round 2).
@@ -109,13 +111,13 @@ if (skip) {
   try {
     const dirs = replyDirs();
     which = resolvePlainReply({
-      dirs, ownDirs, sessionId: payload?.session_id, purposes: [OWNER_SOL_SKIP_PURPOSE], readShown,
+      dirs, ownDirs, sessionId: payload?.session_id, purposes: [OWNER_SOL_SKIP_PURPOSE], readShown: readShownForSkip,
       // A refused reply starting with yes answers a request only if one was just shown (2026-12-01).
       onlyIfShown: Boolean(skip.refused) && /^\s*yes\b/i.test(reply),
     });
     if (which.ok) {
       res = recordReplyApproval({
-        code: which.code, dirs, reply, sessionId: payload?.session_id, form: "skip", skip, readShown,
+        code: which.code, dirs, reply, sessionId: payload?.session_id, form: "skip", skip, readShown: readShownForSkip,
         readMark: () => replyMark(payload?.transcript_path, reply),
       });
     }

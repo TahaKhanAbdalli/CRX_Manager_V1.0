@@ -26,9 +26,12 @@ import {
   ArrowLeft,
   Clock,
   Lock,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Tabs from '../components/ui/Tabs';
+import AddCropProgramDialog from '../components/quotes/AddCropProgramDialog';
 import { LastChargedPricesCard } from '../components/quotes/LastChargedPrices';
 import PdfPagePreview from '../components/quotes/PdfPagePreview';
 import { useLastChargedPrices } from '../hooks/useLastChargedPrices';
@@ -55,6 +58,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useBelowCostApproval } from '../contexts/BelowCostApprovalContext';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { useLatestRef } from '../hooks/useLatestRef';
+import { useLoad } from '../hooks/useLoad';
 import { useSaveShortcut } from '../hooks/useSaveShortcut';
 import { sanitizeError, supabase, supabaseUntyped, assertRpcResult, checkMutationResult, hasRpcCode, rpcAuthErrorMessage, rpcCodeDetail, RpcErrorCodes } from '../lib/db';
 import {
@@ -69,11 +73,13 @@ import { getIdempotencyBindingRejection, getIdempotencyMismatchResult, isDefinit
 import { clearPendingRetry, loadPendingRetry, markPendingRetryForCheck, savePendingRetry, type PendingRetry } from '../lib/pendingRetry';
 import { logActivity } from '../lib/activityLogger';
 import { PRODUCT_COLUMNS, QUOTE_COLUMNS, QUOTE_ITEM_COLUMNS, fetchAdminCostFields, withAdminCost, withAdminCosts, withAdminNestedCosts } from '../lib/costFields';
-import { formatUSD, formatCents } from '../lib/money';
+import { formatUSD, formatCents, quantityTimesDollarsCents } from '../lib/money';
 import { formatMsrp } from '../lib/productMsrp';
 import BookingDrawLines, { type DrawRow } from '../components/quotes/BookingDrawLines';
+import RolloverClosePrompt from '../components/quotes/RolloverClosePrompt';
 import { BelowCostApprovalHandledError, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
-import { catalogPricePerAcre, computeQuoteTotals, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine, validateCommissionSplits } from '../lib/quoteCalc';
+import { catalogPricePerAcre, computeQuoteTotals, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine } from '../lib/quoteCalc';
+import { findQuoteSaveProblems, notSavedMessage, type SaveProblemTarget } from '../lib/quoteSaveCheck';
 import { buildCommissionSplitPatch, nextLoadedSplitSnapshot } from '../lib/commissionSplitConcurrency';
 import {
   buildRowVersionPatch,
@@ -93,10 +99,13 @@ import { computeSeason, seasonEndDate } from '../utils/season';
 import { loadQuoteValidDays, pickedExpiryStart, loadTimingWindows, timingWindowStart, type BookingTiming, type BookingConfidence, type TimingWindows } from '../lib/appSettingDefaults';
 import Select from '../components/ui/Select';
 import { downloadQuotePdf, generateQuotePdf } from '../lib/quotePdf';
+import { PER_ACRE_LAYOUT } from '../lib/quotePdfLayout';
 import { sendEmail, pdfToBase64, buildEmailHtml } from '../lib/emailService';
 import { escapeHtml } from '../lib/proofNotification';
 import { checkRUPCompliance } from '../lib/rupCompliance';
 import { preferredQuoteNotes } from '../lib/quoteNotes';
+import { assignQuoteProduct, rateSwitchNote } from '../lib/quoteProductLine';
+import { appendQuoteProgramSections, type QuoteProgramImportResult } from '../lib/quoteProgramImport';
 import { adaptQuoteVersionList, orderedQuoteVersionHistory, type QuoteVersionRow, type UnreadableQuoteVersion } from '../lib/quoteVersionAdapter';
 import { resendRequiredMessage, samePrice, sentItemsOf, sentLineState, unsentQuoteChange, type PriceLockLine, type QuotePriceChange } from '../lib/quotePriceLock';
 import Breadcrumbs from '../components/ui/Breadcrumbs';
@@ -107,7 +116,7 @@ import Switch from '../components/ui/Switch';
 import TransactionThread from '../components/ui/TransactionThread';
 import ActionMenu, { type ActionMenuItem } from '../components/ui/ActionMenu';
 import { useIsBelowXl, useIsPhone } from '../hooks/useIsPhone';
-import { lineNeedsRemoveConfirm, primaryAction, todaysPricesMessage } from '../lib/quoteBuilderView';
+import { lineNeedsRemoveConfirm, primaryAction, removeSectionMessage, sectionDrawnBlockReason, sectionNeedsRemoveConfirm, todaysPricesMessage } from '../lib/quoteBuilderView';
 import { formatChargedOn } from '../lib/lastChargedPrices';
 import { quoteBadgeVariant, quoteStatusLabel } from '../lib/quoteStatusLabel';
 import CommissionSplitEditor from '../components/ui/CommissionSplitEditor';
@@ -139,6 +148,10 @@ import type {
 } from '../types';
 import type { Json } from '../types/supabase';
 import { pairCompareLines } from '../lib/quoteCompare';
+import {
+  SECTION_NAME_SUGGESTIONS, appendSection, copyMessage, copySection, fillBlankAcres, fillHint, fillPreview, fillResult, lineIsComplete,
+  moveBlockedReason, moveSection, parseSectionAcres, passAcres, passLineCount, passPerAcre, passTotal,
+} from '../lib/quoteSectionPasses';
 
 interface LocalSection {
   _key: string;
@@ -172,6 +185,16 @@ const CONFIDENCE_LEVELS: { value: BookingConfidence | null; label: string; help:
   { value: null, label: 'Just quoting', help: 'Price only. Nothing is held or bought.' },
 ];
 const FIRM_DRAFT_HELP = 'Holds stock once this booking is sent. Nothing is held while it is a draft.';
+// PR 6 auto-save (#3285): Mason asked for every 30 seconds.
+const AUTO_SAVE_MS = 30_000;
+// What save_quote's reply writes back into the sections (ids, level baselines): not the rep's edits.
+const AUTO_SAVE_BOOKKEEPING = new Set(['id', 'confidence_loaded', 'confidence_set_at_switch_on']);
+// Matches no form, so the quote stays unsaved until the next save.
+const EDITED_DURING_AUTO_SAVE = JSON.stringify(['edited during auto-save']);
+const AUTO_SAVE_BUSY = 'An auto-save is finishing. Try again in a moment.';
+// A save clears each saved level's review tick, so the form it leaves matches the sent one either way.
+const matchesAutoSaved = (sent: string, now: string): boolean => now === sent
+  || now === JSON.stringify(JSON.parse(sent), (key, value) => (key === 'confidence_reviewed' ? undefined : value));
 const confidenceLevel = (value: BookingConfidence | null | undefined) =>
   CONFIDENCE_LEVELS.find((level) => level.value === (value ?? null)) ?? CONFIDENCE_LEVELS[2];
 const CONFIDENCE_BADGE: Record<string, 'success' | 'warning' | 'default'> = { firm: 'success', maybe: 'warning', quote: 'default' };
@@ -233,6 +256,8 @@ interface LocalItem {
   // The rep confirmed these flagged acres when saving: no longer highlighted. A later field change
   // or product change flags them again (Mason, 2026-11-27, #2713).
   acres_confirmed?: boolean;
+  // Shown under the rate after a switch to a different product, until the rep edits the rate. Not saved.
+  rate_note?: string;
   total_units_needed: number | null;
   unit_size: string | null;
   profit: number;
@@ -273,6 +298,19 @@ const NO_UNIT = '__none__';
 // Real box (no pseudo area) for links that sit next to each other, so hit areas can't overlap.
 const LINK_BOX = 'min-h-11 md:inline-flex md:min-h-10 md:items-center';
 const LINK_HIT = "relative min-h-11 md:min-h-0 after:absolute after:inset-x-0 after:top-1/2 after:h-10 after:-translate-y-1/2 after:content-['']";
+// A section's two notes: the PDF prints section_header_notes above its products, section_notes below.
+const SECTION_NOTE_FIELDS = ['section_header_notes', 'section_notes'] as const;
+type SectionNoteField = (typeof SECTION_NOTE_FIELDS)[number];
+// Product picker: rows shown per "Show more" press, and its category toggles.
+const PRODUCT_PICKER_PAGE = 50;
+const PRODUCT_CATEGORY_FILTERS = ['All', 'Herbicide', 'Fungicide', 'Insecticide', 'Adjuvant', 'Fertilizer', 'Seed treatment'] as const;
+type ProductCategoryFilter = typeof PRODUCT_CATEGORY_FILTERS[number];
+// Fertilizer covers Foliar, Liquid and Dry Water Soluble Fertilizer; the rest match exactly (any case).
+const matchesProductCategory = (category: string | null | undefined, filter: ProductCategoryFilter) => {
+  if (filter === 'All') return true;
+  const c = (category ?? '').trim().toLowerCase();
+  return filter === 'Fertilizer' ? c.includes('fertilizer') : c === filter.toLowerCase();
+};
 // Number boxes in the line table and cards: 44 px below 768 px, 40 px above.
 const LINE_INPUT = 'w-full min-w-0 h-11 md:h-10 px-2 rounded-lg border text-base md:text-sm text-right text-nav-dark tabular-nums focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green';
 // A number and its unit in one box: the input on the left, the unit on a cream strip on the right.
@@ -288,6 +326,16 @@ const UNIT_SELECT = 'w-auto! shrink-0 max-w-[60%] border-l border-gray-200 bg-cr
 // ProductOptionDetails shows, without their labels. Missing ones are left out.
 function productMetaLine(p: ProductOptionPresentationModel): string {
   return [p.sku, p.product_family?.name, productPackageText(p)].filter(Boolean).join(' · ');
+}
+
+/** What happened to a line's rate after a product switch (PR 8). Staff only. */
+function RateNote({ item, hidden }: { item: LocalItem; hidden: boolean }) {
+  const id = rateNoteId(item, hidden);
+  return id ? <p id={id} role="status" className="mt-1 text-xs text-amber-800">{item.rate_note}</p> : null;
+}
+/** The rate note's id while it shows, for the rate box's aria-describedby. */
+function rateNoteId(item: LocalItem, hidden: boolean): string | undefined {
+  return item.rate_note && !hidden ? `line-rate-note-${item._key}` : undefined;
 }
 
 /** A line's Acres box. Auto-filled acres stay highlighted, saying where they came from, until the
@@ -319,6 +367,53 @@ function LineAcres({ item, onAcres }: { item: LocalItem; onAcres: (acres: number
   );
 }
 
+/** A section note's box, drawn where its text prints. Clear empties it and keeps it open; Remove
+ *  closes it. An empty note saves as none either way. */
+function SectionNoteEditor({ id, where, value, disabled, onChange, onClear, onRemove }: {
+  id: string; where: 'above' | 'below'; value: string | null; disabled: boolean;
+  onChange: (value: string) => void; onClear: () => void; onRemove: () => void;
+}) {
+  const label = `Note printed ${where} this section`;
+  return (
+    <div className="px-3 md:px-4 pt-2 pb-1">
+      <div className="mb-1 flex flex-wrap items-center gap-x-3 text-xs text-secondary">
+        <span id={id}>{label}</span>
+        {where === 'above' && (
+          <HelpTip text="Prints above this section's products on the PDF. Use for delivery instructions like 'Apply before 10am' or 'Requires cool storage'." />
+        )}
+        <button
+          type="button"
+          onClick={() => { onClear(); document.getElementById(`${id}-input`)?.focus(); }}
+          disabled={disabled}
+          aria-label={`Clear the note printed ${where} this section`}
+          className={`${LINK_BOX} font-medium text-crx-green hover:underline`}
+        >
+          Clear
+        </button>
+        <button
+          type="button"
+          onClick={onRemove}
+          disabled={disabled}
+          aria-label={`Remove the note printed ${where} this section`}
+          className={`${LINK_BOX} font-medium text-crx-green hover:underline`}
+        >
+          Remove
+        </button>
+      </div>
+      <textarea
+        id={`${id}-input`}
+        value={value ?? ''}
+        onChange={(e) => onChange(e.target.value)}
+        disabled={disabled}
+        aria-labelledby={id}
+        rows={2}
+        placeholder={`Note for the grower, printed ${where} this section's products`}
+        className="w-full text-base md:text-sm border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green resize-y"
+      />
+    </div>
+  );
+}
+
 /** Each unchecked auto-filled line as "Product: N ac", so the rep sees what they approve (Sol round 9, #2713). */
 function uncheckedAcresLines(sections: LocalSection[]): string[] {
   const keys = uncheckedAcres(sections);
@@ -332,6 +427,11 @@ function uncheckedAcres(sections: LocalSection[]): Map<string, number | null> {
   return new Map(sections.flatMap((sec) => sec.items)
     .filter((i) => i.acres_prefill && !i.acres_confirmed && i.product_id && i.acres != null)
     .map((i) => [i._key, i.acres]));
+}
+
+// A line the database would refuse for a missing tier price (QUOTE_PRICE_MISSING): it shows the warning and hides the pass $/acre.
+function showsMissingTierPrice(item: LocalItem, prod: Product | undefined, tier: number): prod is Product {
+  return !!prod && item.price_override == null && !item.price_per_unit && isTierPriceMissing(prod, tier);
 }
 
 // The quote's totals: line sums, then rounded to the cent. The page's one totals rule.
@@ -546,6 +646,25 @@ export default function QuoteBuilder() {
 
   const [loading, setLoading] = useState(isEditing);
   const [saving, setSaving] = useState(false);
+  // PR 6 auto-save (#3285): one at a time, never with the form locked. A quiet refusal pauses it
+  // until the rep presses Save draft or opens another quote.
+  // The quote an auto-save is running for: it blocks only that quote's saves (keys and row versions are per quote).
+  const [autoSavingFor, setAutoSavingFor] = useState<string | null>(null);
+  const autoSaveInFlightRef = useRef<string | null>(null);
+  const autoSaving = autoSavingFor !== null && autoSavingFor === (id ?? null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const autoSavePausedRef = useRef(false);
+  // Why the last auto-save returned nothing: 'deferred' tries again next tick; anything else pauses it.
+  const autoSaveOutcomeRef = useRef<'deferred' | 'job' | 'refused'>('refused');
+  // Set each render: is an auto-save of this edit snapshot still due right now? Read just before sending.
+  // The edit snapshot on screen now, for the runner's own check when a save answers.
+  const autoSaveLatestEditRef = useRef('');
+  const autoSaveStillDueRef = useRef<(editAtTick: string) => boolean>(() => false);
+  const [autoSaveNote, setAutoSaveNote] = useState<{ kind: 'problems' | 'paused' | 'job' | 'reload' } | { kind: 'saved'; at: Date } | null>(null);
   // Kept locally rather than in generated DB types until post-apply regeneration.
   const quoteRowVersionRef = useRef<number | null>(null);
   // KI-190: the booking version the open Partial Order dialog was prepared from, read from the
@@ -636,7 +755,9 @@ export default function QuoteBuilder() {
   const customerIdRef = useLatestRef(customerId);
   // Whether a customer was picked since the open quote loaded (picking one and back still counts).
   const customerPickedSinceLoadRef = useRef(false);
-  const [tier, setTier] = useState(1);
+  const [{ tier, appliedTierCustomerId }, setPricingTier] = useState<{ tier: number; appliedTierCustomerId: string | null }>({
+    tier: 1, appliedTierCustomerId: null,
+  });
   // A tier other than the customer's assigned one is saved only once chosen on purpose (KI-105).
   const [tierChoice, setTierChoice] = useState('');
   // What the tier check (KI-105) depends on, as on screen now; Save compares it after its re-read.
@@ -645,6 +766,8 @@ export default function QuoteBuilder() {
   const keepTierChoiceForRef = useRef<string | null>(null);
   // The id a new quote's first save opens: the PDF layout picked in the preview carries over too.
   const keepPdfLayoutForRef = useRef<string | null>(null);
+  // A layout the rep picks while the saved layouts are still loading stays picked (Per Acre is listed at once).
+  const pdfLayoutPickedRef = useRef(false);
   useEffect(() => { tierInputsRef.current = `${customerId}|${tier}|${tierChoice}`; }, [customerId, tier, tierChoice]);
   // The expiry date the rep picked; null = season end (Mason 2026-10-26/27). The database
   // applies it at each send (20261029100000).
@@ -673,6 +796,13 @@ export default function QuoteBuilder() {
   const [timingWindows, setTimingWindows] = useState<TimingWindows | null>(null);
   // Section key -> the needed-by date a Timing pick filled this session, so it still counts as auto-filled on a later day.
   const autoFilledNeededBy = useRef<Map<string, string>>(new Map());
+  // E1 section Acres box (PR 7): its typed value per section key (never saved, not a quote change),
+  // and line key -> the acres it filled since the last save or reload, so filling again fixes a typo.
+  const [sectionAcresInput, setSectionAcresInput] = useState<Record<string, string>>({});
+  // State, not a ref, so the Fill hint renders from it; never on a line, saved, or in the unsaved check.
+  const [sectionAcresFilled, setSectionAcresFilled] = useState<ReadonlyMap<string, number>>(() => new Map());
+  // A duplicated or moved section: scroll to it and focus its name (a copy) or its card (a move) once it renders.
+  const focusSectionRef = useRef<{ key: string; target: 'name' | 'card' } | null>(null);
   useEffect(() => {
     let cancelled = false;
     void loadTimingWindows().then((w) => { if (!cancelled) setTimingWindows(w); });
@@ -685,6 +815,8 @@ export default function QuoteBuilder() {
   // changed it this session (see src/lib/commissionSplitConcurrency.ts).
   const loadedCommissionSplitRef = useRef<CommissionSplit | null>(null);
   const commissionSplitTouchedRef = useRef(false);
+  // Counts the rep's split edits, so a reply clears the touched flag only for the edit it carried (PR 6).
+  const commissionTouchSerialRef = useRef(0);
   // Where the split came from, or a pending choice to take the customer's (plan 2026-11-18); and the split the app
   // last put there. A split that differs from it was changed by hand, which a customer change must never overwrite
   // (a touch that leaves the same split is not a change: Taha's test, 18 Nov).
@@ -771,7 +903,18 @@ export default function QuoteBuilder() {
   const [isPlanned, setIsPlanned] = useState(false);
   const [wasPlanned, setWasPlanned] = useState(false);
 
-  const [sections, setSections] = useState<LocalSection[]>([makeEmptySection(1)]);
+  const [sections, setSections] = useState<LocalSection[]>(() => [makeEmptySection(1)]);
+  const [starterSectionKey, setStarterSectionKey] = useState<string | null>(() => sections[0]._key);
+  const setLoadedSections = useCallback((loaded: LocalSection[]) => {
+    const starter = loaded.length === 0 ? makeEmptySection(1) : null;
+    setStarterSectionKey(starter?._key ?? null);
+    setSections(starter ? [starter] : loaded);
+    // A (re)load starts the section Acres boxes empty, with no lines counted as filled by them.
+    setSectionAcresFilled(new Map());
+    setSectionAcresInput({});
+  }, []);
+  const [draftInstanceId, setDraftInstanceId] = useState(() => `new-quote-${nextKey()}`);
+  const [cropProgramOpening, setCropProgramOpening] = useState<{ key: string; quoteContext: string } | null>(null);
   // The chosen customer's row: from the picker, the ?customer_id= link, or the saved quote. The
   // picker searches the database, so no customer list is loaded.
   const [customerRow, setCustomerRow] = useState<QuoteCustomer | null>(null);
@@ -794,10 +937,15 @@ export default function QuoteBuilder() {
     itemKey: string;
   } | null>(null);
   const [productQuery, setProductQuery] = useState('');
+  const [productCategory, setProductCategory] = useState<ProductCategoryFilter>('All');
+  // How many picker rows show; any change of search, category, target or reopening starts again at 50.
+  const [productRowCount, setProductRowCount] = useState(PRODUCT_PICKER_PAGE);
+  const productListRef = useRef<HTMLDivElement>(null);
   const [keepProductPickerOpen, setKeepProductPickerOpen] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set());
   // Products tab: the line waiting on "Remove this line?", and which notes are open for editing.
   const [removeLineTarget, setRemoveLineTarget] = useState<{ sectionKey: string; itemKey: string } | null>(null);
+  const [removeSectionTarget, setRemoveSectionTarget] = useState<string | null>(null);
   const [openSectionNotes, setOpenSectionNotes] = useState<Set<string>>(new Set());
   const [editingLineNote, setEditingLineNote] = useState<string | null>(null);
   const [rupWarnings, setRupWarnings] = useState<string[]>([]);
@@ -900,10 +1048,16 @@ export default function QuoteBuilder() {
 
   // Quote template state
   const [quoteTemplates, setQuoteTemplates] = useState<QuoteTemplate[]>([]);
+  const [creatingFromTemplate, setCreatingFromTemplate] = useState(false);
+  // The customer is kept with the pick: the dialog must never create a draft for another quote's customer.
+  const [templateToConfirm, setTemplateToConfirm] = useState<{ templateId: string; customerId: string } | null>(null);
   const [showSaveTemplateModal, setShowSaveTemplateModal] = useState(false);
   const [templateName, setTemplateName] = useState('');
   const [templateDescription, setTemplateDescription] = useState('');
   const [showRolloverModal, setShowRolloverModal] = useState(false);
+  // Counts each opening of the Roll over dialog, and each route change (a visit can carry the open dialog): a reply
+  // closes only the opening and visit it was sent from (Sol r1-r4 MED).
+  const rolloverOpeningRef = useRef(0);
   const [rolloverSeason, setRolloverSeason] = useState(() => computeSeason() + 1);
   const isPhone = useIsPhone();
   // The line table needs 1280 px (at 1024 with the sidebar open its number boxes cut values off); below that each line is a card.
@@ -993,6 +1147,7 @@ export default function QuoteBuilder() {
   const routeQuoteIdRef = useRef<string | null>(id ?? null);
   useLayoutEffect(() => {
     routeQuoteIdRef.current = id ?? null;
+    rolloverOpeningRef.current += 1;
   }, [id]);
   // Set right before a navigate() that follows a committed save, so the router's
   // stale "dirty" check cannot show a false Unsaved Changes prompt (see useUnsavedChanges).
@@ -1064,15 +1219,38 @@ export default function QuoteBuilder() {
   // The form compared as one value, so an edit typed back to what was saved makes the quote clean
   // again (Save turns off, no "Unsaved changes") instead of staying changed.
   const formSnapshot = useMemo(
-    () => JSON.stringify([customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned]),
+    // rate_note is a screen hint, not part of the quote.
+    () => JSON.stringify([customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned],
+      (key, value) => (key === 'rate_note' ? undefined : value)),
     [customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned],
   );
   const cleanSnapshotRef = useRef('');
+  // The form without what a save itself writes back (section ids, booking-level baselines), so an
+  // auto-save can tell the rep's edits typed while it ran from its own bookkeeping.
+  const editSnapshot = useMemo(
+    // A save writes "not reviewed" as false where it was unset: the same to the rep, so the same here.
+    () => JSON.stringify(JSON.parse(formSnapshot), (key, value) => (AUTO_SAVE_BOOKKEEPING.has(key)
+      || (key === 'confidence_reviewed' && value !== true) ? undefined : value)),
+    [formSnapshot],
+  );
+  // The edit snapshot an auto-save sent, set when it commits; the quote turns clean only if the form still matches.
+  const autoSaveSentRef = useRef<string | null>(null);
+  // The same while it is in flight: a form typed back to the old saved one must not turn clean meanwhile.
+  const autoSaveInFlightEditRef = useRef<string | null>(null);
 
   // Whatever is on screen when the quote turns clean (loaded, saved, reverted) is "no changes".
   // Declared before the check below so it runs first in the same commit.
   useEffect(() => {
-    if (!isDirty) cleanSnapshotRef.current = formSnapshot;
+    if (isDirty) return;
+    const sent = autoSaveSentRef.current ?? autoSaveInFlightEditRef.current;
+    autoSaveSentRef.current = null;
+    if (sent !== null && !matchesAutoSaved(sent, editSnapshot)) {
+      // Typed while the auto-save ran: not saved yet, even if typed back to the old saved form.
+      cleanSnapshotRef.current = EDITED_DURING_AUTO_SAVE;
+      setIsDirty(true);
+      return;
+    }
+    cleanSnapshotRef.current = formSnapshot;
   // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the quote turns clean, not on every edit
   }, [isDirty]);
 
@@ -1130,6 +1308,15 @@ export default function QuoteBuilder() {
     })();
     return () => { cancelled = true; };
   }, [isEditing, quoteId, currentStatus, bookingSettlementAttempt]);
+  // #3662: each drawn product with its name and unit, once per balance read (Remove section reads it per section).
+  const drawnProducts = useMemo(() => {
+    if (!bookingSettlement?.lines) return null;
+    const catalog = new Map(products.map((prod) => [prod.id, prod]));
+    return bookingSettlement.lines.map((line) => {
+      const product = catalog.get(line.product_id);
+      return { product_id: line.product_id, name: product?.product_name || line.product_name || 'Unknown product', unit: product?.inventory_unit ?? null, drawn: Number(line.drawn_qty) || 0 };
+    });
+  }, [bookingSettlement, products]);
 
   // Item 11 (Mason 2026-10-26): a rep is told when a line's cost has gone up since it was quoted,
   // as yes/no flags only (20261030090000); admins see the costs themselves (QuoteLineCost).
@@ -1155,8 +1342,9 @@ export default function QuoteBuilder() {
 
   // Only the newest read may set the display: an older one (another booking, or before a save) is dropped.
   const plannedHoldsReadRef = useRef(0);
-  const shownQuoteIdRef = useRef<string | null>(null);
-  useLayoutEffect(() => { shownQuoteIdRef.current = quoteId; }, [quoteId]);
+  // undefined once this page is left, so a late answer can tell (Luna on KI-193, LOW).
+  const shownQuoteIdRef = useRef<string | null | undefined>(null);
+  useLayoutEffect(() => { shownQuoteIdRef.current = quoteId; return () => { shownQuoteIdRef.current = undefined; }; }, [quoteId]);
   const loadActivePlannedHolds = useCallback(async (targetQuoteId: string) => {
     // A late read for a booking no longer on screen (a save that finished after another booking
     // opened) neither starts nor cancels the shown booking's read.
@@ -1494,12 +1682,15 @@ export default function QuoteBuilder() {
 
     const initialRowVersion = readRowVersion((quoteRes.data as Quote & { row_version?: unknown }).row_version);
     const [sectionsRes, itemsRes] = await Promise.all([
-      supabase.from('quote_sections').select('*').eq('quote_id', quoteId).order('sort_order'),
+      // Ties in sort_order fall back to id, the order save_quote reads as "above" for a live job's section.
+      supabase.from('quote_sections').select('*').eq('quote_id', quoteId).order('sort_order').order('id'),
       supabase
         .from('quote_items')
         .select(`${QUOTE_ITEM_COLUMNS}, product:products(${PRODUCT_COLUMNS}, product_family:product_families(name))`)
         .eq('quote_id', quoteId)
-        .order('sort_order'),
+        // Tied lines show in the order a draw takes them (save_quote: sort_order, then id).
+        .order('sort_order')
+        .order('id'),
     ]);
     if (mustNotInstall()) return false;
 
@@ -1648,7 +1839,7 @@ export default function QuoteBuilder() {
     setCustomerLoadError(q.customer_id && !loadedCustomer
       ? "This quote's customer could not be loaded. Refresh the page before saving."
       : null);
-    setTier(q.tier);
+    setPricingTier({ tier: q.tier, appliedTierCustomerId: loadedCustomer?.id === q.customer_id ? q.customer_id : null });
     pickedBeforeValidDaysRef.current = false;
     setChosenExpiryDate(q.chosen_expiry_date ?? null);
     setHeaderNotes(q.header_notes || '');
@@ -1668,7 +1859,7 @@ export default function QuoteBuilder() {
         .map((item) => [item._key, { id: item.id as string, productId: item.product_id, price: item.price_per_unit }]),
     );
     setSavedLineIdByKey(new Map(savedLineIdsRef.current));
-    setSections(localSections.length > 0 ? localSections : [makeEmptySection(1)]);
+    setLoadedSections(localSections);
 
     // U13 (#111): which sections already have a job scheduled from them, so the
     // badge renders and the "Schedule Job" button hides on load (not just after
@@ -1718,7 +1909,7 @@ export default function QuoteBuilder() {
     const loadGeneration = ++initialLoadGenerationRef.current;
     setInstalledLoadGeneration(loadGeneration);
     return true;
-  }, [toast, navigate, resetSaveQuoteKeyFor, isAdmin, refreshPriceChanges]);
+  }, [toast, navigate, resetSaveQuoteKeyFor, isAdmin, refreshPriceChanges, setLoadedSections]);
 
   const reloadAfterStaleSave = useCallback(async () => {
     if (!quoteId) return false;
@@ -1807,6 +1998,7 @@ export default function QuoteBuilder() {
     // Saving a new quote from the preview opens its saved page; the layout the rep picked stays.
     const keepPdfLayout = !!id && keepPdfLayoutForRef.current === id;
     keepPdfLayoutForRef.current = null;
+    pdfLayoutPickedRef.current = false;
     // Fetch PDF templates (non-critical, inline to avoid TDZ issue with useCallback ordering)
     supabase.from('quote_pdf_templates').select('*').order('is_default', { ascending: false })
       .then(({ data }) => {
@@ -1815,7 +2007,7 @@ export default function QuoteBuilder() {
           setPdfTemplates(templates);
           const defaultTemplate = templates.find((t) => t.is_default);
           if (defaultTemplate) {
-            setSelectedTemplateId((current) => (keepPdfLayout && current && templates.some((t) => t.id === current)
+            setSelectedTemplateId((current) => ((keepPdfLayout || pdfLayoutPickedRef.current) && current && (current === PER_ACRE_LAYOUT.id || templates.some((t) => t.id === current))
               ? current : defaultTemplate.id));
           }
         }
@@ -1841,6 +2033,7 @@ export default function QuoteBuilder() {
       fetchQuote(id);
     } else if (!newQuoteNumberRequestedRef.current) {
       newQuoteNumberRequestedRef.current = true;
+      setDraftInstanceId(`new-quote-${nextKey()}`);
       generateQuoteNumber().then(() => {
         // Allow a tick for state to settle before tracking changes
         setTimeout(() => { initialLoadDone.current = true; }, 0);
@@ -1850,6 +2043,7 @@ export default function QuoteBuilder() {
   }, [id, fetchQuote, fetchReferenceData, isEditing]);
 
   const selectedCustomer = customerRow && customerRow.id === customerId ? customerRow : undefined;
+  const tierApplied = !!selectedCustomer && appliedTierCustomerId === customerId;
   const assignedTier = selectedCustomer?.assigned_tier ?? null;
   const tierMismatch = assignedTier != null && tier !== assignedTier;
   const tierChosen = tierMismatch && tierChoice === tierChoiceKey(id, customerId, tier, assignedTier);
@@ -1882,6 +2076,7 @@ export default function QuoteBuilder() {
     putSplit(theirs ?? NEW_QUOTE_SPLIT);
     autoSplitRef.current = theirs ?? NEW_QUOTE_SPLIT;
     commissionSplitTouchedRef.current = true;
+    commissionTouchSerialRef.current += 1;
     setSplitNote(theirs ? { kind: 'from', customer: cust.farm_name, split: theirs }
       : { kind: 'none', customer: cust.farm_name, unusable: cust.default_commission_split != null }); // Sol LOW
   };
@@ -1900,6 +2095,7 @@ export default function QuoteBuilder() {
       // Clearing is the first half of a change: flag now, so clear-then-pick cannot skip the check (Sol round 10).
       if (customerId) setSections((prev) => prev.map(flagCustomerAcres));
       setCustomerId('');
+      setPricingTier((prev) => ({ ...prev, appliedTierCustomerId: null }));
       setSplitNote(null);
       // A new quote's split that only came from that customer goes with them; a split changed by hand stays. With
       // no customer the blank row is what counts as untouched, so typing their old split back counts as typed (Sol MEDs).
@@ -1916,7 +2112,7 @@ export default function QuoteBuilder() {
     setCustomerId(cust.id);
     setCustomerRow(cust);
     setCustomerLoadError(null);
-    setTier(cust.assigned_tier);
+    setPricingTier({ tier: cust.assigned_tier, appliedTierCustomerId: cust.id });
     applyCustomerSplit(cust);
     recalcAllForTier(cust.assigned_tier);
     // A section's field must belong to the quote's customer: clear any that does not. A saved
@@ -2079,7 +2275,7 @@ export default function QuoteBuilder() {
       toast('error', 'Products are still loading. Try again in a moment.');
       return;
     }
-    setTier(t);
+    setPricingTier((prev) => ({ ...prev, tier: t }));
     const undo = useTierUndoRef.current;
     useTierUndoRef.current = new Map();
     if (!toAssigned || !priceLocked) {
@@ -2210,20 +2406,19 @@ export default function QuoteBuilder() {
 
           return {
             ...section,
-            items: section.items
-              .filter((item) => item._key !== itemKey)
-              .map((item, index) => ({ ...item, sort_order: index + 1 })),
+            // Survivors keep their positions: renumbering would change which sent price a draw uses (Codex, PR 7).
+            items: section.items.filter((item) => item._key !== itemKey),
           };
         })
       );
     }
     setProductSearchOpen(null);
     setProductQuery('');
+    setProductCategory('All');
     setKeepProductPickerOpen(false);
   };
 
   const assignProduct = (sectionKey: string, itemKey: string, product: Product) => {
-    const pricePerUnit = getTierPrice(product, tier);
     setSections((prev) =>
       prev.map((sec) => {
         if (sec._key !== sectionKey) return sec;
@@ -2231,30 +2426,37 @@ export default function QuoteBuilder() {
           ...sec,
           items: sec.items.map((item) => {
             if (item._key !== itemKey) return item;
+            const assigned = assignQuoteProduct(item, product, tier);
+            const switched = !!item.product_id && item.product_id !== product.id;
             const updated: LocalItem = {
-              ...item,
+              ...assigned,
               // A new product's acres are checked again: the old product's check does not carry over (Sol, #2713).
               acres_confirmed: undefined,
-              acres_prefill: item.product_id && item.product_id !== product.id && (item.acres ?? 0) > 0
+              acres_prefill: switched && (item.acres ?? 0) > 0
                 ? (item.acres_prefill ?? 'product_changed') : item.acres_prefill,
-              product_id: product.id,
-              product,
-              notes: preferredQuoteNotes(product),
-              price_per_unit: pricePerUnit,
-              price_override: null,
-              current_cost: product.current_cost || 0,
-              suggested_rate: product.suggested_rate || null,
-              actual_rate: product.rate_per_acre ?? item.actual_rate ?? null,
-              rate_unit: product.product_form === 'seed' || product.product_form === 'each'
-                ? product.inventory_unit : product.rate_unit || null,
-              unit_size: product.inventory_unit || product.unit_size || null,
-              price_unit: product.inventory_unit || null,
+              rate_note: switched ? rateSwitchNote(item, assigned, item.calc_mode === 'units_direct') : item.rate_note,
             };
             return recalcItem(updated, tier);
           }),
         };
       })
     );
+  };
+
+  const pickQuoteProduct = (product: Product) => {
+    if (!productSearchOpen) return;
+    const { sectionKey, itemKey } = productSearchOpen;
+    const currentProductId = sections
+      .find((sec) => sec._key === sectionKey)?.items
+      .find((item) => item._key === itemKey)?.product_id;
+    if (currentProductId !== product.id) {
+      if (currentProductId) {
+        savedLineIdsRef.current.delete(itemKey);
+        switchedLineKeysRef.current.add(itemKey);
+      }
+      assignProduct(sectionKey, itemKey, product);
+    }
+
     if (keepProductPickerOpen) {
       const nextItemKey = addItem(sectionKey);
       setProductSearchOpen({ sectionKey, itemKey: nextItemKey });
@@ -2265,14 +2467,140 @@ export default function QuoteBuilder() {
   };
 
   const addSection = () => {
-    setSections((prev) => [...prev, makeEmptySection(prev.length + 1)]);
+    if (passLockReason) return;
+    setSections((prev) => appendSection(prev, makeEmptySection(prev.length + 1)));
+  };
+
+  // A job scheduled from a saved section and not cancelled freezes its place, field, date and lines.
+  const hasLiveJob = (sec: LocalSection) => Boolean(sec.id && sectionJobs[sec.id] && sectionJobs[sec.id].status !== 'cancelled');
+
+  // E2 Duplicate (PR 7): a clean copy at Just quoting, appended last and priced like newly picked
+  // lines (today's tier price and cost). Nothing reaches the server until Save.
+  const duplicateSection = (key: string) => {
+    if (!referenceDataReady) {
+      toast('error', 'Products are still loading. Try again in a moment.');
+      return;
+    }
+    const source = sections.find((sec) => sec._key === key);
+    if (passLockReason || !source) return;
+    // Products turned off since the quote was built are left out: the server refuses to save them.
+    const catalog = new Map(products.map((prod) => [prod.id, prod]));
+    const kept = { ...source, items: source.items.filter((item) => !item.product_id || catalog.has(item.product_id)) };
+    // Lines, not products: two lines of one turned-off product are two left out.
+    const leftOut = source.items.length - kept.items.length;
+    const copied = copySection<LocalItem, LocalSection>(kept, nextKey);
+    // Priced like a newly picked line: today's catalog product, and its own price unit (a kept
+    // "/ Qt" label on a per-gallon catalog price would print the wrong unit, Sol).
+    const copy: LocalSection = { ...copied, items: copied.items.map((item) => {
+      const product = (item.product_id && catalog.get(item.product_id)) || item.product;
+      return recalcItem({ ...item, price_unit: product?.inventory_unit || null, product }, tier);
+    }) };
+    // A needed-by date the Timing pick filled still follows the copy's timing.
+    const autoFilled = autoFilledNeededBy.current.get(key);
+    if (autoFilled && autoFilled === source.needed_by_date) autoFilledNeededBy.current.set(copy._key, autoFilled);
+    focusSectionRef.current = { key: copy._key, target: 'name' };
+    setSections((prev) => appendSection(prev, copy));
+    // The copy keeps the source's product lines in order, so line i pairs with line i.
+    const sourceLines = kept.items.filter((item) => !!item.product_id);
+    const changed = copy.items
+      .filter((item, i) => quantityTimesDollarsCents(1, item.price_per_unit) !== quantityTimesDollarsCents(1, sourceLines[i].price_per_unit))
+      .length;
+    // With every product left out the copy is empty; Save refuses an empty section, so the rep adds one.
+    const message = copyMessage(copy.section_name, copy.items.length, changed, leftOut);
+    toast(message.tone, message.text);
+  };
+
+  const moveSectionBy = (key: string, direction: 'up' | 'down') => {
+    const sec = sections.find((s) => s._key === key);
+    if (passLockReason || !sec || moveBlockedReason(sections, key, direction, hasLiveJob, priceLocked)) return;
+    setSections((prev) => (moveBlockedReason(prev, key, direction, hasLiveJob, priceLocked) ? prev : moveSection(prev, key, direction)));
+    // Follow the moved section so the rep (and keyboard focus) keeps their place.
+    focusSectionRef.current = { key, target: 'card' };
+    toast('success', `Moved ${sec.section_name || 'the section'} ${direction}`);
+  };
+
+  // E1 "Fill blank lines" (PR 7): the section box's acres on product lines with blank or 0 acres.
+  const fillSectionAcres = (key: string) => {
+    if (!referenceDataReady) {
+      toast('error', 'Products are still loading. Try again in a moment.');
+      return;
+    }
+    const acres = parseSectionAcres(sectionAcresInput[key] ?? '');
+    const sec = sections.find((s) => s._key === key);
+    if (passLockReason || !sec || hasLiveJob(sec)) return;
+    if (acres == null) {
+      toast('info', 'Type acres above 0.');
+      return;
+    }
+    // The hint and the action read the same lines through the same rule (fillKind).
+    const boxFilled = sectionAcresFilled;
+    const preview = fillPreview(sec.items, boxFilled);
+    const { changed } = fillBlankAcres(sec.items, acres, boxFilled);
+    setSectionAcresFilled((prev) => {
+      const next = new Map(prev);
+      changed.forEach((itemKey) => next.set(itemKey, acres));
+      return next;
+    });
+    setSections((prev) => prev.map((s) => {
+      if (s._key !== key) return s;
+      const filled = fillBlankAcres(s.items, acres, boxFilled);
+      const repriced = new Set(filled.changed);
+      return { ...s, items: filled.items.map((item) => (repriced.has(item._key) ? recalcItem(item, tier) : item)) };
+    }));
+    setSectionAcresInput((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    toast(changed.length > 0 ? 'success' : 'info', fillResult(preview.blank, preview.refill));
+    // The cleared box disables Fill; keep keyboard focus in the box.
+    document.getElementById(`section-acres-${key}`)?.focus();
   };
 
   const removeSection = (key: string) => {
-    setSections((prev) => {
-      const filtered = prev.filter((s) => s._key !== key);
-      return filtered.map((s, i) => ({ ...s, sort_order: i + 1 }));
+    // Survivors keep their positions: on a sent quote two passes may share one, and renumbering
+    // them would change which sent price a draw that names no line uses (Codex, PR 7).
+    setSections((prev) => prev.filter((s) => s._key !== key));
+  };
+
+  // B3 (PR 1): the section locks Duplicate and Move use, then any job, cancelled too: save_quote refuses dropping its
+  // section (SECTION_HAS_JOB). #3662: then a booked product the other sections no longer cover (BOOKING_OVERDRAWN).
+  // Until the booking balance loads (or if it fails), Save's own refusal is the backstop.
+  const removeSectionLines = (sec: LocalSection) => sec.items.map((item) => ({ product_id: item.product_id || null, units: item.total_units_needed }));
+  const removeSectionBlockedReason = (sec: LocalSection) => {
+    const job = sec.id ? sectionJobs[sec.id] : undefined;
+    if (passLockReason) return passLockReason;
+    if (job) return `Job ${job.job_number} was scheduled from this section, so it stays on this quote.`;
+    if (!isEditing || !(currentStatus === 'sent' || currentStatus === 'revised') || !drawnProducts) return null;
+    return sectionDrawnBlockReason({
+      section: removeSectionLines(sec),
+      others: sections.filter((other) => other._key !== sec._key).flatMap(removeSectionLines),
+      // A product deactivated since is missing from the active catalog; the section's own line still carries its unit.
+      drawn: drawnProducts.map((d) => (d.unit ? d : { ...d, unit: sec.items.find((item) => item.product_id === d.product_id)?.product?.inventory_unit ?? null })),
     });
+  };
+  // A new, untouched section goes at once; the menu shows "Remove section…" exactly when an allowed removal asks.
+  const removeSectionAsks = (sec: LocalSection) => sectionNeedsRemoveConfirm({
+    saved: !!sec.id,
+    name: sec.section_name,
+    anyLineNeedsConfirm: sec.items.some((item) => lineNeedsRemoveConfirm({ product_id: item.product_id || null, units_needed: item.total_units_needed, edited: hasUserEnteredItemValues(item) })),
+    notes: [sec.section_notes, sec.section_header_notes],
+    fieldId: sec.field_id,
+    neededBy: sec.needed_by_date,
+    timing: sec.timing ?? null,
+    confidence: sec.confidence ?? null,
+  });
+  const requestRemoveSection = (sec: LocalSection) => {
+    if (removeSectionBlockedReason(sec)) return;
+    if (removeSectionAsks(sec)) setRemoveSectionTarget(sec._key);
+    else removeSectionKeepFocus(sec._key);
+  };
+  // The menu button that removed it goes with the section: keep keyboard focus on a neighbour (Luna, PR 1).
+  const removeSectionKeepFocus = (key: string) => {
+    const at = sections.findIndex((sec) => sec._key === key);
+    const neighbour = sections[at + 1] ?? sections[at - 1];
+    removeSection(key);
+    if (neighbour) requestAnimationFrame(() => document.getElementById(`quote-section-${neighbour._key}`)?.focus());
   };
 
   const updateSectionName = (key: string, name: string) => {
@@ -2381,7 +2709,8 @@ export default function QuoteBuilder() {
     setSections((prev) =>
       prev.map((sec) => {
         if (sec._key !== sectionKey) return sec;
-        newItem.sort_order = sec.items.length + 1;
+        // After the highest position: removals leave gaps, so the count could repeat a kept line's.
+        newItem.sort_order = sec.items.reduce((max, item) => Math.max(max, item.sort_order), 0) + 1;
         return { ...sec, items: [...sec.items, { ...newItem, ...prefilledAcres(sec) }] };
       })
     );
@@ -2414,11 +2743,8 @@ export default function QuoteBuilder() {
     setSections((prev) =>
       prev.map((sec) => {
         if (sec._key !== sectionKey) return sec;
-        const filtered = sec.items.filter((i) => i._key !== itemKey);
-        return {
-          ...sec,
-          items: filtered.map((i, idx) => ({ ...i, sort_order: idx + 1 })),
-        };
+        // Survivors keep their positions (see removeSection).
+        return { ...sec, items: sec.items.filter((i) => i._key !== itemKey) };
       })
     );
   };
@@ -2532,7 +2858,49 @@ export default function QuoteBuilder() {
       ? { ...i, acres_confirmed: true } : i)),
   })));
 
-  const saveQuote = async (newStatus?: QuoteStatus): Promise<string | null> => {
+  // The problem list the last refused Save opened. Recomputed as the rep types; it closes once clear.
+  const [saveProblemsFor, setSaveProblemsFor] = useState<string | null>(null);
+  const saveProblemsScope = `${id ?? ''}|${quoteId ?? ''}`;
+  const saveProblemsNow = () => findQuoteSaveProblems({
+    customerId,
+    customerLoadError,
+    commissionSplits: commissionSplit.splits,
+    sections,
+    productName: (item) => (item.product || products.find((p) => p.id === item.product_id))?.product_name,
+  });
+  const saveProblems = saveProblemsFor === saveProblemsScope ? saveProblemsNow() : [];
+  if (saveProblemsFor !== null && saveProblems.length === 0) setSaveProblemsFor(null);
+
+  const jumpTargetRef = useRef<SaveProblemTarget | null>(null);
+  const [jumpCount, setJumpCount] = useState(0);
+  const goToProblem = (target: SaveProblemTarget) => {
+    jumpTargetRef.current = target;
+    // Save can be pressed inside a pop-up: close it, or the list and the box stay hidden behind it.
+    setShowPreviewModal(false);
+    setPreviewPdfBlob(null);
+    setConfirmConvertOpen(false);
+    setConfirmBookAsOrderOpen(false);
+    setDuplicateOrderConfirmOpen(false);
+    if (target.kind === 'section' || target.kind === 'line') {
+      setActiveTab('products');
+      setCollapsedSections((prev) => {
+        const next = new Set(prev);
+        next.delete(target.sectionKey);
+        return next;
+      });
+    }
+    setJumpCount((n) => n + 1);
+  };
+
+  // `auto` (PR 6): the auto-save. Same request and checks, but it never asks, jumps or toasts; a
+  // refusal just returns null (the caller pauses auto-save). A committed save's reprice warning still shows.
+  const saveQuote = async (newStatus?: QuoteStatus, auto = false): Promise<string | null> => {
+    // One save at a time on the one retry key and row version.
+    if (!auto && autoSaveInFlightRef.current !== null && autoSaveInFlightRef.current === id) {
+      toast('warning', AUTO_SAVE_BUSY);
+      return null;
+    }
+    const say: typeof toast = auto ? () => {} : toast;
     // Fail closed when the loaded quote is not the quote the URL names. The
     // skeleton normally hides the form for the whole transition, but a load that
     // ERRORS clears `loading` while deliberately keeping the previous quote's
@@ -2543,110 +2911,54 @@ export default function QuoteBuilder() {
     // A first load that failed leaves `quoteId` equal to the URL's id over an empty
     // form; saving that would replace the real quote's lines (To-Do 10.5).
     if (isEditing && (quoteId !== id || installedQuoteId !== id)) {
-      toast('error', 'This quote has not finished loading. Refresh the page before saving so your changes go to the right quote.');
+      say('error', 'This quote has not finished loading. Refresh the page before saving so your changes go to the right quote.');
       return null;
     }
     if (draftEditLocked) {
-      toast('error', DRAFT_EDIT_PERMISSION_MESSAGE);
-      return null;
-    }
-    if (!customerId) {
-      toast('error', customerLoadError ?? 'Please select a customer');
+      say('error', DRAFT_EDIT_PERMISSION_MESSAGE);
       return null;
     }
     // Never save a quote whose customer, section fields or product list did not load.
-    if (!selectedCustomer) {
-      toast('error', customerLoadError ?? 'The selected customer could not be loaded. Choose the customer again before saving.');
+    if (customerId && !selectedCustomer) {
+      say('error', customerLoadError ?? 'The selected customer could not be loaded. Choose the customer again before saving.');
       return null;
     }
     if (unresolvedFieldIds.length > 0) {
-      toast('error', fieldLoadError ?? 'The fields on this quote are still loading. Try again in a moment.');
+      say('error', fieldLoadError ?? 'The fields on this quote are still loading. Try again in a moment.');
       return null;
     }
     if (productsLoadFailed) {
-      toast('error', 'Products failed to load. Refresh the page before saving this quote.');
+      say('error', 'Products failed to load. Refresh the page before saving this quote.');
       return null;
     }
     if (!referenceDataReady) {
-      toast('error', 'Products are still loading. Try again in a moment.');
+      say('error', 'Products are still loading. Try again in a moment.');
       return null;
     }
     if (!quoteNumber) {
       if (quoteNumberLoading) {
-        toast('error', 'The quote number is still loading. Please wait a moment and try again.');
+        say('error', 'The quote number is still loading. Please wait a moment and try again.');
       } else {
-        toast('error', `A quote number could not be confirmed. ${isEditing ? 'Please refresh and try again.' : 'Use Retry quote number to try again.'}`);
+        say('error', `A quote number could not be confirmed. ${isEditing ? 'Please refresh and try again.' : 'Use Retry quote number to try again.'}`);
       }
       return null;
     }
     if (!profile) return null;
+    // Every plain form problem at once (PR 5, E4), before any confirmation question.
+    const problems = saveProblemsNow();
+    if (problems.length > 0) {
+      if (auto) return null;
+      setSaveProblemsFor(saveProblemsScope);
+      say('error', notSavedMessage(problems.length));
+      goToProblem(problems[0].target);
+      return null;
+    }
+    // Only a missing customer makes this null, and that is listed above; this narrows the type.
+    if (!selectedCustomer) return null;
+    if (!auto) setSaveProblemsFor(null);
     const checkedAcres = uncheckedAcres(sections);
-    if (!(await confirmAutoAcres())) return null;
-
-    // Validation: warn about empty sections
-    const emptySections = sections.filter((sec) => sec.items.length === 0 || sec.items.every((i) => !i.product_id));
-    if (emptySections.length > 0) {
-      toast('error', `Section "${emptySections[0].section_name}" has no products. Add items or remove the section.`);
-      return null;
-    }
-
-    // Validation: warn about items with zero quantity or price
-    for (const sec of sections) {
-      for (const item of sec.items) {
-        if (!item.product_id) continue;
-        // In units_direct mode, only total_units_needed is required
-        if (item.calc_mode === 'units_direct') {
-          if ((item.total_units_needed ?? 0) <= 0) {
-            const prod = item.product || products.find((p) => p.id === item.product_id);
-            toast('error', `"${prod?.product_name || 'An item'}" in "${sec.section_name}" has no units needed set.`);
-            return null;
-          }
-          continue;
-        }
-        // rate_acres mode: both rate and acres are required
-        if ((item.acres ?? 0) === 0 && (item.actual_rate ?? 0) === 0) {
-          const prod = item.product || products.find((p) => p.id === item.product_id);
-          toast('error', `"${prod?.product_name || 'An item'}" in "${sec.section_name}" has no rate or acres set.`);
-          return null;
-        }
-      }
-    }
-
-    // S2-1: Validate rate_unit is set for all items with a rate (rate_acres mode only)
-    for (const sec of sections) {
-      for (const item of sec.items) {
-        if (!item.product_id || item.calc_mode === 'units_direct') continue;
-        if ((item.actual_rate ?? 0) > 0 && !item.rate_unit) {
-          toast('error', 'Please select a rate unit for all items with a rate');
-          return null;
-        }
-      }
-    }
-
-    // S2-2: Validate rate and acres are both set when either is provided (rate_acres mode only)
-    for (const sec of sections) {
-      for (const item of sec.items) {
-        if (!item.product_id || item.calc_mode === 'units_direct') continue;
-        const hasRate = (item.actual_rate ?? 0) > 0;
-        const hasAcres = (item.acres ?? 0) > 0;
-        if (hasRate && !hasAcres) {
-          const prod = item.product || products.find((p) => p.id === item.product_id);
-          toast('error', `"${prod?.product_name || 'An item'}" in "${sec.section_name}" has a rate but no acres. Both are required.`);
-          return null;
-        }
-        if (hasAcres && !hasRate) {
-          const prod = item.product || products.find((p) => p.id === item.product_id);
-          toast('error', `"${prod?.product_name || 'An item'}" in "${sec.section_name}" has acres but no rate. Both are required.`);
-          return null;
-        }
-      }
-    }
-
-    const commissionSplitError = validateCommissionSplits(commissionSplit.splits);
-    if (commissionSplitError) {
-      toast('error', commissionSplitError);
-      return null;
-    }
+    // The acres check is a question, so only a pressed Save asks it.
+    if (auto ? checkedAcres.size > 0 : !(await confirmAutoAcres())) return null;
 
     if (priceLocked) {
       const unconfirmed = sections.flatMap((sec) => sec.items).find((item) => {
@@ -2654,7 +2966,7 @@ export default function QuoteBuilder() {
         return raise && item.grower_confirmed_cents !== raise.toCents;
       });
       if (unconfirmed) {
-        toast('error', 'A booked price went up. Tick "Grower agreed" under that price once the grower has agreed, then save.');
+        say('error', 'A booked price went up. Tick "Grower agreed" under that price once the grower has agreed, then save.');
         return null;
       }
     }
@@ -2673,11 +2985,12 @@ export default function QuoteBuilder() {
     if (routeQuoteIdRef.current !== routeAtTierRead || quoteLoadSerialRef.current !== loadAtTierRead) return null;
     // The tier, customer or tick changed during the read: this save would send the old ones (Luna, #1605).
     if (tierInputsRef.current !== `${customerId}|${tier}|${tierChoice}`) {
-      toast('error', 'The price tier or customer changed while saving. Save again.');
+      if (auto) autoSaveOutcomeRef.current = 'deferred';
+      say('error', 'The price tier or customer changed while saving. Save again.');
       return null;
     }
     if (currentAssignedTier === null) {
-      toast('error', "The customer's price tier could not be checked. Try again in a moment.");
+      say('error', "The customer's price tier could not be checked. Try again in a moment.");
       return null;
     }
     if (currentAssignedTier !== selectedCustomer.assigned_tier) {
@@ -2685,10 +2998,24 @@ export default function QuoteBuilder() {
       setCustomerRow((row) => (row?.id === customerId ? { ...row, assigned_tier: currentAssignedTier } : row));
     }
     if (tier !== currentAssignedTier && tierChoice !== tierChoiceKey(id, customerId, tier, currentAssignedTier)) {
-      toast('error', customerView
+      say('error', customerView
         ? 'Turn off Customer View and confirm the price tier before saving.'
         : `This customer is assigned Tier ${currentAssignedTier}. Use Tier ${currentAssignedTier}, or tick "Quote at Tier ${tier} anyway", before saving.`);
       return null;
+    }
+
+    if (auto) {
+      // Read last, so a job made from this draft by anyone (reps and admins see every job) stops it:
+      // its save would re-sync that job's stock, and auto-save never touches holds or orders.
+      const jobs = await supabase.from('jobs').select('id', { count: 'exact', head: true })
+        .eq('quote_id', id as string).neq('status', 'cancelled').is('deleted_at', null);
+      if (!jobs.error && jobs.count !== 0) autoSaveOutcomeRef.current = 'job';
+      if (jobs.error || jobs.count !== 0) return null;
+      // Nothing typed or opened since the tick, so the request is the form on screen (Astra).
+      if (!autoSaveStillDueRef.current(editSnapshot)) {
+        autoSaveOutcomeRef.current = 'deferred';
+        return null;
+      }
     }
 
     // Minted before the payload so the frozen clock can be bound to it. `getKey`
@@ -2798,6 +3125,14 @@ export default function QuoteBuilder() {
         }),
     }));
 
+    // What this request sends, so its reply marks as saved only what it carried: an edit typed while an
+    // auto-save runs (the form stays open) keeps its own flags for the next save (PR 6).
+    const commissionTouchAtSend = commissionTouchSerialRef.current;
+    const commissionTouchedAtSend = commissionSplitTouchedRef.current;
+    const acresFilledAtSend = sectionAcresFilled;
+    const tierUndoAtSend = useTierUndoRef.current;
+    const levelSent = (sec: LocalSection) => JSON.stringify([sec.confidence ?? null, sec.confidence_reviewed === true]);
+    const levelsAtSend = new Map(sections.map((sec) => [sec._key, { key: levelSent(sec), confidence: sec.confidence ?? null }]));
     try {
       // Which record, and which editing session of it, this request belongs to —
       // captured BEFORE it is sent. The entry check at the top of this function
@@ -2827,7 +3162,14 @@ export default function QuoteBuilder() {
       // The record this request actually targets — component state, not the route.
       // Null on a create, which has no record to reopen.
       const quoteIdAtSend = (quoteId && isEditing) ? quoteId : null;
-      const { data, error } = await runWithBelowCostApproval((reason) => {
+      // From here the request may reach the database, so the form it carries is what an edit is checked against.
+      if (auto) autoSaveInFlightEditRef.current = editSnapshot;
+      // An auto-save never asks for a below-cost approval: it sends the first attempt only, and a
+      // refusal just stops it (Save draft asks).
+      const runSave: typeof runWithBelowCostApproval = auto
+        ? async (attempt) => attempt(null, null)
+        : runWithBelowCostApproval;
+      const { data, error } = await runSave((reason) => {
         // `reason` is non-null ONLY on the post-approval retry, so this never
         // touches the first send.
         //
@@ -2843,7 +3185,7 @@ export default function QuoteBuilder() {
         // rolls back, and the retry is never sent — so unlike the lost-reply
         // case below, the outcome is known and the message may say so.
         if (reason !== null && editingSessionChanged()) {
-          toast('error', `Quote ${quoteNumberAtSend || 'you were editing'} was not saved. The below-cost approval finished after you left that quote, so it was not applied. Reopen the quote and save again.`);
+          say('error', `Quote ${quoteNumberAtSend || 'you were editing'} was not saved. The below-cost approval finished after you left that quote, so it was not applied. Reopen the quote and save again.`);
           throw new BelowCostApprovalHandledError();
         }
         return supabase.rpc('save_quote', withBelowCostReason('save_quote', {
@@ -2889,10 +3231,12 @@ export default function QuoteBuilder() {
         if (hasRpcCode(error, RpcErrorCodes.IDEMPOTENCY_PAYLOAD_CONFLICT) && quoteIdAtSend) {
           payloadConflictQuoteIdRef.current = quoteIdAtSend;
         }
-        toast('error', `Quote ${quoteNumberAtSend || 'you were editing'} could not be confirmed as saved. Reopen it to check, and save again if your changes are missing.`);
+        say('error', `Quote ${quoteNumberAtSend || 'you were editing'} could not be confirmed as saved. Reopen it to check, and save again if your changes are missing.`);
         return null;
       }
 
+      // Save draft repeats the same request, so it meets the same refusal and shows today's dialog.
+      if (error && auto) return null;
       if (error) {
         if (hasRpcCode(error, RpcErrorCodes.QUOTE_STALE_WRITE)
           || hasRpcCode(error, RpcErrorCodes.COMMISSION_SPLIT_CONFLICT)
@@ -2907,10 +3251,10 @@ export default function QuoteBuilder() {
           return null;
         }
         if (hasRpcCode(error, RpcErrorCodes.QUOTE_PRICE_ONLY_FOR_OTHER_REPS)) {
-          toast('error', 'This is another rep\'s booking, so you can change its prices only. Undo your other changes and save again, or ask the booking\'s rep or an admin to make them.');
+          say('error', 'This is another rep\'s booking, so you can change its prices only. Undo your other changes and save again, or ask the booking\'s rep or an admin to make them.');
           return null;
         }
-        toast('error', error.message || 'Failed to save quote');
+        say('error', error.message || 'Failed to save quote');
         return null;
       }
 
@@ -2941,7 +3285,7 @@ export default function QuoteBuilder() {
         // An EXISTING quote is different: reloading it IS the authoritative
         // resolution, and the reload path releases the key deliberately.
         if (!editingSessionChanged()) {
-          toast('error', saveQuoteIntentScope === 'new'
+          say('error', saveQuoteIntentScope === 'new'
             ? 'The save came back without an ID, so it is unknown whether this quote was created. Press Save Draft again WITHOUT reloading. The retry replays the same request, so the server returns the original result instead of creating a second quote.'
             : 'The quote save came back without an ID, so its outcome is unknown. Reload the quote before making further changes.');
         }
@@ -2995,8 +3339,11 @@ export default function QuoteBuilder() {
         }
         savedLineIdsRef.current = savedLineIds;
         setSavedLineIdByKey(new Map(savedLineIds));
-        // The save is the new baseline: a later tier change no longer undoes "Use Tier N".
-        useTierUndoRef.current = new Map();
+        // A saved fill counts as the rep's acres: the section box no longer refills it.
+        setSectionAcresFilled((prev) => new Map([...prev].filter(([key, acres]) =>
+          !sentLineProducts.has(key) || acresFilledAtSend.get(key) !== acres)));
+        // The save is the new baseline: a later tier change no longer undoes "Use Tier N" (one made since stays).
+        if (useTierUndoRef.current === tierUndoAtSend) useTierUndoRef.current = new Map();
         // The save recorded any changed price; read the record the database will check.
         await refreshPriceChanges(result.quote_id);
         if (editingSessionChanged()) return null;
@@ -3017,8 +3364,12 @@ export default function QuoteBuilder() {
       });
       setSections((prev) => prev.map((sec) => {
         const id = sectionIds?.[sec._key];
-        if (typeof id === 'string') return saved({ ...sec, id });
-        return saved(sectionIds ? sec : { ...sec, id: undefined });
+        const withId = typeof id === 'string' ? { ...sec, id } : sectionIds ? sec : { ...sec, id: undefined };
+        // A section added since this request left keeps its level unsaved; one changed since keeps its new
+        // level and review, over the level this request saved.
+        const sent = levelsAtSend.get(sec._key);
+        if (!sent) return withId;
+        return sent.key === levelSent(sec) ? saved(withId) : { ...withId, confidence_loaded: sent.confidence };
       }));
       // The save committed, but conversion and other chained actions must not
       // continue unless this tab can install the exact authoritative token.
@@ -3029,12 +3380,12 @@ export default function QuoteBuilder() {
       // an untouched save keeps the old baseline (still shown in the editor) so a
       // later edit fail-closed-conflicts if another tab changed the split.
       loadedCommissionSplitRef.current = nextLoadedSplitSnapshot({
-        touched: commissionSplitTouchedRef.current,
+        touched: commissionTouchedAtSend,
         prevLoaded: loadedCommissionSplitRef.current,
         echoed: result.commission_split,
         currentValue: { splits: commissionSplit.splits },
       });
-      commissionSplitTouchedRef.current = false;
+      if (commissionTouchSerialRef.current === commissionTouchAtSend) commissionSplitTouchedRef.current = false;
       if (!quoteId || !isEditing) {
         setQuoteId(savedQuoteId);
         setInstalledQuoteId(savedQuoteId);
@@ -3060,7 +3411,8 @@ export default function QuoteBuilder() {
         toast('warning', `The quote was saved, but ${repricedCount} priced at today's catalog price, which changed since this page loaded. Reload the quote to see the saved prices before sending it.`);
         return null;
       }
-      if (isAdmin && savedLineIdsRef.current.size > 0) {
+      // Not after an auto-save: the form stayed open, so it could reprice over a tier changed meanwhile.
+      if (isAdmin && !auto && savedLineIdsRef.current.size > 0) {
         await refreshSavedLineCosts(editingSessionChanged);
       }
       // A rep who moved to another quote meanwhile never checked that quote's acres (Codex, #2713).
@@ -3069,12 +3421,13 @@ export default function QuoteBuilder() {
     } catch (err: unknown) {
       if (isBelowCostApprovalHandledError(err)) return null;
       Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { extra: { context: 'save_quote' } });
-      toast('error', err instanceof Error ? err.message : 'Failed to save quote');
+      say('error', err instanceof Error ? err.message : 'Failed to save quote');
       return null;
     }
   };
 
   const handleSaveDraft = async () => {
+    if (autoSaveInFlightRef.current !== null && autoSaveInFlightRef.current === id) { toast('warning', AUTO_SAVE_BUSY); return; }
     setSaving(true);
     // Always unlock the form (it is locked while saving), whatever the steps below throw.
     try {
@@ -3082,6 +3435,8 @@ export default function QuoteBuilder() {
       const result = await saveQuote(savesAsRevised ? 'revised' : 'draft');
       if (result) {
         setIsDirty(false);
+        autoSavePausedRef.current = false;
+        setAutoSaveNote(null);
         toast('success', savesAsRevised ? 'Changes saved. Send the quote again when it is ready.' : 'Quote saved as draft');
         trackBusinessEvent(isEditing ? 'quote_updated' : 'quote_created', {
           message: `Quote ${quoteNumber} ${isEditing ? 'updated' : 'created'}`,
@@ -3132,6 +3487,8 @@ export default function QuoteBuilder() {
           setTierChoice((choice) => (choice.startsWith('new:') ? `${result}${choice.slice(3)}` : choice));
       keepTierChoiceForRef.current = result;
           keepPdfLayoutForRef.current = result;
+          // #3672: the saved page reloads the quote, so nothing may be typed until it has (the reload would drop it).
+          setLoading(true);
           navigate(`/quotes/${result}`, { replace: true });
         }
       }
@@ -3143,6 +3500,7 @@ export default function QuoteBuilder() {
   // Save as template handler
   const handleSaveTemplate = async () => {
     if (!quoteId || !profile) return;
+    if (saveFirstReason) { setShowSaveTemplateModal(false); toast('warning', saveFirstReason); return; }
     const tmplIdemKey = saveTemplateIdem.getKey();
     const { data, error } = await supabase.rpc('save_quote_template', {
       p_quote_id: quoteId,
@@ -3160,30 +3518,76 @@ export default function QuoteBuilder() {
     setTemplateDescription('');
   };
 
+  // Off-season products (20270424000000, Mason 2026-12-08): a template or rollover leaves a turned-off product's
+  // lines out and names it, or refuses when nothing else is left. The note stays until dismissed: the rep may need
+  // the names after the Unsaved Changes prompt or once the new quote has loaded (Sol on #3403, MED).
+  const noteLeftOut = (names: string[] | undefined, quoteNumber: string) => {
+    if (!names?.length) return;
+    const one = names.length === 1;
+    // Named by quote: the note stays across screens, so it must say which quote it is for (Sol on cd8bf22cf, HIGH 2).
+    toast('warning', `${quoteNumber}: ${names.length} off-season product${one ? ' was' : 's were'} left out: ${names.join(', ')}. `
+      + `Add ${one ? 'it' : 'them'} by hand once ${one ? 'it is' : 'they are'} turned back on.`, { sticky: true });
+  };
+  const allTurnedOff = (error: unknown) => {
+    const detail = rpcCodeDetail(error, RpcErrorCodes.QUOTE_ALL_PRODUCTS_TURNED_OFF)
+      ?? rpcCodeDetail(error, RpcErrorCodes.ROLLOVER_PRODUCT_TURNED_OFF);
+    return detail ? detail.charAt(0).toUpperCase() + detail.slice(1) : null;
+  };
+
   // Create from template handler
-  const handleSelectTemplate = async (templateId: string) => {
+  const createFromTemplate = async (templateId: string) => {
     if (!templateId || !customerId || !profile) return;
     // One key per customer until a quote is confirmed: this RPC checks only the key, so an edited retry after a
     // lost reply must replay the quote it already created rather than create a second one.
     const ftScope = customerId;
-    const { data, error } = await supabase.rpc('create_quote_from_template', {
-      p_template_id: templateId,
-      p_customer_id: customerId,
-      p_performed_by: profile.id,
-      p_idempotency_key: fromTemplateIdem.getKeyFor(ftScope),
-    });
-    if (error) { toast('error', 'Failed to create from template'); return; }
-    const result = assertRpcResult<{ quote_id: string; quote_number: string }>(data, 'create_quote_from_template');
-    fromTemplateIdem.resetKeyFor(ftScope);
-    navigate(`/quotes/${result.quote_id}`);
+    const shownAtStart = quoteId;
+    setCreatingFromTemplate(true);
+    try {
+      const { data, error } = await supabase.rpc('create_quote_from_template', {
+        p_template_id: templateId,
+        p_customer_id: customerId,
+        p_performed_by: profile.id,
+        p_idempotency_key: fromTemplateIdem.getKeyFor(ftScope),
+      });
+      if (error) { toast('error', allTurnedOff(error) ?? 'Failed to create from template'); return; }
+      const result = assertRpcResult<{ quote_id?: string; quote_number: string; left_out_products?: string[] }>(data, 'create_quote_from_template');
+      fromTemplateIdem.resetKeyFor(ftScope);
+      // A retry past the receipt answers only "Already processed", with no quote (Luna on KI-193, MED).
+      if (!result.quote_id) { toast('info', 'This quote was already created. Find it under Quotes.'); return; }
+      noteLeftOut(result.left_out_products, result.quote_number);
+      // The rep may have moved on while it ran; the note names the new quote (Luna on KI-193, LOW).
+      if (shownQuoteIdRef.current !== shownAtStart) return;
+      // The draft now exists: a stale dirty check must not hold the rep here, where a second pick makes a second draft.
+      skipUnsavedPromptRef.current = true;
+      navigate(`/quotes/${result.quote_id}`);
+    } finally {
+      setCreatingFromTemplate(false);
+    }
+  };
+
+  // The template's draft replaces this page, at the customer's own tier and default split. Picking the customer
+  // fills those by itself, so only a change beyond what it filled is worth asking about before it is dropped.
+  const handleSelectTemplate = (templateId: string) => {
+    const typed = (snapshot: string) => {
+      const [, , expiry, header, footer, secs, , planned] = JSON.parse(snapshot || '[]') as unknown[];
+      return JSON.stringify([expiry, header, footer, secs, planned]);
+    };
+    const changedByHand = typed(formSnapshot) !== typed(cleanSnapshotRef.current)
+      || (assignedTier !== null && tier !== assignedTier)
+      || !sameSplit(splitNowRef.current, autoSplitRef.current);
+    if (isDirty && changedByHand) setTemplateToConfirm({ templateId, customerId });
+    else void createFromTemplate(templateId);
   };
 
   // Seasonal rollover handler
   const handleRollover = async () => {
     if (!quoteId || !profile) return;
+    if (saveFirstReason) { setShowRolloverModal(false); toast('warning', saveFirstReason); return; }
     // One key per source quote until confirmed: this RPC checks only the key, so a changed season after a lost
     // reply must replay the rollover it already made rather than create a second quote.
     const rollScope = quoteId;
+    const shownAtStart = quoteId;
+    const opening = rolloverOpeningRef.current;
     const { data, error } = await supabase.rpc('rollover_quote_to_season', {
       p_quote_id: quoteId,
       p_new_season: rolloverSeason,
@@ -3192,60 +3596,77 @@ export default function QuoteBuilder() {
     });
     if (error) {
       if (hasRpcCode(error, RpcErrorCodes.BOOKING_FULLY_DRAWN)) {
-        toast('error', 'This booking is fully drawn. All quantities are already on orders. Nothing left to roll over.');
+        toast('error', 'This booking is fully drawn. All quantities are already drawn on orders or jobs. Nothing left to roll over.');
+      } else if (hasRpcCode(error, RpcErrorCodes.ROLLOVER_ALREADY_ROLLED)) {
+        // The server names the booking it was already rolled over to; cleaned like the Send path (Sol B7 r2 LOW 21).
+        toast('error', sanitizeError(error));
       } else {
-        toast('error', 'Failed to roll over quote');
+        toast('error', allTurnedOff(error) ?? 'Failed to roll over quote');
       }
       return;
     }
-    const result = assertRpcResult<{ quote_id: string; quote_number: string; season: number; remainder_rollover: boolean }>(data, 'rollover_quote_to_season');
+    const result = assertRpcResult<{ quote_id?: string; quote_number: string; season: number; remainder_rollover: boolean; left_out_products?: string[] }>(data, 'rollover_quote_to_season');
     rolloverIdem.resetKeyFor(rollScope);
+    // The page stays mounted on the new quote: a dialog left open would roll the new draft over on the next press.
+    // Only the opening and visit that sent it: a late reply never closes a dialog opened again, or one the route
+    // carried away and back (Back, Forward, a link) while the reply was pending (Sol r1-r4 MED).
+    if (rolloverOpeningRef.current === opening && routeQuoteIdRef.current === rollScope) setShowRolloverModal(false);
+    if (!result.quote_id) { toast('info', 'This rollover was already made. Find the new booking under Quotes.'); return; }
     toast('success', `Rolled over to season ${result.season}: ${result.quote_number}`);
-    navigate(`/quotes/${result.quote_id}`);
+    noteLeftOut(result.left_out_products, result.quote_number);
+    // The rep may have moved on while it ran; the toast names the new booking (Luna on KI-193, LOW).
+    if (shownQuoteIdRef.current === shownAtStart) navigate(`/quotes/${result.quote_id}`);
   };
 
-  // Download and the preview print the same data (the email builds its own, with the stored expiry).
-  const buildQuotePdfData = () => ({
+  // F2 (PR 7, PR 10): a pass's selling $/acre, one rule for the screen and the PDF; never cost.
+  const sectionPassRate = (sec: LocalSection) => passPerAcre(sec.items, (item) => {
+    const prod = item.product || products.find((p) => p.id === item.product_id);
+    return showsMissingTierPrice(item, prod, tier) || !lineIsComplete(item, prod, unitConversions);
+  });
+
+  // Download, the preview and the email print the same data; the email passes its stored dates.
+  const buildQuotePdfData = (dates?: { created_at: string; expires_at: string }) => ({
     quote_number: quoteNumber,
     customer_name: selectedCustomer?.farm_name || 'Customer',
     customer_email: selectedCustomer?.email || undefined,
     customer_phone: selectedCustomer?.phone || undefined,
     customer_address: selectedCustomer?.billing_address || undefined,
     sales_rep_name: profile?.full_name || 'Sales Rep',
-    created_at: new Date().toISOString(),
-    expires_at: parseLocalDate(chosenExpiryDate ?? seasonEnd).toISOString(),
+    created_at: dates?.created_at ?? new Date().toISOString(),
+    expires_at: dates?.expires_at ?? parseLocalDate(chosenExpiryDate ?? seasonEnd).toISOString(),
     tier,
     header_notes: headerNotes || undefined,
     footer_notes: footerNotes || undefined,
-    sections: sections.map((sec) => ({
-      section_name: sec.section_name,
-      section_notes: sec.section_notes || undefined,
-      section_header_notes: sec.section_header_notes || undefined,
-      items: sec.items
-        .filter((i) => i.product_id)
-        .map((i) => ({
-          product_name: i.product?.product_name || '',
-          category: i.product?.category || '',
-          notes: i.notes || undefined,
-          suggested_rate: i.product?.suggested_rate || undefined,
-          actual_rate: i.actual_rate || 0,
-          rate_unit: i.rate_unit || '',
-          acres: i.acres || 0,
-          total_units_needed: i.total_units_needed || 0,
-          inventory_unit: i.product?.inventory_unit || undefined,
-          unit_size: i.product?.unit_size || undefined,
-          price_per_unit: i.price_per_unit,
-          price_unit: i.price_unit || undefined,
-          price_per_acre: i.price_per_acre || undefined,
-          total_price: i.total_price,
-        })),
-    })),
-    totals: {
-      totalPrice: totals.totalPrice,
-      totalCost: totals.totalCost,
-      totalProfit: totals.totalProfit,
-      avgMargin: totals.totalMarginPct,
-    },
+    sections: sections.map((sec) => {
+      const rate = sectionPassRate(sec);
+      return {
+        section_name: sec.section_name,
+        section_notes: sec.section_notes || undefined,
+        section_header_notes: sec.section_header_notes || undefined,
+        per_acre: rate?.kind === 'per_acre' ? rate.dollars : undefined,
+        items: sec.items
+          .filter((i) => i.product_id)
+          .map((i) => ({
+            product_name: i.product?.product_name || '',
+            category: i.product?.category || '',
+            notes: i.notes || undefined,
+            suggested_rate: i.product?.suggested_rate || undefined,
+            calc_mode: i.calc_mode,
+            actual_rate: i.actual_rate || 0,
+            rate_unit: i.rate_unit || '',
+            acres: i.acres || 0,
+            total_units_needed: i.total_units_needed || 0,
+            inventory_unit: i.product?.inventory_unit || undefined,
+            unit_size: i.product?.unit_size || undefined,
+            price_per_unit: i.price_per_unit,
+            price_unit: i.price_unit || undefined,
+            // A typed-quantity line keeps its last $/acre after its acres are cleared; no acres, no $/acre (PR 10).
+            price_per_acre: (i.acres ?? 0) > 0 ? i.price_per_acre || undefined : undefined,
+            total_price: i.total_price,
+          })),
+      };
+    }),
+    totals: { totalPrice: totals.totalPrice },
   });
 
   // === GAP FIX #1: Download Quote as PDF ===
@@ -3258,6 +3679,7 @@ export default function QuoteBuilder() {
       toast('error', `"${prod?.product_name || 'An item'}" has a rate but no acres. Add its acres before downloading the PDF.`);
       return;
     }
+    if (isDirty) { toast('warning', 'You have unsaved changes. Save the quote before downloading the PDF.'); return; }
     if (!(await confirmAutoAcres())) return;
     await runCriticalAction({
       action: async () => {
@@ -3300,6 +3722,7 @@ export default function QuoteBuilder() {
   // closed via its orders first (parity with the Quotes list bulk-delete skip).
   const setTerminalStatus = async (newStatus: 'declined' | 'cancelled') => {
     if (!id) return;
+    if (autoSaveInFlightRef.current !== null && autoSaveInFlightRef.current === id) { toast('warning', AUTO_SAVE_BUSY); return; }
     const verb = newStatus === 'declined' ? 'decline' : 'cancel';
     setStatusActionLoading(true);
     try {
@@ -3604,51 +4027,12 @@ export default function QuoteBuilder() {
         toast('error', 'The quote was frozen, but the email was NOT sent: its expiry date could not be read. Email it again.');
         return;
       }
-      // Same rich (download) PDF the customer would receive.
-      const pdfData = {
-        quote_number: quoteNumber,
-        customer_name: selectedCustomer?.farm_name || 'Customer',
-        customer_email: selectedCustomer?.email || undefined,
-        customer_phone: selectedCustomer?.phone || undefined,
-        customer_address: selectedCustomer?.billing_address || undefined,
-        sales_rep_name: profile?.full_name || 'Sales Rep',
-        // Codex round-8 P2: the issue date stays the quote's persisted created_at, not today's.
-        // The expiry is the one this send stored (a date-only value, read as a local date).
+      // Same PDF as preview and download. Codex round-8 P2: the issue date stays the quote's persisted
+      // created_at, not today's; the expiry is the one this send stored (a date-only value, read as a local date).
+      const pdfData = buildQuotePdfData({
         created_at: quoteCreatedAt || new Date().toISOString(),
         expires_at: parseLocalDate(sentExpiry).toISOString(),
-        tier,
-        header_notes: headerNotes || undefined,
-        footer_notes: footerNotes || undefined,
-        sections: sections.map((sec) => ({
-          section_name: sec.section_name,
-          section_notes: sec.section_notes || undefined,
-          section_header_notes: sec.section_header_notes || undefined,
-          items: sec.items
-            .filter((i) => i.product_id)
-            .map((i) => ({
-              product_name: i.product?.product_name || '',
-              category: i.product?.category || '',
-              notes: i.notes || undefined,
-              suggested_rate: i.product?.suggested_rate || undefined,
-              actual_rate: i.actual_rate || 0,
-              rate_unit: i.rate_unit || '',
-              acres: i.acres || 0,
-              total_units_needed: i.total_units_needed || 0,
-              inventory_unit: i.product?.inventory_unit || undefined,
-              unit_size: i.product?.unit_size || undefined,
-              price_per_unit: i.price_per_unit,
-              price_unit: i.price_unit || undefined,
-              price_per_acre: i.price_per_acre || undefined,
-              total_price: i.total_price,
-            })),
-        })),
-        totals: {
-          totalPrice: totals.totalPrice,
-          totalCost: totals.totalCost,
-          totalProfit: totals.totalProfit,
-          avgMargin: totals.totalMarginPct,
-        },
-      };
+      });
       const doc = await generateQuotePdf(pdfData, customColumns || getTemplateColumns(selectedTemplateId));
       const base64 = pdfToBase64(doc);
       const idemKey = emailQuoteIdem.getKey();
@@ -3786,14 +4170,18 @@ export default function QuoteBuilder() {
     { key: 'total_price', label: 'Total' },
   ] as const;
 
+  // The saved layouts, then the Per Acre layout (PR 10), which lives in code.
+  const pdfLayouts = [...pdfTemplates.map((t) => ({ id: t.id, template_name: t.template_name, columns: t.columns as readonly string[] })), PER_ACRE_LAYOUT];
   const getTemplateColumns = (templateId: string | null): string[] => {
-    const t = pdfTemplates.find((p) => p.id === templateId);
-    return t ? (t.columns as string[]) : ['product', 'actual_rate', 'acres', 'qty', 'price_unit', 'total_price'];
+    const t = pdfLayouts.find((p) => p.id === templateId);
+    return t ? [...t.columns] : ['product', 'actual_rate', 'acres', 'qty', 'price_unit', 'total_price'];
   };
 
   // The preview follows the chosen layout and columns (display only: nothing sends or saves this blob).
   const activePdfColumns = customColumns || getTemplateColumns(selectedTemplateId);
   const activePdfColumnsKey = activePdfColumns.join(',');
+  // Line notes print only in a Notes column; the default layout has none.
+  const lineNotesPrint = activePdfColumns.includes('notes');
   // Saving from the preview reloads the saved quote, whose prices can differ: that rebuilds it too.
   const activePreviewKey = `${activePdfColumnsKey}|${quoteLoadCount}`;
   const buildQuotePdfDataRef = useLatestRef(buildQuotePdfData);
@@ -3917,6 +4305,7 @@ export default function QuoteBuilder() {
   const handleScheduleJob = async (sectionKey: string) => {
     const sec = sections.find((s) => s._key === sectionKey);
     if (!sec || !quoteId || !profile) return;
+    if (autoSaveInFlightRef.current !== null && autoSaveInFlightRef.current === id) { toast('warning', AUTO_SAVE_BUSY); return; }
     // A section with no saved id (new, or re-created by a save whose reply had no section map) cannot be named.
     if (!sec.id) {
       toast('error', 'This section is not saved yet. Save the quote, then reload it if this message comes back, before scheduling a job from it.');
@@ -4679,9 +5068,10 @@ export default function QuoteBuilder() {
   // A parent's name or nickname finds its sizes (PAR-1).
   const { index: parentIndex } = useProductParents();
   const filteredProducts = useMemo(() => {
-    if (!productQuery.trim()) return products;
+    const inCategory = products.filter((p) => matchesProductCategory(p.category, productCategory));
+    if (!productQuery.trim()) return inCategory;
     const q = productQuery.toLowerCase();
-    return products.filter(
+    return inCategory.filter(
       (p) =>
         p.product_name.toLowerCase().includes(q) ||
         (p.sku && p.sku.toLowerCase().includes(q)) ||
@@ -4690,17 +5080,217 @@ export default function QuoteBuilder() {
         parentIndex.get(p.id)?.name.toLowerCase().includes(q) ||
         parentIndex.get(p.id)?.nickname?.toLowerCase().includes(q)
     );
-  }, [parentIndex, products, productQuery]);
+  }, [parentIndex, products, productQuery, productCategory]);
+  useEffect(() => {
+    setProductRowCount(PRODUCT_PICKER_PAGE);
+    if (productListRef.current) productListRef.current.scrollTop = 0;
+  }, [productQuery, productCategory, productSearchOpen]);
+  const productsLeft = Math.max(0, filteredProducts.length - productRowCount);
 
   const fmt = formatUSD; // quote math is dollar-denominated (not cents)
 
   const pct = (n: number) => `${n.toFixed(1)}%`; // net_margin is already stored as percentage
 
   // Save draft's disabled state, shared by the page's Save buttons, the preview's Save quote and Ctrl+S.
-  const saveDraftDisabled = (!canEdit && isEditing) || (!isEditing && quoteNumberLoading) || (!isDirty && !saving);
+  // Also off while a template creates its draft: that draft replaces this page, so a save then would race it.
+  const saveDraftDisabled = (!canEdit && isEditing) || (!isEditing && quoteNumberLoading) || (!isDirty && !saving) || creatingFromTemplate || autoSaving;
   // Ctrl+S / Cmd+S presses Save draft, only while that button is on screen and can be clicked.
   useSaveShortcut(handleSaveDraft, !loading && !(isEditing && id && installedQuoteId !== id && quoteLoadFailedId === id)
     && (!isEditing || canEdit) && !saveDraftDisabled && !saving && !converting);
+
+  // An edit made during a save, mark-presented, order action or template draft would miss what was written.
+  const formLocked = saving || converting || drawing || markingPresented || bookingAsOrder || creatingFromTemplate;
+  const readOnly = isEditing && !canEdit;
+  const editLocked = formLocked || readOnly;
+  // Scroll to a save problem and put the cursor in its box, once the form is unlocked again.
+  useEffect(() => {
+    const target = jumpTargetRef.current;
+    if (!target || formLocked || revising) return;
+    const elementId = target.kind === 'customer' ? 'quote-customer'
+      : target.kind === 'commission' ? 'quote-commission-split'
+      : target.kind === 'section' ? `quote-section-${target.sectionKey}`
+      : `quote-line-${target.itemKey}`;
+    const box = document.getElementById(elementId);
+    if (!box) return;
+    jumpTargetRef.current = null;
+    const field = target.kind === 'line' ? box.querySelector<HTMLElement>(`[aria-label="${target.field}"]`)
+      : target.kind === 'commission' ? box.querySelector<HTMLElement>('input, button')
+      : null;
+    box.scrollIntoView?.({ block: 'center' });
+    (field ?? box).focus({ preventScroll: true });
+  }, [jumpCount, formLocked, revising, collapsedSections, activeTab]);
+  // Another rep can edit prices and booking confidence on a revised quote, but cannot add sections.
+  const otherRepsQuote = isEditing && !isAdmin
+    && (!profile?.id || loadedQuoteOwner?.quoteId !== id || loadedQuoteOwner?.createdBy !== profile.id);
+  const planningLocked = editLocked || otherRepsQuote;
+
+  const programQuoteId = id ?? draftInstanceId;
+  const programQuoteContext = `${location.key}|${programQuoteId}|${quoteId ?? ''}|${quoteLoadCount}`;
+  const canImportProgram = canEdit && !readOnly && !otherRepsQuote && !loading
+    && (isEditing ? quoteId === id && installedQuoteId === id : !quoteNumberLoading);
+  const activeProgramOpening = canImportProgram && cropProgramOpening?.quoteContext === programQuoteContext
+    ? cropProgramOpening : null;
+  const programSaveInProgress = formLocked || revising;
+  // B4 (PR 1): the template and the rollover copy the SAVED quote, so unsaved or in-flight edits would be left out.
+  const saveFirstReason = programSaveInProgress ? 'Wait for the save to finish.'
+    : isDirty ? 'Save first. Your unsaved changes would be left out.' : null;
+
+  // PR 6 auto-save (#3285): a saved, loaded draft this user may edit, with unsaved edits, while nothing else
+  // saves or asks (so never during Send, Book or Schedule). Never a draft a spray job was made from: its save
+  // re-syncs the job's stock, and auto-save never touches holds or orders.
+  const autoSaveJobOff = isEditing && status === 'draft' && sections.some(hasLiveJob);
+  // A save leaves out a line with no product yet, so auto-save waits rather than mark its typed values saved.
+  const autoSaveEmptyLine = sections.some((sec) => sec.items.some((item) => !item.product_id));
+  const autoSaveDue = (): boolean => {
+    const ready: unknown[] = [isEditing, id, status === 'draft', quoteId === id, installedQuoteId === id, canEdit, isDirty,
+      // Still loading: wait for the next tick rather than stop.
+      referenceDataReady, unresolvedFieldIds.length === 0, quoteNumber];
+    const busy: unknown[] = [loading, customerView, autoSaveJobOff, formLocked, revising, schedulingJobSectionKey,
+      emailingGrower, statusActionLoading, staleSaveOpen, acresCheck, quoteVersionRecoveryRequiredRef.current,
+      productsLoadFailed, customerId && !selectedCustomer, autoSaveEmptyLine,
+      // Any open pop-up (preview and send, book, schedule, below-cost approval, leave-page) waits too.
+      document.querySelector('[aria-modal="true"]')];
+    return ready.every(Boolean) && !busy.some(Boolean);
+  };
+  const runAutoSave = async () => {
+    const quoteAtTick = id;
+    if (!quoteAtTick || autoSaveInFlightRef.current !== null || autoSavePausedRef.current || !autoSaveDue()) return;
+    // PR 5's shared check: problems only show as a quiet line, never a toast, jump or list.
+    if (saveProblemsNow().length > 0) { setAutoSaveNote({ kind: 'problems' }); return; }
+    const routeAtTick = routeQuoteIdRef.current;
+    const loadAtTick = quoteLoadSerialRef.current;
+    // Read through a function: the save sets it while this awaits.
+    const outcome = () => autoSaveOutcomeRef.current;
+    const deferred = () => outcome() === 'deferred';
+    const sameSession = () => mountedRef.current && routeQuoteIdRef.current === routeAtTick && quoteLoadSerialRef.current === loadAtTick;
+    const stop = (kind: 'paused' | 'job') => {
+      autoSavePausedRef.current = true;
+      // A committed save whose reply asks for a reload (repriced lines, unconfirmed row version) says so.
+      setAutoSaveNote({ kind: kind === 'paused' && quoteVersionRecoveryRequiredRef.current ? 'reload' : kind });
+      // A sent request may have reached the database, so a form typed back to the old saved one stays unsaved.
+      if (autoSaveInFlightEditRef.current !== null) cleanSnapshotRef.current = EDITED_DURING_AUTO_SAVE;
+    };
+    autoSaveInFlightRef.current = quoteAtTick;
+    setAutoSavingFor(quoteAtTick);
+    try {
+      autoSaveOutcomeRef.current = 'refused';
+      const saved = await saveQuote('draft', true);
+      if (!sameSession()) return;
+      if (saved && matchesAutoSaved(editSnapshot, autoSaveLatestEditRef.current)) {
+        autoSaveSentRef.current = editSnapshot;
+        setIsDirty(false);
+        setAutoSaveNote({ kind: 'saved', at: new Date() });
+      } else if (saved) {
+        // Typed while it ran: saved up to the request, the rest waits for the next one.
+        cleanSnapshotRef.current = EDITED_DURING_AUTO_SAVE;
+        setAutoSaveNote({ kind: 'saved', at: new Date() });
+      } else if (outcome() === 'job') {
+        stop('job');
+      } else if (!deferred()) {
+        stop('paused');
+      }
+    } catch (err: unknown) {
+      Sentry.captureException(err, { tags: { action: 'quote_auto_save' } });
+      if (sameSession()) stop('paused');
+    } finally {
+      autoSaveInFlightEditRef.current = null;
+      if (autoSaveInFlightRef.current === quoteAtTick) autoSaveInFlightRef.current = null;
+      if (mountedRef.current) setAutoSavingFor((current) => (current === quoteAtTick ? null : current));
+    }
+  };
+  const autoSaveTickRef = useRef(runAutoSave);
+  useLayoutEffect(() => {
+    autoSaveTickRef.current = runAutoSave;
+    autoSaveStillDueRef.current = (editAtTick) => mountedRef.current && editAtTick === editSnapshot && autoSaveDue();
+    autoSaveLatestEditRef.current = editSnapshot;
+  });
+  useEffect(() => {
+    const timer = window.setInterval(() => { void autoSaveTickRef.current(); }, AUTO_SAVE_MS);
+    return () => window.clearInterval(timer);
+  }, []);
+  // Another quote, or a reload of this one, starts fresh.
+  useEffect(() => {
+    autoSavePausedRef.current = false;
+    autoSaveSentRef.current = null;
+    autoSaveInFlightEditRef.current = null;
+    setAutoSaveNote(null);
+  }, [id, quoteLoadCount]);
+  const programDisabledReason = otherRepsQuote ? "Only the quote's rep or an admin can add sections from a program."
+    : programSaveInProgress ? 'Wait for the save to finish.'
+    : !canImportProgram ? 'Loading the quote…' : null;
+  const programHint = programDisabledReason ?? (!customerId ? 'Choose the customer first.' : null);
+  // PR 7: the section controls (name list, Add, Duplicate, Move, section acres) lock as the program
+  // import does; the server refuses another rep's section changes (QUOTE_PRICE_ONLY_FOR_OTHER_REPS).
+  const passLockReason = readOnly ? 'This quote cannot be edited.'
+    : otherRepsQuote ? "Only the quote's rep or an admin can change sections."
+    : programSaveInProgress ? 'Wait for the save to finish.'
+    : schedulingJobSectionKey ? 'Wait for the job to be scheduled.'
+    : !canImportProgram ? 'Loading the quote…' : null;
+  const programRead = useLoad(activeProgramOpening?.key ?? null, async () => {
+    const { data, error } = await supabase.from('app_settings').select('setting_value')
+      .eq('setting_key', 'crop_programs').maybeSingle();
+    if (error) throw error;
+    return data?.setting_value ?? null;
+  }, { report: { tags: { source: 'fetch', page: 'quote_builder', action: 'load_crop_programs' } } });
+  // Check the committed opening and edit state even if an older Confirm handler is called.
+  const programAppendRef = useRef<{
+    opening: NonNullable<typeof activeProgramOpening>;
+    starterKey: string | null;
+    quoteId: string;
+    customerId: string;
+    tier: number;
+  } | null>(null);
+  const importedSectionToShow = useRef<string | null>(null);
+  const restoreSectionsFocus = useRef(false);
+  const closeCropProgram = useCallback(() => {
+    programAppendRef.current = null;
+    setCropProgramOpening(null);
+  }, []);
+  useEffect(() => {
+    if (cropProgramOpening && !activeProgramOpening) {
+      restoreSectionsFocus.current = true;
+      closeCropProgram();
+    }
+  }, [cropProgramOpening, activeProgramOpening, closeCropProgram]);
+  useEffect(() => {
+    const importedKey = importedSectionToShow.current;
+    if (!importedKey && !restoreSectionsFocus.current) return;
+    if (loading || (isEditing && installedQuoteId !== id)) return;
+    const target = document.getElementById(`quote-section-${importedKey ?? sections[0]?._key}`);
+    if (!target) return;
+    importedSectionToShow.current = null;
+    restoreSectionsFocus.current = false;
+    target.focus({ preventScroll: true });
+    if (importedKey) target.scrollIntoView?.({ block: 'start' });
+  }, [activeProgramOpening, id, installedQuoteId, isEditing, loading, sections]);
+  // A duplicated or moved section: scroll to it and focus its name or card.
+  useEffect(() => {
+    const pending = focusSectionRef.current;
+    if (!pending) return;
+    const card = document.getElementById(`quote-section-${pending.key}`);
+    if (!card) return;
+    focusSectionRef.current = null;
+    card.scrollIntoView?.({ block: 'start' });
+    const target = pending.target === 'name' ? card.querySelector<HTMLInputElement>('input[aria-label="Section name"]') : card;
+    target?.focus({ preventScroll: true });
+  }, [sections]);
+
+  useLayoutEffect(() => {
+    programAppendRef.current = activeProgramOpening && !programSaveInProgress && tierApplied
+      ? { opening: activeProgramOpening, starterKey: starterSectionKey, quoteId: programQuoteId, customerId, tier } : null;
+    return () => { programAppendRef.current = null; };
+  }, [activeProgramOpening, customerId, programQuoteId, programSaveInProgress, starterSectionKey, tier, tierApplied]);
+  const confirmCropProgram = (result: QuoteProgramImportResult) => {
+    const append = programAppendRef.current;
+    const firstSection = result.sections[0];
+    if (!firstSection || !append || append.opening !== activeProgramOpening || result.quoteId !== append.quoteId
+      || result.customerId !== append.customerId || result.tier !== append.tier) return false;
+    programAppendRef.current = null;
+    importedSectionToShow.current = firstSection._key;
+    setSections((prev) => appendQuoteProgramSections(prev, result.sections, append.starterKey));
+    toast('success', `Added ${result.sections.length} ${result.sections.length === 1 ? 'section' : 'sections'} from ${result.programName}. Save the quote to keep them.`);
+    return true;
+  };
 
   if (loading) {
     return (
@@ -4723,18 +5313,6 @@ export default function QuoteBuilder() {
       />
     );
   }
-
-  // The quote cannot be edited while a save, mark-presented or order creation runs: an edit made then
-  // would not be in what was written, and the page usually moves on afterwards.
-  const formLocked = saving || converting || drawing || markingPresented || bookingAsOrder;
-  // A saved quote whose status can't be edited (sent, accepted, closed...) shows its values but takes no
-  // edits: none could be saved, and each one only raised "Unsaved changes". Tabs, History, collapse,
-  // the job link and Schedule job still work.
-  const readOnly = isEditing && !canEdit;
-  const editLocked = formLocked || readOnly;
-  // Another rep's booking: its save may change prices only (QUOTE_PRICE_ONLY_FOR_OTHER_REPS).
-  const planningLocked = editLocked || (isEditing && !isAdmin
-    && (!profile?.id || loadedQuoteOwner?.quoteId !== id || loadedQuoteOwner?.createdBy !== profile.id));
 
   // Header actions (spec "Actions by state"). Each action keeps today's show and enable
   // conditions and handler; only where it sits changes.
@@ -4764,8 +5342,10 @@ export default function QuoteBuilder() {
       icon: customerView ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />,
       onAction: () => setCustomerView(!customerView),
     },
-    ...(quoteId ? [{ id: 'template', label: 'Save as template', icon: <Copy className="w-4 h-4" />, onAction: () => setShowSaveTemplateModal(true) }] : []),
-    ...(quoteId ? [{ id: 'rollover', label: 'Roll over to next season', icon: <RotateCcw className="w-4 h-4" />, onAction: () => setShowRolloverModal(true) }] : []),
+    ...(quoteId ? [{ id: 'template', label: 'Save as template', icon: <Copy className="w-4 h-4" />, onAction: () => setShowSaveTemplateModal(true),
+      disabled: !!saveFirstReason, disabledReason: saveFirstReason ?? undefined }] : []),
+    ...(quoteId ? [{ id: 'rollover', label: 'Roll over to next season', icon: <RotateCcw className="w-4 h-4" />, onAction: () => { rolloverOpeningRef.current += 1; setShowRolloverModal(true); },
+      disabled: !!saveFirstReason, disabledReason: saveFirstReason ?? undefined }] : []),
     ...(isEditing && !!quoteId && currentStatus === 'draft' && !draftEditLocked && !isDirty ? [{
       id: 'book', label: 'Book and draw all', icon: <ShoppingCart className="w-4 h-4" />,
       onAction: () => setConfirmBookAsOrderOpen(true), disabled: bookingAsOrder,
@@ -4804,13 +5384,13 @@ export default function QuoteBuilder() {
       variant="secondary"
       icon={<Save className="w-4 h-4" />}
       onClick={handleSaveDraft}
-      loading={saving}
+      loading={saving || autoSaving}
       // Nothing to save until something changes: repeated clicks would only resend the same quote.
       disabled={saveDraftDisabled}
       title={!isDirty && !saving ? 'No changes to save' : undefined}
       className={`${tall} ${className}`}
     >
-      {saving ? 'Saving…' : savesAsRevised ? 'Save changes' : 'Save draft'}
+      {saving || autoSaving ? 'Saving…' : savesAsRevised ? 'Save changes' : 'Save draft'}
     </Button>
   );
   // The preview's send panel: an unsaved quote offers Save quote first, and Email says why it is off.
@@ -4842,6 +5422,24 @@ export default function QuoteBuilder() {
     <span className="inline-flex items-center gap-1.5 text-sm text-amber-800">
       <Clock className="w-4 h-4" aria-hidden="true" />
       Unsaved changes
+    </span>
+  );
+  const autoSaveProblemCount = autoSaveNote?.kind === 'problems' && isDirty ? saveProblemsNow().length : 0;
+  const autoSaveText = !isEditing || status !== 'draft' || !canEdit || customerView ? null
+    : autoSaveJobOff || autoSaveNote?.kind === 'job' ? 'Auto-save is off: a job was scheduled from this quote.'
+    : autoSaving ? 'Auto-saving…'
+    : autoSaveNote?.kind === 'reload' ? 'Auto-save stopped: reload the quote.'
+    : autoSaveNote?.kind === 'paused' && isDirty ? 'Auto-save stopped: press Save draft.'
+    : autoSaveProblemCount > 0 ? notSavedMessage(autoSaveProblemCount)
+    : autoSaveEmptyLine && isDirty ? 'Auto-save waits: pick a product for the new line.'
+    : autoSaveNote?.kind === 'saved' && !isDirty ? `Auto-saved ${autoSaveNote.at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+    : null;
+  const autoSaveNeedsAction = (autoSaveNote?.kind === 'paused' && isDirty) || autoSaveNote?.kind === 'reload' || autoSaveProblemCount > 0;
+  // Only a line that asks for something is announced; "Saving…" and "Auto-saved" every 30 s would be noise.
+  const autoSaveLine = (
+    <span data-testid="quote-auto-save" className={`text-sm ${autoSaveNeedsAction ? 'text-amber-800' : 'text-secondary'}`}>
+      <span role="status">{autoSaveNeedsAction || autoSaveText?.startsWith('Auto-save is off') ? autoSaveText : null}</span>
+      <span aria-hidden="true">{autoSaveNeedsAction || autoSaveText?.startsWith('Auto-save is off') ? null : autoSaveText}</span>
     </span>
   );
   // A new quote's number, held until its first save.
@@ -4952,6 +5550,7 @@ export default function QuoteBuilder() {
               {statusBadge}
               {plannedChip}
               {unsavedNote}
+              {autoSaveLine}
               {retryNumber}
             </div>
             {selectedCustomer?.farm_name && <span className="text-base font-semibold text-nav-dark break-words">{selectedCustomer.farm_name}</span>}
@@ -4977,6 +5576,7 @@ export default function QuoteBuilder() {
                 {statusBadge}
                 {plannedChip}
                 {unsavedNote}
+                {autoSaveLine}
               </div>
               <p className="text-secondary">{subline}</p>
             </div>
@@ -5012,6 +5612,10 @@ export default function QuoteBuilder() {
         <Notice tone="warn" icon={<Lock className="h-4.5 w-4.5" aria-hidden="true" />}>
           <span>{DRAFT_EDIT_PERMISSION_MESSAGE} You can still use available job actions.</span>
         </Notice>
+      )}
+
+      {isEditing && quoteId && (
+        <RolloverClosePrompt quoteId={quoteId} quoteNumber={quoteNumber} status={currentStatus} userId={profile?.id || ''} />
       )}
 
       {isEditing && !canEdit && !draftEditLocked && currentStatus !== 'sent' && (
@@ -5186,12 +5790,13 @@ export default function QuoteBuilder() {
           </div>
         </div>
         <div className="mt-3 grid grid-cols-1 gap-x-5 gap-y-4 border-t border-cream-dark pt-4 lg:grid-cols-2">
-          <div className="min-w-0">
+          <div id="quote-commission-split" tabIndex={-1} className="min-w-0 scroll-mt-24">
             <CommissionSplitEditor
               label="Commission split"
               value={commissionSplit}
               onChange={(val) => {
                 commissionSplitTouchedRef.current = true;
+                commissionTouchSerialRef.current += 1;
                 setSplitNote(null);
                 putSplit(val);
               }}
@@ -5255,10 +5860,43 @@ export default function QuoteBuilder() {
               <fieldset disabled={formLocked} aria-busy={formLocked} className="min-w-0 space-y-4 pt-4">
       {sections.map((sec) => {
         const isCollapsed = collapsedSections.has(sec._key);
-        const sectionTotal = sec.items.reduce((s, i) => s + i.total_price, 0);
-        // A section with a note shows it; the link opens an empty one. Focus keeps it open while it is cleared.
-        const sectionNoteOpen = !!sec.section_header_notes || openSectionNotes.has(sec._key);
-        const openSectionNote = () => setOpenSectionNotes((prev) => (prev.has(sec._key) ? prev : new Set(prev).add(sec._key)));
+        // Item 4 (PR 7): product lines summed in exact cents, as the quote total.
+        const sectionTotal = passTotal(sec.items);
+        // F2 (PR 7): the pass's selling price per acre while building; never cost.
+        const passRate = customerView ? null : sectionPassRate(sec);
+        const commonAcres = passAcres(sec.items);
+        const liveJob = hasLiveJob(sec);
+        const sectionLockReason = passLockReason ?? (!referenceDataReady ? 'Products are still loading.' : null);
+        const acresLockReason = sectionLockReason ?? (liveJob ? 'A scheduled job keeps these acres.' : null);
+        // Move reprices nothing, so it does not wait for products.
+        const moveReason = (direction: 'up' | 'down') => passLockReason ?? moveBlockedReason(sections, sec._key, direction, hasLiveJob, priceLocked);
+        // A section note's box shows while it has a value (even '') or was opened by its Add or Clear link.
+        // An empty box saves as no note. Remove closes it.
+        const noteOpen = (field: SectionNoteField) => sec[field] != null || openSectionNotes.has(`${sec._key}:${field}`);
+        const setNoteOpen = (field: SectionNoteField, open: boolean) => setOpenSectionNotes((prev) => {
+          const next = new Set(prev);
+          if (open) next.add(`${sec._key}:${field}`); else next.delete(`${sec._key}:${field}`);
+          return next;
+        });
+        const noteId = (field: SectionNoteField) => `section-${field === 'section_header_notes' ? 'above' : 'below'}-note-${sec._key}`;
+        const sectionNoteEditor = (field: SectionNoteField) => noteOpen(field) && (
+          <SectionNoteEditor
+            id={noteId(field)}
+            where={field === 'section_header_notes' ? 'above' : 'below'}
+            value={sec[field]}
+            // Another rep's booking: Save refuses note changes, so the box is not editable.
+            disabled={planningLocked}
+            onChange={(value) => updateSectionField(sec._key, field, value)}
+            onClear={() => { setNoteOpen(field, true); updateSectionField(sec._key, field, null); }}
+            onRemove={() => { setNoteOpen(field, false); updateSectionField(sec._key, field, null); }}
+          />
+        );
+        const addSectionNote = (field: SectionNoteField) => {
+          setNoteOpen(field, true);
+          // Focus once the textarea has rendered; never on a remount (collapse, tab switch).
+          requestAnimationFrame(() => document.getElementById(`${noteId(field)}-input`)?.focus());
+        };
+        const addableNotes = customerView ? [] : SECTION_NOTE_FIELDS.filter((field) => !noteOpen(field));
 
         // Each line's controls are built once and laid out as a table row (1024 px and up) or a card.
         // What one line needs before its cells are drawn.
@@ -5359,6 +5997,14 @@ export default function QuoteBuilder() {
                 </p>
               )}
               {lastChargeText && <p className="mt-0.5 text-xs text-secondary">{lastChargeText}</p>}
+              {lineNote(item, defaultNote, noteEditing)}
+            </div>
+          );
+        };
+
+        // A line's note: its editor while open, else the note and its Reset note link.
+        const lineNote = (item: LocalItem, defaultNote: string | null, noteEditing: boolean) => (
+            <>
               {noteEditing ? (
                 <div className="mt-1.5">
                   <textarea
@@ -5377,11 +6023,24 @@ export default function QuoteBuilder() {
                   >
                     Done
                   </button>
+                  {defaultNote && item.notes !== defaultNote && (
+                    <button
+                      type="button"
+                      onClick={() => updateItem(sec._key, item._key, { notes: defaultNote })}
+                      className={`${LINK_BOX} ml-3 text-xs font-medium text-crx-green hover:underline`}
+                    >
+                      Use default note
+                    </button>
+                  )}
                 </div>
               ) : item.notes && (
                 <p className="mt-1 text-xs italic text-secondary break-words">Note: {item.notes}</p>
               )}
-              {defaultNote && item.notes !== defaultNote && (
+              {!customerView && !lineNotesPrint && (noteEditing || item.notes) && (
+                <p className="mt-0.5 text-xs text-secondary">Not on the PDF: the chosen layout has no Notes column.</p>
+              )}
+              {/* A deliberately blanked note stays blank; the open editor's "Use default note" restores it. */}
+              {!noteEditing && defaultNote && item.notes?.trim() && item.notes !== defaultNote && (
                 <button
                   type="button"
                   onClick={() => updateItem(sec._key, item._key, { notes: defaultNote })}
@@ -5391,9 +6050,8 @@ export default function QuoteBuilder() {
                   Reset note
                 </button>
               )}
-            </div>
-          );
-        };
+            </>
+        );
 
         // The sent, cost and "Use today" hints under a line price.
         const linePriceHints = (item: LocalItem, { todayPriceOffer, sentHint, costAlert, costHint }: LineFacts) => (
@@ -5496,8 +6154,7 @@ export default function QuoteBuilder() {
                 </p>
               )}
               {/* Early warning only: the database refuses this line on save (QUOTE_PRICE_MISSING) */}
-              {!customerView && prod && item.price_override == null && !item.price_per_unit
-                && isTierPriceMissing(prod, tier) && (
+              {!customerView && showsMissingTierPrice(item, prod, tier) && (
                 <p role="status" className="mt-1 flex items-center gap-1 text-xs text-amber-800">
                   <AlertTriangle className="w-3 h-3 shrink-0" />
                   No tier {tier} price. Type one.
@@ -5542,9 +6199,11 @@ export default function QuoteBuilder() {
                         ? parseFloat(e.target.value)
                         : null,
                       calc_mode: 'rate_acres',
+                      rate_note: undefined,
                     })
                   }
                   aria-label="Actual rate"
+                  aria-describedby={rateNoteId(item, customerView)}
                   className={UNIT_BOX_INPUT}
                   step="any"
                   min={0}
@@ -5556,6 +6215,7 @@ export default function QuoteBuilder() {
                   onChange={(v) =>
                     updateItem(sec._key, item._key, {
                       rate_unit: v === NO_UNIT ? null : v || null,
+                      rate_note: undefined,
                     })
                   }
                   options={unitOptions(item.rate_unit, (unit) => unit)}
@@ -5564,6 +6224,7 @@ export default function QuoteBuilder() {
                   className={UNIT_SELECT}
                 />
               </div>
+              <RateNote item={item} hidden={customerView} />
               {item.oz_per_acre != null && (
                 <p className="mt-1 text-xs text-secondary tabular-nums">{item.oz_per_acre.toFixed(2)} oz/acre</p>
               )}
@@ -5572,7 +6233,14 @@ export default function QuoteBuilder() {
           const acres = (
             <LineAcres
               item={item}
-              onAcres={(value) =>
+              onAcres={(value) => {
+                // Typed by the rep: the section Acres box never refills this line.
+                setSectionAcresFilled((prev) => {
+                  if (!prev.has(item._key)) return prev;
+                  const next = new Map(prev);
+                  next.delete(item._key);
+                  return next;
+                });
                 updateItem(sec._key, item._key, {
                   acres: value,
                   acres_source: 'typed',
@@ -5581,8 +6249,8 @@ export default function QuoteBuilder() {
                   calc_mode: item.calc_mode === 'units_direct'
                     ? 'units_direct' // keep units_direct if typing acres alongside units
                     : 'rate_acres',
-                })
-              }
+                });
+              }}
             />
           );
           const quantity = (
@@ -5601,6 +6269,7 @@ export default function QuoteBuilder() {
                         ? parseFloat(e.target.value)
                         : null,
                       calc_mode: 'units_direct',
+                      rate_note: undefined,
                     })
                   }
                   aria-label="Quantity"
@@ -5653,7 +6322,8 @@ export default function QuoteBuilder() {
         };
 
         return (
-          <Card key={sec._key} padding={false}>
+          <Card key={sec._key} id={`quote-section-${sec._key}`} role="group" aria-label={sec.section_name || 'Untitled section'}
+            tabIndex={-1} className="scroll-mt-24" padding={false}>
             <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5 md:px-4 ${isCollapsed ? '' : 'border-b border-cream-dark'}`}>
               <button
                 type="button"
@@ -5672,8 +6342,14 @@ export default function QuoteBuilder() {
                 value={sec.section_name}
                 onChange={(e) => updateSectionName(sec._key, e.target.value)}
                 aria-label="Section name"
-                disabled={readOnly}
-                className="min-w-0 flex-1 md:flex-none md:w-56 h-11 md:h-10 -ml-1.5 px-1.5 rounded-md border border-transparent bg-transparent text-lg font-semibold font-heading text-nav-dark hover:border-gray-200 focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20"
+                list="section-name-suggestions"
+                autoComplete="off"
+                // A starter name ("Section 2") hides the suggestions, which filter by what is typed: select it so typing replaces it.
+                onFocus={(e) => { if (/^Section \d+$/.test(e.target.value)) e.target.select(); }}
+                disabled={!!passLockReason}
+                title={passLockReason ?? undefined}
+                aria-describedby={passLockReason && !readOnly ? 'add-section-hint' : undefined}
+                className="disabled:cursor-not-allowed min-w-0 flex-1 md:flex-none md:w-56 h-11 md:h-10 -ml-1.5 px-1.5 rounded-md border border-transparent bg-transparent text-lg font-semibold font-heading text-nav-dark hover:border-gray-200 focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20"
                 placeholder="Section name"
               />
               {/* The section's level, so a long booking can be scanned collapsed. Internal: hidden in Customer view. */}
@@ -5684,6 +6360,13 @@ export default function QuoteBuilder() {
                     {confidenceLevel(sec.confidence).label}
                   </Badge>
                 </div>
+              )}
+              {/* Item 1 (PR 7): a collapsed pass says what it holds; on a phone it wraps under the name. */}
+              {isCollapsed && (
+                <span className="text-sm text-secondary tabular-nums max-md:order-[9998] max-md:w-full max-md:pl-11">
+                  {passLineCount(sec.items)} product {passLineCount(sec.items) === 1 ? 'line' : 'lines'}
+                  {commonAcres?.kind === 'common' && ` · ${commonAcres.acres.toLocaleString('en-US')} acres`}
+                </span>
               )}
               <div className="order-last md:order-none w-full md:w-auto flex flex-wrap items-center gap-2">
                 <div className="flex w-full sm:w-auto items-center gap-2">
@@ -5733,14 +6416,38 @@ export default function QuoteBuilder() {
               <div className="ml-auto flex shrink-0 flex-col items-end leading-tight">
                 <span className="text-xs text-secondary max-md:sr-only">Section total</span>
                 <strong className="text-[17px] md:text-lg font-semibold text-nav-dark tabular-nums whitespace-nowrap">{fmt(sectionTotal)}</strong>
+                {passRate && (
+                  passRate.kind !== 'per_acre'
+                    ? <span className="text-xs text-secondary whitespace-nowrap">{passRate.kind === 'mixed' ? 'Mixed acres' : 'Incomplete line'}</span>
+                    : (
+                      <span className="text-xs text-secondary tabular-nums whitespace-nowrap">
+                        <span aria-hidden="true">{fmt(passRate.dollars)} / acre</span>
+                        <span className="sr-only">{fmt(passRate.dollars)} per acre for this section</span>
+                      </span>
+                    )
+                )}
               </div>
-              {sections.length > 1 && (
-                <ActionMenu
-                  label={`Actions for section ${sec.section_name || 'Untitled section'}`}
-                  disabled={editLocked}
-                  items={[{ id: 'remove-section', label: 'Remove section', icon: <Trash2 className="w-4 h-4" />, danger: true, onAction: () => removeSection(sec._key) }]}
-                />
-              )}
+              <ActionMenu
+                label={`Actions for section ${sec.section_name || 'Untitled section'}`}
+                disabled={editLocked}
+                items={[
+                  { id: 'duplicate-section', label: 'Duplicate section', icon: <Copy className="w-4 h-4" />, onAction: () => duplicateSection(sec._key),
+                    description: 'Adds a copy at the end as Just quoting, at today\'s prices.',
+                    disabled: !!sectionLockReason, disabledReason: sectionLockReason ?? undefined },
+                  { id: 'move-section-up', label: 'Move up', icon: <ArrowUp className="w-4 h-4" />, onAction: () => moveSectionBy(sec._key, 'up'),
+                    disabled: !!moveReason('up'), disabledReason: moveReason('up') ?? undefined },
+                  { id: 'move-section-down', label: 'Move down', icon: <ArrowDown className="w-4 h-4" />, onAction: () => moveSectionBy(sec._key, 'down'),
+                    disabled: !!moveReason('down'), disabledReason: moveReason('down') ?? undefined },
+                  ...(sections.length > 1
+                    ? (() => {
+                      const blocked = removeSectionBlockedReason(sec);
+                      // The dots promise a question; a greyed-out item opens none.
+                      return [{ id: 'remove-section', label: !blocked && removeSectionAsks(sec) ? 'Remove section…' : 'Remove section', icon: <Trash2 className="w-4 h-4" />, danger: true, onAction: () => requestRemoveSection(sec),
+                        disabled: !!blocked, disabledReason: blocked ?? undefined }];
+                    })()
+                    : []),
+                ]}
+              />
               {sec.id && sectionJobs[sec.id] && sectionJobs[sec.id].status !== 'cancelled' && (
                 <p className="order-last w-full text-xs text-amber-700">
                   Job {sectionJobs[sec.id].job_number} was scheduled from this section. Its products, quantities, prices, needed-by date and field stay as booked; a new name or notes here does not change the job, so change those on the job too.
@@ -5771,6 +6478,37 @@ export default function QuoteBuilder() {
                     disabled={planningLocked || !timingWindows}
                   />
                 </div>
+                {/* E1 (PR 7): one acres figure for the section's blank lines; never saved by itself. */}
+                {!readOnly && !customerView && (
+                  <div className="min-w-0 flex-1 basis-36 sm:flex-none sm:w-64">
+                    <label htmlFor={`section-acres-${sec._key}`} className="mb-1 block text-sm font-medium text-secondary">Acres for this section</label>
+                    <div className="flex items-center gap-2">
+                      <div className="w-24 shrink-0">
+                      <input
+                        id={`section-acres-${sec._key}`}
+                        type="number"
+                        inputMode="decimal"
+                        min={0}
+                        step="any"
+                        value={sectionAcresInput[sec._key] ?? ''}
+                        onChange={(e) => { const value = e.target.value; setSectionAcresInput((prev) => ({ ...prev, [sec._key]: value })); }}
+                        onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); fillSectionAcres(sec._key); } }}
+                        disabled={!!acresLockReason}
+                        aria-describedby={`section-acres-help-${sec._key}`}
+                        className={`${LINE_INPUT} border-gray-300`}
+                      />
+                      </div>
+                      <Button variant="secondary" size="sm" showChevron={false} className="min-h-11 md:min-h-10 whitespace-nowrap"
+                        disabled={!!acresLockReason || parseSectionAcres(sectionAcresInput[sec._key] ?? '') == null}
+                        onClick={() => fillSectionAcres(sec._key)}>
+                        Fill blank lines
+                      </Button>
+                    </div>
+                    <p id={`section-acres-help-${sec._key}`} className="mt-1 text-xs text-secondary">
+                      {acresLockReason ?? fillHint(fillPreview(sec.items, sectionAcresFilled))}
+                    </p>
+                  </div>
+                )}
                 {/* Internal rating: hidden in Customer view, like costs. */}
                 {!customerView && (() => {
                   const level = confidenceLevel(sec.confidence);
@@ -5841,27 +6579,8 @@ export default function QuoteBuilder() {
 
             {!isCollapsed && (
               <fieldset disabled={readOnly} className="min-w-0">
-              {/* Section note: prints above the section's products on the PDF. Its link sits in the footer. */}
-              {sectionNoteOpen && (
-                <div className="px-3 md:px-4 pt-2">
-                  <div className="pb-1">
-                    <div className="mb-1 flex items-center gap-1 text-xs text-secondary">
-                      <span id={`section-note-${sec._key}`}>Note for this section (prints above its products)</span>
-                      <HelpTip text="These notes print above the items in the PDF. Use for delivery instructions like 'Apply before 10am' or 'Requires cool storage'." />
-                    </div>
-                    <textarea
-                      value={sec.section_header_notes || ''}
-                      onChange={(e) => updateSectionField(sec._key, 'section_header_notes', e.target.value || null)}
-                      id={`section-note-input-${sec._key}`}
-                      onFocus={openSectionNote}
-                      aria-labelledby={`section-note-${sec._key}`}
-                      rows={2}
-                      placeholder="Section notes for grower (shown above products on PDF)..."
-                      className="w-full text-base md:text-sm border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green resize-y"
-                    />
-                  </div>
-                </div>
-              )}
+              {/* Each section note's box sits where it prints on the PDF: above or below the products. */}
+              {sectionNoteEditor('section_header_notes')}
               {sec.items.length === 0 ? (
                 <p className="px-3 md:px-4 pt-2 pb-4 text-sm text-secondary">
                   No products yet.{readOnly ? null : ' '}
@@ -5882,6 +6601,8 @@ export default function QuoteBuilder() {
                     return (
                       <article
                         key={item._key}
+                        id={`quote-line-${item._key}`}
+                        tabIndex={-1}
                         aria-label={line.prod ? `Line ${idx + 1}, ${line.prod.product_name}` : `Line ${idx + 1}`}
                         className="@container px-3 py-3.5 md:px-4 space-y-3"
                       >
@@ -5941,7 +6662,7 @@ export default function QuoteBuilder() {
                       {sec.items.map((item, idx) => {
                         const line = lineParts(item, idx + 1);
                         return (
-                          <tr key={item._key} className="border-t border-cream-dark align-top">
+                          <tr key={item._key} id={`quote-line-${item._key}`} tabIndex={-1} className="border-t border-cream-dark align-top">
                             <td className="py-3 pl-3 pr-1 pt-5 text-xs text-secondary tabular-nums md:pl-4">{idx + 1}</td>
                             <td className="py-3 px-1.5 break-words">{line.product}</td>
                             <td className="py-3 px-1.5">{line.rate}</td>
@@ -5962,8 +6683,10 @@ export default function QuoteBuilder() {
                   </table>
                 </div>
               )}
-              {!readOnly && (sec.items.length > 0 || !sectionNoteOpen) && (
-                <div className="flex flex-col gap-1 border-t border-cream-dark px-3 py-3 md:flex-row md:items-center md:gap-4 md:px-4">
+              {sectionNoteEditor('section_notes')}
+              {/* Customer view is shown to the grower: it offers no new notes. */}
+              {!readOnly && (sec.items.length > 0 || addableNotes.length > 0) && (
+                <div className="flex flex-col gap-1 border-t border-cream-dark px-3 py-3 md:flex-row md:flex-wrap md:items-center md:gap-x-4 md:px-4">
                   {sec.items.length > 0 && (
                     <Button
                       variant="secondary"
@@ -5975,20 +6698,18 @@ export default function QuoteBuilder() {
                       Add product
                     </Button>
                   )}
-                  {!sectionNoteOpen && (
+                  {addableNotes.map((field) => (
                     <button
+                      key={field}
                       type="button"
-                      onClick={() => {
-                        openSectionNote();
-                        // Focus once the textarea has rendered; never on a remount (collapse, tab switch).
-                        requestAnimationFrame(() => document.getElementById(`section-note-input-${sec._key}`)?.focus());
-                      }}
-                      className="-ml-2 inline-flex min-h-11 md:min-h-10 items-center gap-1.5 self-start px-2 text-left text-sm font-medium text-crx-green hover:underline md:self-auto"
+                      onClick={() => addSectionNote(field)}
+                      disabled={planningLocked}
+                      className="-ml-2 inline-flex min-h-11 md:min-h-10 items-center gap-1.5 self-start px-2 text-left text-sm font-medium text-crx-green hover:underline disabled:opacity-50 disabled:no-underline md:self-auto"
                     >
-                      <Plus className="w-3.5 h-3.5 shrink-0" />
-                      Add a note for this section
+                      <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      {field === 'section_header_notes' ? 'Add note above products' : 'Add note below products'}
                     </button>
-                  )}
+                  ))}
                 </div>
               )}
               </fieldset>
@@ -5997,19 +6718,46 @@ export default function QuoteBuilder() {
         );
       })}
 
-      {!readOnly && <button
-        type="button"
-        onClick={addSection}
-        className="w-full flex items-center md:justify-center gap-3 rounded-xl border-[1.5px] border-dashed border-gray-300 px-4 py-4 text-left text-nav-dark transition-colors hover:border-crx-green hover:bg-crx-green-tint disabled:opacity-50"
-      >
-        <span className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-crx-green-light text-crx-green">
-          <Plus className="w-4 h-4" aria-hidden="true" />
-        </span>
-        <span className="flex flex-col leading-snug">
-          <span className="font-semibold">Add a section</span>
-          <span className="text-[13px] text-secondary">Group products by field or timing, like &quot;Spring pre-emerge&quot;. Each section gets its own total on the PDF.</span>
-        </span>
-      </button>}
+      <datalist id="section-name-suggestions">
+        {SECTION_NAME_SUGGESTIONS.map((name) => <option key={name} value={name} />)}
+      </datalist>
+      {!readOnly && <div className="grid gap-3 sm:grid-cols-2">
+        <div className="flex flex-col">
+        <button
+          type="button"
+          onClick={addSection}
+          disabled={!!passLockReason}
+          aria-describedby={passLockReason ? 'add-section-hint' : undefined}
+          className="w-full flex flex-1 items-center md:justify-center gap-3 rounded-xl border-[1.5px] border-dashed border-gray-300 px-4 py-4 text-left text-nav-dark transition-colors enabled:hover:border-crx-green enabled:hover:bg-crx-green-tint disabled:opacity-50"
+        >
+          <span className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-crx-green-light text-crx-green">
+            <Plus className="w-4 h-4" aria-hidden="true" />
+          </span>
+          <span className="flex flex-col leading-snug">
+            <span className="font-semibold">Add a section</span>
+            <span className="text-[13px] text-secondary">Group products by field or timing, like &quot;Pre-emerge corn&quot;. Each section gets its own total on the PDF. Use a section&apos;s ⋯ menu to duplicate or move it.</span>
+          </span>
+        </button>
+        {passLockReason && <p id="add-section-hint" className="mt-1 px-4 text-[13px] text-secondary">{passLockReason}</p>}
+        </div>
+        <div className="flex flex-col">
+          <button type="button" aria-haspopup="dialog" aria-label="Add a crop program"
+            aria-describedby={programHint ? 'crop-program-hint' : undefined}
+            disabled={!!programDisabledReason}
+            onClick={() => setCropProgramOpening({ key: nextKey(), quoteContext: programQuoteContext })}
+            className="w-full flex flex-1 items-center md:justify-center gap-3 rounded-xl border-[1.5px] border-dashed border-gray-300 px-4 py-4 text-left text-nav-dark transition-colors enabled:hover:border-crx-green enabled:hover:bg-crx-green-tint disabled:opacity-50"
+          >
+            <span className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full bg-crx-green-light text-crx-green">
+              <Plus className="w-4 h-4" aria-hidden="true" />
+            </span>
+            <span className="flex flex-col leading-snug">
+              <span className="font-semibold">Add a crop program</span>
+              <span className="text-[13px] text-secondary">Add sections from a saved program</span>
+            </span>
+          </button>
+          {programHint && <p id="crop-program-hint" className="mt-1 px-4 text-[13px] text-secondary">{programHint}</p>}
+        </div>
+      </div>}
               </fieldset>
             ),
           },
@@ -6370,6 +7118,29 @@ export default function QuoteBuilder() {
       />
 
 
+      <AddCropProgramDialog
+        open={activeProgramOpening !== null}
+        quoteId={programQuoteId}
+        canEdit={canImportProgram}
+        isAdmin={isAdmin}
+        customerView={customerView}
+        customerId={customerId || null}
+        customerLoadError={customerLoadError}
+        tier={tier}
+        tierApplied={tierApplied}
+        products={products}
+        conversions={unitConversions}
+        productsLoadFailed={productsLoadFailed}
+        referenceDataReady={referenceDataReady}
+        saving={programSaveInProgress}
+        programsRead={programRead.status === 'loaded' ? { status: 'loaded', settingValue: programRead.data }
+          : programRead.status === 'failed' ? { status: 'failed', retry: () => { void programRead.reload(); } }
+          : { status: 'loading' }}
+        currentSections={sections}
+        onConfirm={confirmCropProgram}
+        onClose={closeCropProgram}
+      />
+
       <Modal
         open={productSearchOpen !== null}
         onClose={closeProductPicker}
@@ -6398,13 +7169,26 @@ export default function QuoteBuilder() {
             />
             Keep open to add several
           </label>
-          <div className="max-h-80 overflow-y-auto divide-y divide-gray-50">
+          <div role="group" aria-label="Product category" className="flex flex-wrap gap-2">
+            {PRODUCT_CATEGORY_FILTERS.map((filter) => (
+              <button
+                key={filter}
+                type="button"
+                aria-pressed={productCategory === filter}
+                onClick={() => setProductCategory(filter)}
+                className={`inline-flex h-11 items-center rounded-full border px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crx-green focus-visible:ring-offset-2 md:h-10 ${productCategory === filter ? 'border-crx-green bg-crx-green-light text-crx-green' : 'border-gray-300 bg-white text-nav-dark hover:bg-gray-50'}`}
+              >
+                {filter}
+              </button>
+            ))}
+          </div>
+          <div ref={productListRef} className="max-h-80 overflow-y-auto divide-y divide-gray-50">
             {filteredProducts.length === 0 ? (
               <p className="text-sm text-secondary py-4 text-center">
-                No products found
+                {productCategory === 'All' ? 'No products found' : `No products found in ${productCategory}. Try All.`}
               </p>
             ) : (
-              filteredProducts.map((p) => {
+              filteredProducts.slice(0, productRowCount).map((p) => {
                 // P2-5: catalog $/acre at this tier, computed correctly from the
                 // product's own rate + units (NOT the broken tierN_price_per_acre
                 // columns) — matches what the line will show once added.
@@ -6413,22 +7197,26 @@ export default function QuoteBuilder() {
                 <ProductSearchResultRow
                   key={p.id}
                   product={p}
-                  onClick={() => {
-                    if (!productSearchOpen) return;
-                    const { sectionKey, itemKey } = productSearchOpen;
-                    const currentProductId = sections
-                      .find((sec) => sec._key === sectionKey)?.items
-                      .find((item) => item._key === itemKey)?.product_id;
-                    if (currentProductId && currentProductId !== p.id) {
-                      savedLineIdsRef.current.delete(itemKey);
-                      switchedLineKeysRef.current.add(itemKey);
-                    }
-                    assignProduct(sectionKey, itemKey, p);
-                  }}
+                  onClick={() => pickQuoteProduct(p)}
                   trailing={<><p className="font-mono text-sm text-nav-dark">{fmt(getTierPrice(p, tier))}</p><p className="text-xs text-gray-400">T{tier} price</p>{perAcre != null && <p className="text-xs font-mono text-crx-green" title={`Approx. $/acre at tier ${tier}, applied at this product's standard rate`}>{fmt(perAcre)}/ac</p>}</>}
                 />
                 );
               })
+            )}
+            {productsLeft > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setProductRowCount(productRowCount + PRODUCT_PICKER_PAGE);
+                  // The button leaves once nothing is left; focus then moves to the last row instead of the page.
+                  if (productsLeft <= PRODUCT_PICKER_PAGE) {
+                    requestAnimationFrame(() => (productListRef.current?.lastElementChild as HTMLElement | null)?.focus());
+                  }
+                }}
+                className="min-h-11 w-full px-3 py-2 text-sm font-medium text-crx-green hover:bg-gray-50 hover:underline md:min-h-10"
+              >
+                Show {PRODUCT_PICKER_PAGE} more ({productsLeft} left)
+              </button>
             )}
           </div>
         </div>
@@ -6494,8 +7282,8 @@ export default function QuoteBuilder() {
                 label="PDF layout"
                 value={selectedTemplateId}
                 placeholder="Default layout"
-                onChange={(v) => { setSelectedTemplateId(v); setCustomColumns(null); }}
-                options={pdfTemplates.map((t) => ({ value: t.id, label: t.template_name }))}
+                onChange={(v) => { pdfLayoutPickedRef.current = true; setSelectedTemplateId(v); setCustomColumns(null); }}
+                options={pdfLayouts.map((t) => ({ value: t.id, label: t.template_name }))}
                 noHelperRow
               />
               <fieldset className="flex min-w-0 flex-col gap-2.5">
@@ -6542,11 +7330,11 @@ export default function QuoteBuilder() {
                 variant="primary"
                 icon={<Save className="w-4 h-4" />}
                 onClick={handleSaveDraft}
-                loading={saving}
+                loading={saving || autoSaving}
                 disabled={saveDraftDisabled}
                 className="h-11 w-full"
               >
-                {saving ? 'Saving…' : 'Save quote'}
+                {saving || autoSaving ? 'Saving…' : 'Save quote'}
               </Button>
             )}
             <Button
@@ -6712,8 +7500,12 @@ export default function QuoteBuilder() {
           <div className="space-y-4">
             <p className="text-sm text-secondary">
               Creates a new draft quote with the same products and program structure,
-              but with updated pricing from current product prices.
-              Need dates will be reset.
+              but with updated pricing from current product prices. On an open booking, a product that
+              is turned off (off-season) and still has anything left must be turned back on first; on a
+              finished booking it is left out, and you are told which.
+              An open booking's sections keep their level (Firm, Maybe or Just quoting), and their
+              need dates move to the target season; Firm holds stock once the new quote is sent.
+              A finished booking starts as Just quoting with no need dates.
             </p>
             <div>
               <label className="block text-sm font-medium mb-1">Target season</label>
@@ -6784,6 +7576,52 @@ export default function QuoteBuilder() {
           />
         );
       })()}
+
+      {/* B3 (PR 1): names the section and its line count; a booked quote's saved section says what Save changes. */}
+      {(() => {
+        const target = removeSectionTarget ? sections.find((sec) => sec._key === removeSectionTarget) : undefined;
+        if (!target) return null;
+        return (
+          <ConfirmModal
+            open
+            onClose={() => setRemoveSectionTarget(null)}
+            onConfirm={() => {
+              setRemoveSectionTarget(null);
+              const blocked = removeSectionBlockedReason(target);
+              if (blocked) { toast('warning', blocked); return; }
+              removeSectionKeepFocus(target._key);
+            }}
+            title="Remove this section?"
+            message={removeSectionMessage({
+              name: target.section_name,
+              lineCount: passLineCount(target.items),
+              booked: !!target.id && (currentStatus === 'sent' || currentStatus === 'revised'),
+              // Held now: the same per-product match the section's "Held for this booking" line uses.
+              held: target.confidence_loaded === 'firm'
+                && target.items.some((item) => !!item.product_id && activePlannedHolds.some((hold) => hold.product_id === item.product_id)),
+            })}
+            confirmLabel="Remove section"
+            cancelLabel="Keep section"
+            variant="danger"
+          />
+        );
+      })()}
+
+      <ConfirmModal
+        open={templateToConfirm !== null && !id && templateToConfirm.customerId === customerId}
+        onClose={() => setTemplateToConfirm(null)}
+        onConfirm={() => {
+          const picked = templateToConfirm;
+          setTemplateToConfirm(null);
+          if (picked && !id && picked.customerId === customerId) void createFromTemplate(picked.templateId);
+        }}
+        title="Start from this template?"
+        message="The template makes a new draft at the price tier and split set for this customer. What you changed on this page (lines, notes, expiry, tier, split or Planned) will not be kept."
+        confirmLabel="Use template"
+        cancelLabel="Keep editing"
+        variant="warning"
+        icon={AlertTriangle}
+      />
 
       <ConfirmModal
         open={confirmBookAsOrderOpen}
@@ -6937,6 +7775,28 @@ export default function QuoteBuilder() {
         confirmLabel="Create order anyway"
         variant="warning"
       />
+
+      {saveProblems.length > 0 && (
+        <div role="region" aria-label="Problems to fix before saving"
+          className={`sticky z-20 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 shadow-lg ${hasBottomBar ? 'bottom-[calc(7.5rem+env(safe-area-inset-bottom))]' : 'bottom-4'}`}>
+          <div className="flex items-center justify-between gap-3">
+            <p className="font-semibold">{notSavedMessage(saveProblems.length)}</p>
+            <button type="button" onClick={() => setSaveProblemsFor(null)} className="min-h-11 md:min-h-8 px-2 font-medium underline">
+              Hide
+            </button>
+          </div>
+          <ul className="max-h-24 overflow-y-auto">
+            {saveProblems.map((problem, index) => (
+              <li key={index}>
+                <button type="button" onClick={() => goToProblem(problem.target)}
+                  className="min-h-11 md:min-h-8 w-full text-left underline-offset-2 hover:underline">
+                  {problem.message}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* Phone: sticky above MobileBottomNav (min-h-11 + 1px border + safe area); -mx-4 undoes AppLayout main p-4.
           It sits in the page flow, so it never covers the last content. */}

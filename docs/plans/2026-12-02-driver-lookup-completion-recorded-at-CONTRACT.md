@@ -1,6 +1,6 @@
 # #2395 Driver farm lookup: back-dated ticket window + Chicago "yesterday" — Behavior contract v2
 
-**Implemented. Docker prover passed (2026-12-06); browser check P13 recorded on PR #3179; deployment pending.** Revision 2 follows the Astra cold challenge to `2395-driver-farm-lookup-plan.md` (`runs/2395-astra.out`, NEEDS-WORK 18). The review checked each finding against `origin/staging` at `8eecdc28f` (2026-12-02). See the 17 accepted findings and one refuted finding at the end.
+**Implemented. Docker prover passed (2026-12-06); browser check P13 recorded on PR #3179; deployment pending.** Revision 2 follows the Astra cold challenge to the original driver farm lookup plan (NEEDS-WORK, 18 findings). The review checked each finding against `origin/staging` at `8eecdc28f` (2026-12-02). See the 17 accepted findings and one refuted finding at the end.
 Mason's decision (2026-12-02, relayed): YES to one migration that (1) adds a server-written "completion recorded at" time on deliveries and uses it in the driver's farm lookup, and (2) switches the lookup's "yesterday" from UTC to Chicago time.
 
 ---
@@ -98,7 +98,7 @@ The completion branch is evaluated inside an `EXISTS` correlated on `customer_id
 - `scripts/smoke/smoke-driver-farm-lookup-chain.sql` + `scripts/smoke/smoke-specs.json` entry for `get_driver_customers` (needed by the release apply gate; read-only, ends `SMOKE_PASS_ROLLBACK`)
 - `scripts/smoke/prove-driver-farm-lookup-scope-real-schema.mjs`, `prove-drivers-read-farms-only-through-lookup-real-schema.mjs`: only if they assert the lookup's final md5 against the final schema (keep their historical checks at their own checkpoint; finding 14)
 - `src/types/supabase.ts` (`deliveries` Row/Insert/Update gain `completion_recorded_at`), generated from the **local migrated Docker schema** (prover database), not live (finding 13). `src/types/index.ts` `Delivery` only if the typed-row check needs it.
-- `docs/changelog.d/<date>-driver-lookup-completion-recorded-at.md`, `docs/reference/migrations.d/<stamp>.md`, `docs/plans/2026-12-0x-driver-lookup-completion-recorded-at-CONTRACT.md` (this plan).
+- `docs/changelog.d/<date>-driver-lookup-completion-recorded-at.md`, `docs/reference/migrations.d/<stamp>.md`, this contract.
 - Not in this PR: `.claude/schema-registry.json` (no enum, generated column or table, ship.md L108); the release captain's routine post-apply regen picks up the column. No `src/pages/*` change.
 
 Sol-required path (migration, deliveries). Taha 4h hold applies (Sol list). Not a Taha lane. Staging freeze: build and open the PR; merge waits for v0.2.2.

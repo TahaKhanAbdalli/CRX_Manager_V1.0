@@ -19,10 +19,12 @@ import { formatCents, formatExactUSD, formatUSD } from '../lib/money';
 import { inventoryRowLeftOut, inventoryValueNote, summarizeInventoryValue } from '../lib/inventoryValue';
 import { parseDollarsToCentsSigned } from '../lib/parseCents';
 import LogbookReport from '../components/reports/LogbookReport';
+import ChemicalSaleHistory from '../components/reports/ChemicalSaleHistory';
+import { DATE_PRESETS } from '../lib/chemicalSaleHistory';
 import ProductSearchPicker from '../components/products/ProductSearchPicker';
 import YearEndSummaryDialog from '../components/reports/YearEndSummaryDialog';
 import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from '../utils/season';
-import { downloadYearEndSummaryPdf, downloadBatchYearEndSummaries } from '../lib/yearEndSummaryPdf';
+import { downloadYearEndSummaryPdf, downloadBatchYearEndSummaries, yearEndScopeRefusal } from '../lib/yearEndSummaryPdf';
 import type { YearEndSummaryOptions } from '../lib/yearEndSummaryPdf';
 import { localToday, formatLocalDate, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import { Sentry } from '../lib/sentry';
@@ -36,6 +38,7 @@ import {
   type StaleCostAgeDays,
   type StaleCostRow,
 } from '../lib/costFreshness';
+import { formatMarginBasisPoints, nearCostReportRows, type NearCostReportProduct, type NearCostReportRow } from '../lib/nearCostReport';
 import type {
   PnLRow, GrossSalesRow, CustomerBalanceRow, CustomerBalanceUnavailableRow,
   ChemicalHistoryRow, CommissionBalanceRow, CommissionHistoryReportPayload, CommissionPaymentDetailRow, InventoryCostRow,
@@ -48,13 +51,13 @@ import { toSentryError } from '../lib/sentryError';
 type Category = 'profitability' | 'logbook' | 'financial' | 'operational' | 'year_end';
 type ProfitTab = 'customer' | 'product' | 'commission' | 'revenue';
 type FinancialTab = 'pnl' | 'gross_sales' | 'customer_balance' | 'commission_balance';
-type OperationalTab = 'chemical_history' | 'inventory_cost' | 'stale_costs' | 'posted_applications' | 'price_list';
+type OperationalTab = 'chemical_history' | 'inventory_cost' | 'stale_costs' | 'near_cost' | 'posted_applications' | 'price_list';
 type CustomerBalanceDatabaseRow = Database['public']['Functions']['get_customer_balance_listing']['Returns'][number];
 
 // Cost and margin are admin-only (Mason, 2026-10-15). The server refuses these
 // reports to everyone else, so non-admins never see the tabs.
 const ADMIN_ONLY_FINANCIAL_TABS: ReadonlySet<FinancialTab> = new Set(['pnl', 'gross_sales', 'commission_balance']);
-const ADMIN_ONLY_OPERATIONAL_TABS: ReadonlySet<OperationalTab> = new Set(['inventory_cost', 'stale_costs']);
+const ADMIN_ONLY_OPERATIONAL_TABS: ReadonlySet<OperationalTab> = new Set(['inventory_cost', 'stale_costs', 'near_cost']);
 // KI-133/KI-135: these reports are order-based (booked), not invoice-based like Bottom Line P&L.
 const BOOKED_SALES_NOTE = 'Booked sales: confirmed and fulfilled orders, including lines not yet delivered; credits are not subtracted. '
   + 'Profit and margin use the saved pricing cost, not the supplier bill. Bottom Line P&L uses posted invoices.';
@@ -71,6 +74,8 @@ type StaleCostProduct = {
   id: string; product_name: string; sku: string | null; category: string | null; vendor: string | null;
   current_cost?: number | null; cost_updated_date?: string | null;
 };
+// Near-cost prices (#2599): the product's own columns, tier prices included; current_cost comes through withAdminCosts.
+const NEAR_COST_PRODUCT_COLUMNS = 'id, product_name, sku, category, vendor, tier1_price, tier2_price, tier3_price';
 const REP_COMMISSION_COLUMNS = 'id, recipient, order_id, job_id, commission_amount, split_percentage, order_date, status, paid_date';
 
 // ─── Existing profitability interfaces (unchanged) ─────────────
@@ -283,10 +288,15 @@ export default function Reports() {
   const [chemHistoryData, setChemHistoryData] = useState<ChemicalHistoryRow[]>([]);
   const [chemProductId, setChemProductId] = useState('');
   const [chemProductName, setChemProductName] = useState('');
+  // M15: Sales (billed, get_chemical_sale_history) or Purchases (today's get_chemical_history, purchase rows only).
+  const [chemView, setChemView] = useState<'sales' | 'purchases'>('sales');
   const [inventoryCostData, setInventoryCostData] = useState<InventoryCostRow[]>([]);
   const [staleCostProducts, setStaleCostProducts] = useState<StaleCostProduct[]>([]);
   const [staleCostAge, setStaleCostAge] = useState<StaleCostAgeDays>(DEFAULT_STALE_COST_AGE_DAYS);
   const staleCostData = useMemo(() => staleCostRows(staleCostProducts, staleCostAge), [staleCostProducts, staleCostAge]);
+  const [nearCostData, setNearCostData] = useState<NearCostReportRow[]>([]);
+  // Active products the report could not judge because they have no saved cost.
+  const [nearCostNoCost, setNearCostNoCost] = useState(0);
   useEffect(() => {
     if (isAdmin || !ADMIN_ONLY_PROFIT_TABS.has(profitTab)) return;
     setProfitTab('commission');
@@ -300,6 +310,7 @@ export default function Reports() {
     setOperationalTab('chemical_history');
     setInventoryCostData([]);
     setStaleCostProducts([]);
+    setNearCostData([]);
   }, [isAdmin, operationalTab]);
   const [priceListData, setPriceListData] = useState<Record<string, unknown>[]>([]);
   const [priceListError, setPriceListError] = useState(false);
@@ -634,7 +645,8 @@ export default function Reports() {
       toast('error', `Chemical history failed: ${error.message}`);
       return;
     }
-    setChemHistoryData(assertRpcResult<ChemicalHistoryRow[]>(data, 'get_chemical_history'));
+    // M15: Sales lives in its own view (billed lines); Purchases keeps only this report's purchase rows.
+    setChemHistoryData(assertRpcResult<ChemicalHistoryRow[]>(data, 'get_chemical_history').filter((r) => r.transaction_type === 'Purchase'));
     reportLoaded('operational:chemical_history');
   }, [chemProductId, startDate, endDate, toast, reportLoaded, markReportFailed]);
 
@@ -694,6 +706,44 @@ export default function Reports() {
     if (seq !== reportLoadSeq.current) return;
     setStaleCostProducts(products);
     reportLoaded('operational:stale_costs');
+  }, [toast, isAdmin, reportLoaded, markReportFailed]);
+
+  // Every active product with a tier price at or below a 1% margin over cost (#2599), the same reads as
+  // Stale Costs. A failed read, or a product the cost read did not return, clears the list and marks the
+  // report failed, so a partial list never reads as "no near-cost prices".
+  // shortcut: prices and cost are two reads a moment apart, so a price change between them can show or hide
+  // one product until the next refresh; move it into one database read if that ever matters.
+  const fetchNearCost = useCallback(async () => {
+    const seq = reportLoadSeq.current;
+    const fail = (err: unknown) => {
+      Sentry.captureException(err, { extra: { context: 'near_cost_load' } });
+      setNearCostData([]);
+      markReportFailed('operational:near_cost');
+      toast('error', 'Failed to load near-cost prices.');
+    };
+    const { data, error } = await fetchAllRows<NearCostReportProduct>((from, to) => pageWithList(supabase
+      .from('products')
+      .select<string, NearCostReportProduct>(NEAR_COST_PRODUCT_COLUMNS, { count: 'exact' })
+      .eq('is_active', true)
+      .order('product_name')
+      .order('id')
+      .range(from, to)));
+    if (seq !== reportLoadSeq.current) return;
+    if (error) { fail(new Error(error.message)); return; }
+    let products: NearCostReportProduct[];
+    let rows: NearCostReportRow[];
+    try {
+      products = await withAdminCosts('products', data || [], isAdmin);
+      if (products.some((p) => !('current_cost' in p))) throw new Error('near_cost: cost read missed a product');
+      rows = nearCostReportRows(products);
+    } catch (err) {
+      if (seq === reportLoadSeq.current) fail(err);
+      return;
+    }
+    if (seq !== reportLoadSeq.current) return;
+    setNearCostData(rows);
+    setNearCostNoCost(products.filter((p) => p.current_cost == null).length);
+    reportLoaded('operational:near_cost');
   }, [toast, isAdmin, reportLoaded, markReportFailed]);
 
   // Reads every active product page by page (one request stops at the row cap).
@@ -828,13 +878,14 @@ export default function Reports() {
   const fetchOperational = useCallback(async () => {
     const seq = ++reportLoadSeq.current;
     setLoading(true);
-    if (operationalTab === 'chemical_history') await fetchChemHistory();
+    if (operationalTab === 'chemical_history' && chemView === 'purchases') await fetchChemHistory();
     if (operationalTab === 'inventory_cost' && isAdmin) await fetchInventoryCost();
     if (operationalTab === 'stale_costs' && isAdmin) await fetchStaleCosts();
+    if (operationalTab === 'near_cost' && isAdmin) await fetchNearCost();
     if (operationalTab === 'price_list') await fetchPriceList();
     if (operationalTab === 'posted_applications') await fetchPostedApplications();
     if (seq === reportLoadSeq.current) setLoading(false);
-  }, [operationalTab, isAdmin, fetchChemHistory, fetchInventoryCost, fetchStaleCosts, fetchPriceList, fetchPostedApplications]);
+  }, [operationalTab, chemView, isAdmin, fetchChemHistory, fetchInventoryCost, fetchStaleCosts, fetchNearCost, fetchPriceList, fetchPostedApplications]);
 
   // ─── Fetch on tab/date change ───────────────────────────────
   useEffect(() => {
@@ -904,8 +955,12 @@ export default function Reports() {
       }
       setShowYeDialog(false);
     } catch (err: unknown) {
-      Sentry.captureException(toSentryError(err), { extra: { context: 'generate_year_end_summary' } });
-      toast('error', sanitizeError(err));
+      const scope = yearEndScopeRefusal(err);
+      if (scope) toast('error', scope);
+      else {
+        Sentry.captureException(toSentryError(err), { extra: { context: 'generate_year_end_summary' } });
+        toast('error', sanitizeError(err));
+      }
     }
     setYeLoading(false);
   };
@@ -1139,6 +1194,17 @@ export default function Reports() {
     else { const { start, end } = getPresetDates(preset); setStartDate(start); setEndDate(end); }
   };
 
+  // The date preset the current range matches (the Sales view marks it), or null for a custom range.
+  const activePreset = !startDate && !endDate ? 'all'
+    : DATE_PRESETS.find((p) => p.key !== 'all' && getPresetDates(p.key).start === startDate && getPresetDates(p.key).end === endDate)?.key ?? null;
+
+  // The Sales view needs a date range, so opening it with both dates blank starts on This Season rather than an empty
+  // "Pick a start and end date". Only when the view opens: a range the user changes or clears afterwards is left alone.
+  useEffect(() => {
+    if (category === 'operational' && operationalTab === 'chemical_history' && chemView === 'sales' && !startDate && !endDate) applyPreset('this_season');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [category, operationalTab, chemView]);
+
   // ─── Formatting ─────────────────────────────────────────────
   const fmt = (n: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
 
@@ -1278,6 +1344,24 @@ export default function Reports() {
         { key: 'cost_as_of', header: 'Cost As Of', format: (v) => (v == null ? '' : String(v)) },
         { key: 'cost_age_days', header: 'Days Old', format: (v) => (v == null ? 'Unknown' : String(v)) },
       ], `stale_costs_over_${staleCostAge}_days`);
+    } else if (operationalTab === 'near_cost') {
+      if (nearCostData.length === 0) {
+        toast('info', 'No near-cost prices to export.');
+        return;
+      }
+      const price = (v: unknown) => (v == null ? '' : fmtCSV(v));
+      exportToCSV(nearCostData, [
+        { key: 'product_name', header: 'Product' },
+        { key: 'sku', header: 'SKU' },
+        { key: 'category', header: 'Category' },
+        { key: 'vendor', header: 'Vendor' },
+        { key: 'current_cost', header: 'Cost', format: price },
+        { key: 'tier1_price', header: 'Tier 1', format: price },
+        { key: 'tier2_price', header: 'Tier 2', format: price },
+        { key: 'tier3_price', header: 'Tier 3', format: price },
+        { key: 'near_cost_tiers', header: 'Tiers At 1% Margin Or Less' },
+        { key: 'lowest_margin_bp', header: 'Lowest Margin (Of Price)', format: (v) => formatMarginBasisPoints(v as number | null) },
+      ], 'near_cost_prices');
     } else if (operationalTab === 'price_list') {
       if (!priceListExportReady) {
         toast('error', 'Price list export unavailable until the full list loads.');
@@ -1444,6 +1528,22 @@ export default function Reports() {
     { key: 'cost_age_days', header: 'Days Old', render: (r) => <span className="font-mono">{r.cost_age_days ?? '—'}</span> },
   ];
 
+  // Cents shown, as on Stale Costs: $6.46 and $6.47 on a $6.40 cost fall either side of 1%.
+  const nearCostPrice = (v: number | null) => <span className="font-mono">{v != null ? formatUSD(v) : '-'}</span>;
+  const nearCostCols: Column<NearCostReportRow>[] = [
+    { key: 'product_name', header: 'Product', sortable: true, render: (r) => <span className="font-medium text-nav-dark">{r.product_name}</span> },
+    { key: 'sku', header: 'SKU' },
+    { key: 'category', header: 'Category', sortable: true },
+    { key: 'vendor', header: 'Vendor', sortable: true },
+    { key: 'current_cost', header: 'Cost', render: (r) => nearCostPrice(r.current_cost) },
+    { key: 'tier1_price', header: 'Tier 1', render: (r) => nearCostPrice(r.tier1_price) },
+    { key: 'tier2_price', header: 'Tier 2', render: (r) => nearCostPrice(r.tier2_price) },
+    { key: 'tier3_price', header: 'Tier 3', render: (r) => nearCostPrice(r.tier3_price) },
+    { key: 'near_cost_tiers', header: 'Tiers At 1% Margin Or Less' },
+    // Not sortable: the list comes worst first.
+    { key: 'lowest_margin_bp', header: 'Lowest Margin (Of Price)', render: (r) => <span className={`font-mono ${r.lowest_margin_bp === null || r.lowest_margin_bp < 0 ? 'text-red-700' : ''}`}>{formatMarginBasisPoints(r.lowest_margin_bp)}</span> },
+  ];
+
   const priceListCols: Column<Record<string, unknown>>[] = [
     { key: 'product_name', header: 'Product', sortable: true, render: (r) => <span className="font-medium text-nav-dark">{r.product_name as string}</span> },
     { key: 'sku', header: 'SKU' },
@@ -1514,6 +1614,7 @@ export default function Reports() {
   const operationalTabs = ([
     { key: 'inventory_cost', label: 'Inventory Cost' },
     { key: 'stale_costs', label: 'Stale Costs' },
+    { key: 'near_cost', label: 'Near-Cost Prices' },
     { key: 'chemical_history', label: 'Chemical History' },
     { key: 'posted_applications', label: 'Posted Applications' },
     { key: 'price_list', label: 'Price List' },
@@ -1785,7 +1886,24 @@ export default function Reports() {
             ))}
           </div>
 
-          {dateFilterBar(handleOperationalCSV, reportFailed || (operationalTab === 'price_list' && !priceListExportReady) || (operationalTab === 'inventory_cost' && loading))}
+          {operationalTab === 'chemical_history' && (
+            <div className="flex gap-1 bg-gray-100 p-1 rounded-lg w-fit" role="group" aria-label="Chemical history view">
+              {([['sales', 'Sales'], ['purchases', 'Purchases']] as const).map(([key, text]) => (
+                <button key={key} type="button" aria-pressed={chemView === key} onClick={() => setChemView(key)}
+                  className={`inline-flex min-h-11 items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-md border transition-colors md:min-h-0 ${chemView === key ? 'bg-crx-green-tint text-crx-green border-crx-green' : 'border-transparent text-secondary hover:text-nav-dark'}`}>
+                  {chemView === key && <CheckCircle2 className="w-4 h-4" aria-hidden="true" />}{text}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {operationalTab === 'chemical_history' && chemView === 'sales' ? (
+            // Keyed by the signed-in user: a different user on the same screen starts with nothing of the last one's.
+            <ChemicalSaleHistory key={profile?.id ?? 'signed-out'} isAdmin={isAdmin} startDate={startDate} endDate={endDate}
+              onDates={(start, end) => { setStartDate(start); setEndDate(end); }} onPreset={applyPreset}
+              activePreset={activePreset} presetDates={getPresetDates} />
+          ) : (<>
+          {dateFilterBar(handleOperationalCSV, reportFailed || (operationalTab === 'price_list' && !priceListExportReady) || ((operationalTab === 'inventory_cost' || operationalTab === 'chemical_history') && loading))}
 
           {reportFailedBanner}
 
@@ -1847,15 +1965,25 @@ export default function Reports() {
             </div>
           )}
 
+          {isAdmin && operationalTab === 'near_cost' && !reportFailed && !loading && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 text-sm text-amber-900">
+              <span className="font-semibold">Products:</span> {nearCostData.length} active with a tier price at 1% margin or less (margin as a share of the price; below cost included).
+              {nearCostNoCost > 0 && ` ${nearCostNoCost} active with no saved cost are not checked.`}
+              {' '}Read only: change prices on the product or the price sheet. (The price sheet's near-cost tick uses within 2% over cost.)
+            </div>
+          )}
+
           {!reportFailed && !(operationalTab === 'price_list' && priceListError) && <Card padding={false}>
             <div className="p-5">
               {isAdmin && operationalTab === 'stale_costs' && <DataTable data={staleCostData} columns={staleCostCols as unknown as Column<Record<string, unknown>>[]} searchable searchPlaceholder="Search products..." searchKeys={['product_name', 'sku', 'category', 'vendor']} emptyTitle="No stale costs" emptyDescription="Every active product's cost changed within the selected age." loading={loading} />}
+              {isAdmin && operationalTab === 'near_cost' && <DataTable data={nearCostData} columns={nearCostCols as unknown as Column<Record<string, unknown>>[]} searchable searchPlaceholder="Search products..." searchKeys={['product_name', 'sku', 'category', 'vendor']} emptyTitle="No near-cost prices" emptyDescription="No active product with a saved cost has a tier price at 1% margin or less." loading={loading} />}
               {isAdmin && operationalTab === 'inventory_cost' && <DataTable data={inventoryCostData as unknown as Record<string, unknown>[]} columns={inventoryCostCols as unknown as Column<Record<string, unknown>>[]} searchable searchPlaceholder="Search products..." searchKeys={['product_name', 'sku', 'category', 'location']} emptyTitle="No inventory data" loading={loading} />}
-              {operationalTab === 'chemical_history' && <DataTable data={chemHistoryData as unknown as Record<string, unknown>[]} columns={chemHistoryCols as unknown as Column<Record<string, unknown>>[]} emptyTitle="No chemical history" emptyDescription="Select a product and date range" loading={loading} />}
+              {operationalTab === 'chemical_history' && <DataTable data={chemHistoryData as unknown as Record<string, unknown>[]} columns={chemHistoryCols as unknown as Column<Record<string, unknown>>[]} emptyTitle={chemProductId ? 'No purchases in this range' : 'Pick a product to see its purchases'} emptyDescription={chemProductId ? 'Purchase orders received for this product in the date range show here.' : 'Purchases shows one product at a time, as it does today.'} loading={loading} />}
               {operationalTab === 'posted_applications' && <DataTable data={postedAppsData} columns={postedAppsCols} searchable searchKeys={['customer_name', 'record_number']} emptyTitle="No posted applications" loading={loading} />}
               {operationalTab === 'price_list' && <DataTable data={priceListData} columns={priceListCols} searchable searchPlaceholder="Search products..." searchKeys={['product_name', 'sku', 'vendor']} emptyTitle="No products" loading={loading || priceListPending} />}
             </div>
           </Card>}
+          </>)}
         </>
       )}
 

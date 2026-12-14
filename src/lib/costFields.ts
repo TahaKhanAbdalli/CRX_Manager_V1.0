@@ -22,7 +22,7 @@ export const COST_COLUMNS = {
   invoices: ['total_cost_cents'],
   invoice_items: ['cost_cents', 'return_credit_cogs_cents'],
   jobs: ['total_cost_cents'],
-  job_chemicals: ['cost_per_unit_cents'],
+  job_chemicals: ['cost_per_unit_cents', 'catalog_cost_stock_cents', 'catalog_cost_factor'],
   purchase_orders: ['total_cost', 'total_cost_cents'],
   purchase_order_items: ['unit_cost', 'unit_cost_cents'],
   blend_ticket_products: ['unit_cost_cents'],
@@ -48,7 +48,7 @@ export const INVOICE_POST_VERSION_COLUMNS = 'invoice_post_version:invoice_postab
 // writes stay on `invoices`.
 export const INVOICES_POSTABLE = 'invoices_postable' as const;
 export const INVOICE_ITEM_COLUMNS = 'id, invoice_id, order_item_id, product_id, charge_type, description, quantity, unit_price_cents, extended_cents, sort_order, rate_per_acre, acres, unit_size, notes, created_at, updated_at, rate_unit, total_applied, total_applied_unit, total_applied_gl_lb, gl_lb_unit, epa_registration, product_form, is_application_fee, tote_number, quoted_price_cents, price_source, warehouse, vendor, billing_line_id, return_credit_source_item_id, price_tier_at_sale, brand_lines' as const;
-export const JOB_COLUMNS = 'id, job_number, customer_id, status, job_date, scheduled_time, applicator_id, vehicle_id, recipe_id, notes, tags, batch_id, season, total_acres, total_price_cents, invoice_id, created_by, deleted_at, created_at, updated_at, priority, estimated_hours, quote_id, quote_section_id, application_service_id, call_date, date_proposed, time_proposed, schedule_date, date_expires, consultant_id, loader_comment, additional_info, internal_memo, applied_acres, updated_by, printed_at, remaining_acres, ground_crew_id, batch_ref, last_printed_by, carrier_rate_gpa, loader_tank_capacity, commission_split, completed_at, stock_path' as const;
+export const JOB_COLUMNS = 'id, job_number, customer_id, status, job_date, scheduled_time, applicator_id, vehicle_id, recipe_id, notes, tags, batch_id, season, total_acres, total_price_cents, invoice_id, created_by, deleted_at, created_at, updated_at, priority, estimated_hours, quote_id, quote_section_id, application_service_id, call_date, date_proposed, time_proposed, schedule_date, date_expires, consultant_id, loader_comment, additional_info, internal_memo, applied_acres, updated_by, printed_at, remaining_acres, ground_crew_id, batch_ref, last_printed_by, carrier_rate_gpa, loader_tank_capacity, commission_split, completed_at, stock_path, field_work_done_at, field_work_done_by, field_price_captured_on, field_ended_unsprayed_at, field_ended_unsprayed_by, field_ended_unsprayed_reason' as const;
 export const TODO_CONFIRM_JOB_APPLICATION_SERVICE_BILLING_COLUMNS = 'application_service_bills_customer, application_service_vendor_id' as const;
 export const JOB_CHEMICAL_COLUMNS = 'id, job_id, product_id, quantity, unit, rate_per_acre, rate_unit, price_per_unit_cents, sort_order, diluent_rate, rei_hours, phi_days, warehouse, vendor, customer_supplied, driver, source_vendor_id' as const;
 // Crew projections match the read-only views in migration 20270308040000.
@@ -61,10 +61,10 @@ export function usesOfficeJobReads(role: UserRole | null | undefined): boolean {
   return role === 'admin' || role === 'sales_rep';
 }
 
-export const PURCHASE_ORDER_COLUMNS = 'id, po_number, vendor, status, submitted_date, expected_delivery_date, notes, created_by, created_at, updated_at, cancelled_at, cancelled_by, cancel_reason, closed_at, closed_by, close_reason' as const;
+export const PURCHASE_ORDER_COLUMNS = 'id, po_number, vendor, status, submitted_date, expected_delivery_date, notes, created_by, created_at, updated_at, cancelled_at, cancelled_by, cancel_reason, closed_at, closed_by, close_reason, vendor_id' as const;
 export const PURCHASE_ORDER_ITEM_COLUMNS = 'id, purchase_order_id, product_id, quantity_ordered, quantity_received, unit_size, notes, product_name, product_supplier_link_id, supplier_price_observation_id, inventory_units_per_supplier_unit_snapshot, cost_provenance, cost_snapshot_at, inventory_unit_snapshot, cost_needs_review' as const;
 export const BLEND_TICKET_PRODUCT_COLUMNS = 'id, blend_ticket_id, product_id, product_name, quantity, unit, lot_number, sequence_order, confidence_score, manually_corrected, created_at, rate_per_acre, rate_per_acre_unit, unit_price_cents' as const;
-export const COMMISSION_COLUMNS = 'id, order_id, customer_id, recipient, split_percentage, commission_amount, order_date, status, created_at, paid_date, paid_note, recipient_user_id, season, deleted_at, order_number, customer_name, job_id, invoice_id, cancelled_at, cancelled_amount_cents, replaces_commission_id' as const;
+export const COMMISSION_COLUMNS = 'id, order_id, customer_id, recipient, split_percentage, commission_amount, order_date, status, created_at, paid_date, paid_note, recipient_user_id, season, deleted_at, order_number, customer_name, job_id, invoice_id, cancelled_at, cancelled_amount_cents, replaces_commission_id, discount_settled_at' as const;
 
 /** The non-cost column list of each cost table, for the drift test. */
 export const SAFE_COLUMNS: Record<CostTable, string> = {
@@ -75,7 +75,8 @@ export const SAFE_COLUMNS: Record<CostTable, string> = {
   order_items: ORDER_ITEM_COLUMNS,
   invoices: INVOICE_COLUMNS,
   invoice_items: INVOICE_ITEM_COLUMNS,
-  jobs: JOB_COLUMNS,
+  // JobDetail reads the two service-billing columns in a separate query so the job still opens if it fails.
+  jobs: `${JOB_COLUMNS}, ${TODO_CONFIRM_JOB_APPLICATION_SERVICE_BILLING_COLUMNS}`,
   job_chemicals: JOB_CHEMICAL_COLUMNS,
   purchase_orders: PURCHASE_ORDER_COLUMNS,
   purchase_order_items: PURCHASE_ORDER_ITEM_COLUMNS,

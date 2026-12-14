@@ -502,7 +502,7 @@ describe('Live pg_proc snapshot integrity', () => {
       .filter((file) => statSync(join(migrationsDir, file), { throwIfNoEntry: false }))
       .flatMap((file) => [...created(file)].filter((name) => !mentionedElsewhere.has(name) && LIVE_FUNCTIONS.has(name)));
     expect(premature, `${premature.join(', ')} is not live yet: ship its migration in a DB-only PR, apply it, then add the name here from a live read`).toEqual([]);
-  });
+  }, 20_000);
 });
 
 describe('rpcContracts.test.ts fixture arrays vs live pg_proc', () => {

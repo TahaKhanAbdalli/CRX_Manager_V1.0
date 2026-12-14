@@ -17,6 +17,19 @@ function equal(actual, expected, message) { assert.deepEqual(actual, expected, m
 function check(condition, message) { assert.ok(condition, message); assertions += 1; }
 
 try {
+  const splitSignature = 'split_product_stock(p_source_product_id uuid, p_target_product_id uuid, p_containers integer, p_lot_number text, p_reason text, p_expected jsonb, p_idempotency_key text)';
+  const splitEntries = allowlist.entries.filter((entry) => entry.predicate === 'ungated-secdef-mutators' && entry.violation_key === splitSignature);
+  equal(splitEntries.length, 1, 'stock split has exactly one reviewed exception');
+  const split = splitEntries[0];
+  const splitKeys = ['auth.uid()', 'public._product_stock_split_actor()', 'public.is_admin()', 'public.is_office()', `public.${split.violation_key}`].sort();
+  equal(Object.keys(split.reviewed_contracts ?? {}).sort(), splitKeys, 'stock split pins every authorization dependency');
+  const splitRow = { violation_key: split.violation_key };
+  const splitCatalog = Object.entries(split.reviewed_contracts).map(([function_key, contract_md5]) => ({ function_key, contract_md5 }));
+  equal(subtractAllowlist(split.predicate, [splitRow], [split], splitCatalog), [], 'reviewed stock split contracts clear the flag');
+  for (const pin of splitCatalog) {
+    equal(subtractAllowlist(split.predicate, [splitRow], [split], splitCatalog.filter((item) => item.function_key !== pin.function_key)), [splitRow], `missing ${pin.function_key} fails closed`);
+    equal(subtractAllowlist(split.predicate, [splitRow], [split], splitCatalog.map((item) => item.function_key === pin.function_key ? { ...item, contract_md5: 'f'.repeat(32) } : item)), [splitRow], `changed ${pin.function_key} fails closed`);
+  }
   // 20 after 20261019200000 retired the complete_job exemption: its batch-3a wrapper no longer trips actor-forgery.
   // 21 after the 2026-10-19 reviewed apply_prepay_to_invoice keyless-branch exception (batch-1 wrapper).
   // 22 after the 2026-10-19 start_and_complete_delivery p_signed_by exception (20261019220000).
@@ -47,7 +60,9 @@ try {
   //    v0.2.2 signatures (p_record_completion_notice, 20270315140000) and create_direct_order_with_credit_notice gains one.
   // 52 after 2026-12-03 (20270416020000, #2836): create_direct_order_with_credit_notice gains a candidate entry for its
   //    p_salesman_id signature beside its live one (prune the live one after the apply).
-  equal(actorEntries.length, 52, '52 reviewed actor contract sets (save_field has a live, an FP-1 and an FP-1 refusals candidate entry)');
+  // 52 after 2026-12-10 (#3324): retire the obsolete sales wrapper exception. Keep all four #3097 field entries.
+  // 53 after 2026-12-11 (#3324): individually review the new field-load filing wrapper.
+  equal(actorEntries.length, 53, '53 reviewed actor contract sets');
   for (const name of ['complete_delivery', 'start_and_complete_delivery']) {
     const migrated = actorEntries.filter((entry) => entry.violation_key.startsWith(`${name}(`));
     equal(migrated.map((entry) => entry.suspect_param).sort(), ['p_performed_by', 'p_signed_by'], `${name} keeps one entry per flagged parameter`);
@@ -98,7 +113,7 @@ try {
     equal(subtractAllowlist('actor-forgery', [row], convertEntries, catalogFor(convertEntries[0]).map((item) => item.function_key === convertImplKey ? { ...item, contract_md5: '0'.repeat(32) } : item)).length, 1, 'a third (unreviewed) delegate body stays visible');
     equal(subtractAllowlist('actor-forgery', [row], convertEntries, catalogFor(convertEntries[1]).map((item) => item.function_key === 'auth.uid()' ? { ...item, contract_md5: '0'.repeat(32) } : item)).length, 1, 'the candidate delegate with a changed identity source stays visible');
   }
-  for (const retired of ['create_application_record_from_blend_ticket(', 'create_direct_order(', 'create_rush_order(']) {
+  for (const retired of ['create_direct_order(', 'create_rush_order(']) {
     check(!actorEntries.some((entry) => entry.violation_key.startsWith(retired)), `remove the retired ${retired}) exemption`);
   }
   for (const added of [
@@ -117,7 +132,23 @@ try {
     ['save_field_app_invoice(', [`public.save_field_app_invoice${fieldArgs}`, `public._save_field_app_invoice_replay_impl_20261015${fieldArgs}`,
       `public._save_field_app_invoice_cost_step2_impl${fieldArgs}`,
       `public._save_field_app_invoice_impl_20260714${fieldArgs}`, 'auth.uid()', 'public.is_admin()', 'public.is_sales_rep()']],
-    ['save_job(', [`public.save_job${jobArgs}`, `public._save_job_cost_step2_impl${jobArgs}`, 'auth.uid()', 'public.is_admin()']],
+    ['create_application_record_from_blend_ticket(', [
+      'auth.uid()',
+      'public._bind_replay_receipt_20261015(p_key text, p_operation text, p_fingerprint text)',
+      'public._create_app_record_from_bt_replay_impl_20261015(p_blend_ticket_id uuid, p_performed_by uuid, p_idempotency_key text)',
+      'public._replay_fingerprint_20261015(p_request jsonb)',
+      'public.check_idempotency(p_key text, p_operation text)',
+      'public.check_idempotency_intent(p_key text, p_operation text, p_actor uuid, p_fingerprint text)',
+      'public.create_application_record_from_blend_ticket(p_blend_ticket_id uuid, p_performed_by uuid, p_idempotency_key text)',
+      'public.is_admin()',
+      'public.is_sales_rep()',
+      'public.save_idempotency(p_key text, p_operation text, p_result jsonb)',
+    ]],
+    ['save_job(', [`public.save_job${jobArgs}`, `public._save_job_cost_step2_impl${jobArgs}`,
+      `public._save_job_cost_step2_batch_impl${jobArgs}`, 'auth.uid()', 'public.is_admin()',
+      'public._field_batch_stock_path()',
+      'public._cost_step2_job_chemicals(p_job_id uuid, p_chemicals jsonb, p_stock_path text)',
+      'public.check_idempotency_intent(p_key text, p_operation text, p_actor uuid, p_fingerprint text)']],
   ]) {
     const entry = actorEntries.find((candidate) => candidate.violation_key.startsWith(prefix));
     equal(Object.keys(entry.reviewed_contracts).sort(), [...pins].sort(), `${prefix}) pins exactly the contracts its justification relies on`);

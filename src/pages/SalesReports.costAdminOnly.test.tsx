@@ -48,7 +48,7 @@ vi.mock('../lib/db', () => ({
       // Snapshot the rows at call time, so a held (slow) request returns what was current then.
       const result: RpcResult = {
         data: name === 'get_sales_detail_report' ? [H.detailRow]
-          : name === 'get_sales_summary_report' ? [H.summaryRow]
+          : name === 'get_sales_report_with_total' ? [H.summaryRow]
             : [],
         error: null,
       };
@@ -60,6 +60,10 @@ vi.mock('../lib/db', () => ({
         const hold = H.holdNextRpc;
         H.holdNextRpc = null;
         pending = hold ? hold.then(() => result) : Promise.resolve(result);
+      }
+      // The grouped tabs read one JSON reply: every group plus the distinct order total (#2969).
+      if (name === 'get_sales_report_with_total') {
+        return pending.then((r) => (r.data ? { data: { order_total: 1, groups: r.data }, error: null } : r));
       }
       const paged = {
         order: () => paged,

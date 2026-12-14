@@ -1,0 +1,30 @@
+## 2026-12-10 - Review selected database sweep findings
+
+- Refresh two individually reviewed actor-contract records and add a contract-bound stock-split disposition. The remaining database sweep findings continue to require review; no database permissions or data change.
+- Extend the disposable brand-document proof to check administrator-only workspace access across default and filtered requests, including requests without a signed-in identity. Record the reviewed workspace result against its exact database fingerprint. The remaining cost results still require review.
+- Review the brand-document preview and edit cost flags individually. The disposable SQL proofs verify that previews make no writes, staff reports persist, and retries preserve the authorization and document-link rules.
+- Refresh the job-save actor contract for both stock paths. A disposable same-request retry against the production-matched function bodies returns one original job with unchanged attribution and one receipt on each path.
+- Review the current blend-ticket filing actor contract for both stock paths. The disposable field-load suite verifies the filing and retry rules, including refusal after a sales rep loses batch job access. The checked function bodies match production.
+- Review the loader worksheet and season-acres report cost flags individually. The disposable proofs confirm both loader lookup modes preserve access and the acreage report returns operational data only.
+- Review the job-proof and field-work read cost flags. The two stock paths were checked in a disposable database against production-matched definitions, with expected role denials and no cost fields in the responses.
+- Refresh the inventory cost report fingerprint. The production-matched disposable proof verifies the report requires an active administrator and keeps the report implementation private.
+- Refresh the inventory forecast and product price history fingerprints. Verified the forecast contains quantities and counts and respects Inventory page access. The disposable price-history proof verified cost-unit results and administrator-only access.
+- Review the active-ingredient preview and save fingerprints. The disposable proof matched the production revision, exercised allowed administrator edits and refused sales reps.
+- Record the production stock-split preview cost fingerprint. The disposable proof verifies Office results omit costs and preserve the quantity preview.
+- Record the rate-review preview cost fingerprint after verifying administrator access, preview rollback and application-rate results in the disposable database.
+- Refresh the dispatch-board cost fingerprint. The production-matched crew-read proof showed the board omits job costs and field crews receive the narrower job view.
+- Refresh the product import preview fingerprint. The disposable proof verifies administrator-only preview behavior and valid and invalid import rows without saving products.
+- Record the rate-cutover preview cost fingerprint. The production-matched switch and label-limit proofs verify the preview leaves per-acre price details on the administrator path.
+- Record the draft-rate and rate-review workbook cost fingerprints. The disposable proof matched five production function bodies, read a saved draft without cost fields and verified the expected role denials.
+- Review the rate cutover, rate approval, draft-rate save and stock-split save cost flags. The production-matched disposable tests exercised the saves and checked their current role and receipt behavior.
+- Refresh the draft-rate derivation cost fingerprint. The disposable proof verifies administrator access, exact retry and preservation of the existing product prices.
+- Refresh the supplier price import staging cost fingerprint. The administrator gate precedes access to cost rows and receipts. Disposable staging checks pass against the production-matched definition.
+- Refresh the manual inventory addition cost fingerprint. The production-matched proof verifies administrator-only writes and an exact retry that does not add stock twice.
+- Refresh the blend-ticket filing cost fingerprint. Both tested filing paths and exact retries return application-record identifiers without costs.
+- Refresh the job-save cost fingerprint. The production-matched retry proof covers both stock paths, whose responses contain the job ID and save status. Job completion remains under review.
+- Refresh the product import, new product and add-size cost fingerprints. Production-matched disposable tests verify administrator access, the response fields and exact retries. Sales reps are refused on all three paths.
+- Record the planning edit and product-size move cost reviews. Production-matched disposable tests verify role restrictions, projected responses and exact retries.
+- Record the billed-job guard and receiving damage notice cost reviews. Disposable tests confirm the billed-job guard preserves cost and the damage workflow sends one administrator notice per recipient without changing stock.
+- Refresh the job action list and administrator dashboard summary cost reviews. Production-matched disposable tests verify role denials, expected action rows and the action-list response fields.
+- Refresh the vendor PO save cost review. A production-matched disposable test verified exact retries, preservation of saved unit cost after an allowed quantity edit, and the driver refusal.
+- Refresh the offline staging and processing cost reviews. Disposable tests matched the production code and checked a job receipt, exact retry and the fixed office-review response for a delivery without completion evidence. The staff activity-feed findings remain open.

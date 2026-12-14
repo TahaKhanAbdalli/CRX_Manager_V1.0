@@ -1,9 +1,12 @@
 import { localToday, parseLocalDate } from './dateUtils';
 
 const FORMULA_LEADING_CHAR = /^[=+\-@\t\r\n]/;
+// A plain negative number ("-4.8") cannot run as a formula, and the apostrophe would turn it into text in Excel and Sheets.
+// A leading zero ("-00042", an account code) is not a plain number: it keeps the apostrophe so the zeros survive.
+const PLAIN_NEGATIVE_NUMBER = /^-(0|[1-9]\d*)(\.\d+)?$/;
 
 function quoteCsv(value: string): string {
-  const safeValue = FORMULA_LEADING_CHAR.test(value) ? `'${value}` : value;
+  const safeValue = FORMULA_LEADING_CHAR.test(value) && !PLAIN_NEGATIVE_NUMBER.test(value) ? `'${value}` : value;
   return `"${safeValue.replace(/"/g, '""')}"`;
 }
 

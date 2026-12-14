@@ -1,0 +1,3 @@
+**LOCAL CANDIDATE — NOT APPLIED.** `20270423230000_delete_rebate_program_atomic.sql` (SQL sha256: `55fa4304bee7a8a8e459e30e4fec6ab7cc8354d8e5c0063693b84bec3049871a`). Adds `delete_rebate_program(p_program_id, p_idempotency_key)`: an active admin deletes a rebate program and all of its claims, whatever their status, in one transaction. A failure keeps both. A required key replays the saved result for the same admin and program, so a retry after a lost reply is safe; an unknown program raises `REBATE_PROGRAM_NOT_FOUND`. Nothing else changes, and the browser no longer deletes claims and the program in two calls.
+
+For rollback, drop the function with `DROP FUNCTION public.delete_rebate_program(uuid, text)` and restore the previous Rebates page. No data migration.

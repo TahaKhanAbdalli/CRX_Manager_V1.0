@@ -273,6 +273,8 @@ node scripts/db-invariant-sweeps/run-sweeps.mjs --explain <predicate>  # header 
 | status-literals | 0 | 0 | 0 |
 | plpgsql-check | 30 errors / 11 functions (2026-06-10 first scan) | 0 | 30 — baseline queue in the execution log §4, fix via /ship, never allowlist |
 
+On 2026-12-10, the reviewed stock-split helper-gated case adds one contract-bound `ungated-secdef-mutators` exception. Its five pinned contracts must continue to match; the table above remains the original 2026-06-10 baseline. See [the disposition contract](../../docs/plans/2026-12-10-stock-split-sweep-CONTRACT.md).
+
 **RESOLVED 2026-06-11 — was an open `auth-bound-role-ungated` finding:** `generate_rup_sales_records(p_invoice_id uuid,
 p_idempotency_key text)` is an `authenticated`-EXECUTE-able SECDEF that inserts `rup_sales_records`,
 binds `auth.uid()` for `created_by`, but has **no role gate**. Its only legitimate caller is

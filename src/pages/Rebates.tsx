@@ -147,7 +147,9 @@ function Rebates() {
   const isAdmin = role === 'admin';
   // Per-claim idempotency keys: prevents double-submit on retry. New key per
   // distinct user intent (each claim creation, each transition).
-  const createClaimKey = useIdempotencyKey('create_rebate_claim', profile?.id || 'anon');
+  const keyUser = profile?.id || 'anon';
+  const createClaimKey = useIdempotencyKey('create_rebate_claim', keyUser);
+  const deleteProgramKey = useIdempotencyKey('delete_rebate_program', keyUser);
   // Transition keys scoped per (claimId, newStatus) so two concurrent admin
   // clicks on different claims don't collide on a page-scoped key (codex P2,
   // 2026-05-12) — without scoping, the second RPC's idempotency check would
@@ -525,12 +527,15 @@ function Rebates() {
     setDeleteProgramConfirmOpen(false);
     setDeleteProgramTarget(null);
     try {
-      // Delete claims first (FK constraint) — may be zero claims, so only check for error
-      const claimsResult = await supabase.from('rebate_claims').delete().eq('program_id', programId).select();
-      if (claimsResult.error) throw claimsResult.error;
-      // Zero rows valid (program may have no claims) — only check for error, not empty result
-      const result = await supabase.from('rebate_programs').delete().eq('id', programId).select();
-      checkMutationResult(result, 'Delete rebate program');
+      // One database call deletes the claims and the program together, so a failure keeps both.
+      // The key stays until the call is confirmed: a retry after a lost reply replays the saved result.
+      const { data, error } = await supabase.rpc('delete_rebate_program', {
+        p_program_id: programId,
+        p_idempotency_key: deleteProgramKey.getKeyFor(programId),
+      });
+      if (error) throw error;
+      assertRpcResult<{ program_id: string }>(data, 'delete_rebate_program');
+      deleteProgramKey.resetKeyFor(programId);
       toast('success', `Rebate program "${programName}" deleted`);
       if (profile) logActivity({ event: 'rebate_program_deleted', description: `Rebate program "${programName}" deleted`, performedBy: profile.id });
     } catch (err: unknown) {

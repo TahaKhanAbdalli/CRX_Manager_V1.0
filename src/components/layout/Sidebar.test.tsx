@@ -4,12 +4,13 @@ import { MemoryRouter } from 'react-router-dom';
 
 const mockProfile = vi.fn();
 const mockDeniedPages = vi.fn();
+const mockSignOut = vi.fn();
 
 vi.mock('../../contexts/AuthContext', () => ({
   useAuth: () => ({
     profile: mockProfile(),
     deniedPages: mockDeniedPages(),
-    signOut: vi.fn(),
+    signOut: mockSignOut,
   }),
 }));
 
@@ -82,6 +83,25 @@ describe('Sidebar', () => {
     mockProfile.mockReturnValue({ id: '1', role: 'admin', full_name: 'Admin User' });
     renderSidebar(true);
     expect(screen.getAllByText('Sign Out').length).toBeGreaterThan(0);
+  });
+
+  it('warns about other tabs before signing out', () => {
+    mockProfile.mockReturnValue({ id: '1', role: 'driver', full_name: 'Driver User' });
+    renderSidebar();
+
+    const clickSignOut = () => fireEvent.click(screen.getAllByRole('button', { name: /^sign out$/i })[0]);
+    clickSignOut();
+    const prompt = screen.getByRole('alertdialog', { name: 'Sign out of CRX?' });
+    expect(prompt).toHaveTextContent('Signing out applies to every open CRX tab.');
+    expect(mockSignOut).not.toHaveBeenCalled();
+
+    fireEvent.click(within(prompt).getByRole('button', { name: 'Keep working' }));
+    expect(mockSignOut).not.toHaveBeenCalled();
+
+    clickSignOut();
+    const finalPrompt = screen.getByRole('alertdialog', { name: 'Sign out of CRX?' });
+    fireEvent.click(within(finalPrompt).getByRole('button', { name: /^sign out$/i }));
+    expect(mockSignOut).toHaveBeenCalledTimes(1);
   });
 
   it('lists the Billing group in the order of the bookkeeper\'s day, Prepayments once', () => {

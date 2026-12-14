@@ -3,7 +3,7 @@
  * pre-fill and a vendor cost suggestion are not unsaved work; a user edit is.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const { mockNavigate, mockRpc, mockToast, mockGenerateIdempotencyKey, mockAuth, mockCatalog } = vi.hoisted(() => ({
   mockNavigate: vi.fn(),
@@ -54,7 +54,8 @@ vi.mock('../lib/db', () => ({
   assertRpcResult: <T,>(data: T) => data,
 }));
 
-vi.mock('../lib/idempotency', () => ({
+vi.mock('../lib/idempotency', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../lib/idempotency')>(),
   generateIdempotencyKey: mockGenerateIdempotencyKey,
 }));
 
@@ -108,7 +109,7 @@ describe('NewPurchaseOrder unsaved changes', () => {
     await new Promise((r) => setTimeout(r, 400));
     expect(dirty.values).not.toContain(true);
 
-    fireEvent.change(screen.getByPlaceholderText('Internal notes about this PO...'), { target: { value: 'call first' } });
+    fireEvent.change(screen.getByLabelText('Notes printed on the PO (optional)'), { target: { value: 'call first' } });
     expect(dirty.values[dirty.values.length - 1]).toBe(true);
   });
 
@@ -120,7 +121,7 @@ describe('NewPurchaseOrder unsaved changes', () => {
     expect(dirty.values).not.toContain(true);
   });
 
-  it('a cost suggestion landing after the draft saved is re-saved before the submit retry', async () => {
+  it.each([true, false])('applies a late cost only after a definitive submit refusal (lost reply=%s)', async (lost) => {
     let resolveSuggestion: (value: unknown) => void = () => {};
     let submitAttempts = 0;
     const calls: string[] = [];
@@ -131,7 +132,7 @@ describe('NewPurchaseOrder unsaved changes', () => {
       if (name === 'submit_purchase_order') {
         submitAttempts += 1;
         return Promise.resolve(submitAttempts === 1
-          ? { data: null, error: new Error('Submit failed') }
+          ? { data: null, error: lost ? new Error('Response lost') : { code: 'P0001', message: 'Submit failed' } }
           : { data: { po_id: 'po-1', status: 'submitted' }, error: null });
       }
       throw new Error(`Unexpected RPC ${name}`);
@@ -146,13 +147,14 @@ describe('NewPurchaseOrder unsaved changes', () => {
     await waitFor(() => expect(submitAttempts).toBe(1));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Submit PO' })).toBeEnabled());
 
-    resolveSuggestion({ data: [{ vendor_name: 'Test Vendor', is_preferred: true, last_cost_cents: 980 }], error: null });
-    await waitFor(() => expect(screen.getByDisplayValue('9.8')).toBeInTheDocument());
+    await act(async () => resolveSuggestion({ data: [{ vendor_name: 'Test Vendor', is_preferred: true, last_cost_cents: 980 }], error: null }));
+    if (lost) expect(screen.queryByDisplayValue('9.8')).not.toBeInTheDocument();
+    else expect(screen.getByDisplayValue('9.8')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Submit PO' }));
 
     await waitFor(() => expect(submitAttempts).toBe(2));
     expect(calls.filter((name) => name !== 'get_product_vendors')).toEqual([
-      'save_purchase_order', 'submit_purchase_order', 'save_purchase_order', 'submit_purchase_order',
+      'save_purchase_order', 'submit_purchase_order', ...(lost ? [] : ['save_purchase_order']), 'submit_purchase_order',
     ]);
   });
 });

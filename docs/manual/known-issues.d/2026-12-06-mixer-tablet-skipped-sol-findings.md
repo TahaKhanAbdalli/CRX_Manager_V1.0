@@ -1,6 +1,6 @@
 ## 2026-12-06 — Mixer tablet: two Sol findings Mason skipped, kept as follow-ups
 
-**Severity:** MED. **Area:** Field app mixer tablet (`/mixer`). **Status:** OPEN. **Owner:** Mason (decides), field app orchestrator (builds). **Tracked:** PR #3169 (skip record `docs/manual/decision-log.d/2026-12-06-pr3169-sol-skip-de4dd9e8748a.md`).
+**Severity:** MED. **Area:** Field app mixer tablet (`/mixer`). **Status:** ACCEPTED 2026-12-10 (Mason, "Leave both as is": sales reps keep the same load-correction rights as office and applicators; no office review flag for a missing leftover). **Owner:** Mason. **Tracked:** PR #3169 (skip record `docs/manual/decision-log.d/2026-12-06-pr3169-sol-skip-de4dd9e8748a.md`).
 
 Mason skipped both remaining Sol HIGH findings on #3169 and asked for them to be recorded as follow-ups. Field loading stays switched off until the second one is done.
 

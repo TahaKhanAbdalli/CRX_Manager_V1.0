@@ -186,7 +186,8 @@ staging merge. Taha or Mason handles merges into main.
 Traced from the code on 2026-10-23 (`main` at `f52fbea6b`).
 
 1. **What produces the Sol proof.** Only `scripts/write-codex-push-proof.mjs`. It runs the real
-   Codex CLI from its fixed install path (on Windows `%LOCALAPPDATA%/OpenAI/Codex/bin`, with an
+   Codex CLI from its fixed install path (on Windows the Codex app's Store package under
+   `C:/Program Files/WindowsApps` when installed, else `%LOCALAPPDATA%/OpenAI/Codex/bin`, with an
    npm-installed fallback; on Linux or macOS `~/.local/share/OpenAI/Codex/bin`; never from `PATH`), pins the model to
    `gpt-6.2-sol`, and writes `.claude/session-state/codex-review-<head>.json` only on a clean verdict.
    That folder is git-ignored. The proof never leaves the machine and is never sent to GitHub.

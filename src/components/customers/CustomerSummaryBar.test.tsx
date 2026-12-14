@@ -46,6 +46,21 @@ describe('CustomerSummaryBar', () => {
     expect(screen.getByText('Tier 1')).toBeInTheDocument();
   });
 
+  // Mason, #51 Q9 (Taha 10 Dec, M14 follow-up): a rep sees amount owed only on an own customer; the server sends null.
+  it("says the AR balance is not shown, never $0, when the server withholds it from a rep", async () => {
+    mockRpc.mockResolvedValue({
+      data: { ar_balance_cents: null, order_count: 3, delivery_count: 2, credit_tier: 2, last_activity: null },
+      error: null,
+    });
+
+    render(<CustomerSummaryBar customerId="abc-123" />);
+
+    expect(await screen.findByText('Not shown')).toBeInTheDocument();
+    expect(screen.getByText('AR Balance').closest('button, div')?.parentElement?.textContent).not.toContain('$');
+    expect(screen.getByText('3')).toBeInTheDocument();
+    expect(screen.getByText('Tier 2')).toBeInTheDocument();
+  });
+
   it('renders nothing on error', async () => {
     mockRpc.mockResolvedValue({ data: null, error: { message: 'fail' } });
 

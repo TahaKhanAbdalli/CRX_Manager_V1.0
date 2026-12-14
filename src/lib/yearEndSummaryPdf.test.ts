@@ -57,6 +57,7 @@ import {
   generateYearEndSummaryPdf,
   downloadYearEndSummaryPdf,
   downloadBatchYearEndSummaries,
+  yearEndScopeRefusal,
 } from './yearEndSummaryPdf';
 
 // ── Test Data Factories ─────────────────────────────────────────────────
@@ -225,6 +226,37 @@ describe('generateYearEndSummaryPdf', () => {
     expect(doc).toBe(mockDoc);
   });
 
+  it('adds up with an opening balance: its own line beside the sales totals, and a readable type (Mason review MED 2)', async () => {
+    await generateYearEndSummaryPdf(makeSummaryData({
+      financial: { total_invoiced_cents: 500000, opening_balance_cents: 80000, total_paid_cents: 580000, prepay_applied_cents: 0, outstanding_balance_cents: 0, invoice_count: 1 },
+      invoices: [makeInvoiceRow({ total_amount_cents: 500000 }), makeInvoiceRow({ invoice_number: 'INV-2026-002', invoice_type: 'opening_balance', field_names: null, total_acres: null, total_amount_cents: 80000 })],
+    }));
+    const texts = mockDoc.text.mock.calls.map((c) => String(c[0]));
+    expect(texts).toContain('1 invoice(s) this season · Opening balance carried over: $800.00');
+    expect(texts).toContain('Opening Balance:');
+    expect(texts).toContain('$800.00');
+    const history = vi.mocked(autoTable).mock.calls.map((c) => c[1] as { head?: string[][]; body?: string[][] })
+      .find((o) => o.head?.[0]?.[0] === 'Invoice #');
+    expect(history?.body?.map((r) => r[2])).toEqual(['standard', 'Opening balance']);
+  });
+
+  it('says nothing of an opening balance when there is none', async () => {
+    await generateYearEndSummaryPdf(makeSummaryData());
+    const texts = mockDoc.text.mock.calls.map((c) => String(c[0]));
+    expect(texts).toContain('3 invoice(s) this season');
+    expect(texts).not.toContain('Opening Balance:');
+  });
+
+  it('year-over-year: an opening balance in either season gets its own row, so Paid is explained (Sol r8 MED)', async () => {
+    await generateYearEndSummaryPdf(makeSummaryData({
+      prior_season: { total_invoiced_cents: 10000, opening_balance_cents: 90000, total_paid_cents: 100000, invoice_count: 1, total_acres: 0 },
+    }));
+    const yoy = vi.mocked(autoTable).mock.calls.find(([, o]) => (o as { head?: string[][] }).head?.[0]?.[3] === 'Change');
+    const body = (yoy![1] as { body: string[][] }).body;
+    expect(body.map((r) => r[0])).toEqual(['Total Invoiced', 'Opening balance', 'Total Paid', 'Invoice Count', 'Total Acres']);
+    expect(body[1].slice(1, 3)).toEqual(['$0.00', '$900.00']);
+  });
+
   it('handles shares', async () => {
     const doc = await generateYearEndSummaryPdf(makeSummaryData({
       shares: [makeShareRow()],
@@ -363,5 +395,14 @@ describe('downloadBatchYearEndSummaries', () => {
     ];
     await downloadBatchYearEndSummaries(summaries);
     expect(mockDoc.save).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('yearEndScopeRefusal (Mason, #51 Q9: a rep reads year-end totals for own customers only)', () => {
+  it('names the rule for a rep refused another rep\'s customer, and nothing else', () => {
+    expect(yearEndScopeRefusal({ message: 'CUSTOMER_SCOPE_DENIED', code: '42501' }))
+      .toBe("Year-end summaries are shown to the reps on this customer's commission split and to admins.");
+    expect(yearEndScopeRefusal({ message: 'boom' })).toBeNull();
+    expect(yearEndScopeRefusal(null)).toBeNull();
   });
 });

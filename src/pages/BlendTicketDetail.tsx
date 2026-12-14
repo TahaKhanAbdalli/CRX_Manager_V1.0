@@ -47,6 +47,9 @@ type PickerProduct = Product & ProductOptionPresentationModel;
 // Thrown inside loadTicketData when a newer load has started; it is not an error.
 const STALE_TICKET_LOAD = Symbol('stale blend ticket load');
 
+const readActiveApplicationServices = () => supabase.from('application_services')
+  .select('id, name, vehicle_id').eq('is_active', true).order('sort_order');
+
 type UndoFilingResult = {
   status?: string; inventory_transactions_reversed?: number; kept_on_job_lines?: number; over_taken_lines?: number;
 } | null;
@@ -73,8 +76,15 @@ function undoFilingErrorMessage(err: unknown): string {
   return `Nothing was undone. ${invoiced === 'JOB' ? 'This ticket’s job is already invoiced' : 'This ticket has an active invoice'}, so it must be corrected through billing: void the invoice first, then undo the filing.`;
 }
 
-export function BlendTicketDetail() {
+export { BlendTicketDetailRoute as BlendTicketDetail };
+
+function BlendTicketDetailRoute() {
   const { id } = useParams<{ id: string }>();
+  // A new ticket must never inherit the previous editor's form or pending actions.
+  return <BlendTicketDetail key={id} id={id} />;
+}
+
+function BlendTicketDetail({ id }: { id: string | undefined }) {
   const navigate = useNavigate();
   const { profile } = useAuth();
   usePageMeta();
@@ -104,6 +114,8 @@ export function BlendTicketDetail() {
   const [catalogLoadFailed, setCatalogLoadFailed] = useState(false);
   const [fieldsLoadFailed, setFieldsLoadFailed] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [ticketLoadFailed, setTicketLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [selectedImageIndex, setSelectedImageIndex] = useState(0);
   const [warnings, setWarnings] = useState<BlendMathWarning[]>([]);
@@ -120,10 +132,18 @@ export function BlendTicketDetail() {
   const [hasActiveInvoice, setHasActiveInvoice] = useState(false);
   const initialLoadDone = useRef(false);
   const loadSeqRef = useRef(0);
-  // The ticket the route shows now, for actions that finish after the admin may have moved to another ticket.
+  // Ignore late action replies after this ticket's editor leaves the route.
   const routeIdRef = useRef(id);
-  // Layout effect: updated in the same commit as the new route, before any late reply can run (Luna r8).
-  useLayoutEffect(() => { routeIdRef.current = id; }, [id]);
+  const routeAbortRef = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    routeIdRef.current = id;
+    routeAbortRef.current = controller;
+    return () => {
+      routeIdRef.current = undefined;
+      controller.abort();
+    };
+  }, [id]);
   const hasUnsavedChanges = isDirty || fieldsDirty || saveHydrationRequired;
   const blocker = useUnsavedChanges(hasUnsavedChanges);
 
@@ -131,7 +151,9 @@ export function BlendTicketDetail() {
   // Label of the linked job; the job picker searches the database, so no job list is loaded.
   const [jobLabel, setJobLabel] = useState('');
   const [selectedJobId, setSelectedJobId] = useState<string>('');
-  const [appServices, setAppServices] = useState<{id: string; name: string; vehicle_id: string | null}[]>([]);
+  const [appServices, setAppServices] = useState<{ id: string; name: string; vehicle_id: string | null }[]>([]);
+  const [appServicesStatus, setAppServicesStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const appServicesRead = useRef(0);
 
   // Application fields state
   const [availableFields, setAvailableFields] = useState<Field[]>([]);
@@ -227,20 +249,38 @@ export function BlendTicketDetail() {
     && ticket.payment_status === 'unbilled'
     && !hasUnsavedChanges;
 
+  const applyAppServices = useCallback((result: Awaited<ReturnType<typeof readActiveApplicationServices>>) => {
+    if (result.error) {
+      Sentry.captureException(result.error, { extra: { context: 'blend_ticket_application_services' } });
+      setAppServicesStatus('failed');
+      return;
+    }
+    setAppServices(result.data || []);
+    setAppServicesStatus('ready');
+  }, []);
+
+  const retryApplicationServices = async () => {
+    const seq = ++appServicesRead.current;
+    setAppServicesStatus('loading');
+    const result = await readActiveApplicationServices();
+    if (seq === appServicesRead.current && routeIdRef.current === id) applyAppServices(result);
+  };
+
   const loadTicketData = useCallback(async () => {
-    // Only the newest load may apply its results: a slower load of the previous ticket
-    // (the route id changed, or an earlier refresh) must never overwrite this one.
+    if (routeIdRef.current !== id) return;
+    // Only the newest load for this mounted editor may apply its results.
     const seq = ++loadSeqRef.current;
+    const isCurrent = () => seq === loadSeqRef.current && routeIdRef.current === id;
     const ensureCurrent = () => {
-      if (seq !== loadSeqRef.current) throw STALE_TICKET_LOAD;
+      if (!isCurrent()) throw STALE_TICKET_LOAD;
     };
-    const wasTrackingDirty = initialLoadDone.current;
-    // Every call is a server hydration (initial load or an explicit refetch),
-    // not a user edit. Suppress the form/products effects until all hydrated
-    // state has rendered, then re-arm dirty tracking in the animation frame.
-    initialLoadDone.current = false;
+    const serviceRead = ++appServicesRead.current;
+    setRefreshing(true);
     try {
-      const [ticketResult, imagesResult, productsResult, allProductsResult, fieldsResult, applicationRecordResult, activeInvoiceResult] = await Promise.all([
+      const [
+        ticketResult, imagesResult, productsResult, allProductsResult, fieldsResult,
+        applicationRecordResult, activeInvoiceResult, appServicesResult, ticketFieldsResult,
+      ] = await Promise.all([
         // PR-07 follow-up: dropped uploader/reviewer/salesman FK embeds;
         // resolved via profile_public_view post-fetch (see below).
         supabase
@@ -290,7 +330,12 @@ export function BlendTicketDetail() {
           .eq('blend_ticket_id', id!)
           .is('deleted_at', null)
           .or('status.is.null,status.not.in.(voided,cancelled)')
-          .limit(1)
+          .limit(1),
+        readActiveApplicationServices(),
+        supabase.from('blend_ticket_fields')
+          .select('field_id, customer_id, planned_acres, sort_order')
+          .eq('blend_ticket_id', id!)
+          .order('sort_order'),
       ]);
       ensureCurrent();
 
@@ -299,6 +344,7 @@ export function BlendTicketDetail() {
       if (productsResult.error) throw productsResult.error;
       if (applicationRecordResult.error) throw applicationRecordResult.error;
       if (activeInvoiceResult.error) throw activeInvoiceResult.error;
+      if (ticketFieldsResult.error) throw ticketFieldsResult.error;
 
       // PR-07 follow-up: resolve uploader/reviewer/salesman names via
       // profile_public_view (safe columns only). UI uses .full_name.
@@ -321,8 +367,6 @@ export function BlendTicketDetail() {
         reviewer: tdata?.reviewed_by ? profMap[tdata.reviewed_by] || null : null,
         salesman: tdata?.salesman_id ? profMap[tdata.salesman_id] || null : null,
       };
-      setTicket(enrichedTicket as BlendTicket);
-
       const fetchedImages = imagesResult.data || [];
       let unavailableImageCount = 0;
       const imagesWithSignedUrls = await Promise.all(
@@ -346,13 +390,15 @@ export function BlendTicketDetail() {
           return img;
         })
       );
+      ensureCurrent();
       if (unavailableImageCount > 0) {
         toast(
           'warning',
           `${unavailableImageCount} ticket image${unavailableImageCount === 1 ? '' : 's'} could not be loaded. The rest of the ticket is still available.`,
         );
       }
-      ensureCurrent();
+      // The required reads are complete. Pause tracking only while applying their snapshot.
+      initialLoadDone.current = false;
       setImages(imagesWithSignedUrls);
       const hydratedProducts = (productsResult.data || []) as BlendTicketProduct[];
       hydratedStateRef.current.products = hydratedProducts;
@@ -389,20 +435,8 @@ export function BlendTicketDetail() {
       setApplicationRecordTicketId(id ?? null);
       setHasActiveInvoice((activeInvoiceResult.data || []).length > 0);
       setSelectedJobId(ticketResult.data.job_id || '');
-      // Fetch application services for dropdown
-      const { data: svcData } = await supabase.from('application_services').select('id, name, vehicle_id').eq('is_active', true).order('sort_order');
-      ensureCurrent();
-      setAppServices(svcData || []);
-
-      // Load existing blend_ticket_fields
-      const { data: btfData, error: btfError } = await supabase
-        .from('blend_ticket_fields')
-        .select('field_id, customer_id, planned_acres, sort_order')
-        .eq('blend_ticket_id', id!)
-        .order('sort_order');
-      ensureCurrent();
-      if (btfError) throw btfError;
-      setTicketFields((btfData || []).map((btf: { field_id: string; customer_id: string | null; planned_acres: number | null }) => {
+      if (serviceRead === appServicesRead.current) applyAppServices(appServicesResult);
+      setTicketFields((ticketFieldsResult.data || []).map((btf: { field_id: string; customer_id: string | null; planned_acres: number | null }) => {
           const f = allFields.find(af => af.id === btf.field_id);
           return { field_id: btf.field_id, customer_id: btf.customer_id, planned_acres: btf.planned_acres?.toString() || '', field_name: f?.field_name || '' };
         }));
@@ -429,40 +463,51 @@ export function BlendTicketDetail() {
       };
       hydratedStateRef.current.formData = hydratedForm;
       setFormData(hydratedForm);
+      // Publish the header only after the required editor data has loaded.
+      setTicket(enrichedTicket as BlendTicket);
       setWeightPageRead({ header: ticketResult.data as Record<string, unknown>, lines: hydratedProducts as unknown as Record<string, unknown>[] });
       setSaveHydrationRequired(false);
-      // Mark initial load complete so future changes trigger isDirty
-      requestAnimationFrame(() => { initialLoadDone.current = true; });
-      // Duplicate detection (informational only)
+      setTicketLoadFailed(false);
+      // Let the hydrated state render before tracking edits. The warning below can still be pending.
+      requestAnimationFrame(() => {
+        if (!isCurrent()) return;
+        initialLoadDone.current = true;
+        setLoading(false);
+        setRefreshing(false);
+      });
+      // Duplicate detection is informational and can fail independently of the editor load.
+      setDuplicateWarning(null);
       if (ticketResult.data.ticket_number && ticketResult.data.ticket_date) {
-        const { data: dupeData, error: dupeError } = await supabase.rpc('check_duplicate_blend_ticket', {
-          p_ticket_number: ticketResult.data.ticket_number,
-          p_ticket_date: ticketResult.data.ticket_date,
-        });
-        ensureCurrent();
-        if (dupeError) throw dupeError;
-        assertRpcResult(dupeData, 'check_duplicate_blend_ticket');
-        const otherDupes = (dupeData || []).filter((d: { id: string }) => d.id !== ticketResult.data.id);
-        if (otherDupes.length > 0) {
-          const dupe = otherDupes[0] as { id: string; ticket_number: string };
-          setDuplicateWarning({
-            message: `A ticket with this number and date already exists (${dupe.ticket_number}). This may be a duplicate.`,
-            dupeId: dupe.id,
-            dupeNumber: dupe.ticket_number,
+        try {
+          const { data: dupeData, error: dupeError } = await supabase.rpc('check_duplicate_blend_ticket', {
+            p_ticket_number: ticketResult.data.ticket_number,
+            p_ticket_date: ticketResult.data.ticket_date,
           });
+          ensureCurrent();
+          if (dupeError) throw dupeError;
+          assertRpcResult(dupeData, 'check_duplicate_blend_ticket');
+          const dupe = (dupeData || []).find((d: { id: string }) => d.id !== ticketResult.data.id) as { id: string; ticket_number: string } | undefined;
+          if (dupe) {
+            setDuplicateWarning({
+              message: `A ticket with this number and date already exists (${dupe.ticket_number}). This may be a duplicate.`,
+              dupeId: dupe.id,
+              dupeNumber: dupe.ticket_number,
+            });
+          }
+        } catch (error) {
+          ensureCurrent();
+          Sentry.captureException(error, { level: 'warning', extra: { context: 'blend_ticket_duplicate_check' } });
         }
       }
     } catch (error) {
-      if (error === STALE_TICKET_LOAD) return;
-      // A failed refetch did not replace local state, so preserve the prior
-      // tracking mode and keep subsequent user edits protected.
-      initialLoadDone.current = wasTrackingDirty;
+      if (error === STALE_TICKET_LOAD || !isCurrent()) return;
       Sentry.captureException(error, { tags: { source: 'fetch', page: 'blend_ticket_detail' } });
       toast('error', 'Failed to load blend ticket. Please try again.');
-    } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
+      setTicketLoadFailed(true);
+      setLoading(false);
+      setRefreshing(false);
     }
-  }, [id, toast, resetFilingKey]);
+  }, [id, toast, resetFilingKey, applyAppServices]);
 
   useEffect(() => {
     if (id) {
@@ -651,8 +696,12 @@ export function BlendTicketDetail() {
     });
   }
 
+  const toastForTicket = (origin: BlendTicket): typeof toast => (kind, message) => {
+    toast(kind, routeIdRef.current === origin.id ? message : `Blend ticket ${origin.ticket_number}: ${message}`);
+  };
+
   async function handleApprove() {
-    if (!ticket || !profile) return;
+    if (!ticket || !profile || ticketLoadFailed || refreshing) return;
     setApproveConfirmOpen(false);
     if (hasUnsavedChanges) {
       toast('error', 'Save your ticket changes before approving it.');
@@ -677,14 +726,17 @@ export function BlendTicketDetail() {
         }
         logActivity({ event: 'blend_ticket_approved', description: `Blend ticket ${ticket.ticket_number} approved`, performedBy: profile.id, entityType: 'blend_ticket', entityId: ticket.id, customerId: ticket.customer_id || undefined });
       },
-      toast,
+      toast: toastForTicket(ticket),
       sentryTag: 'approve_blend_ticket',
-      onSuccess: () => navigate('/blend-tickets'),
+      onSuccess: () => {
+        if (routeIdRef.current === ticket.id) navigate('/blend-tickets');
+        else toast('success', `Blend ticket ${ticket.ticket_number} was approved.`);
+      },
     });
   }
 
   async function handleReject() {
-    if (!ticket || !profile) return;
+    if (!ticket || !profile || ticketLoadFailed || refreshing) return;
     setRejectConfirmOpen(false);
     if (hasUnsavedChanges) {
       toast('error', 'Save or discard your ticket changes before rejecting it.');
@@ -709,9 +761,12 @@ export function BlendTicketDetail() {
         }
         logActivity({ event: 'blend_ticket_rejected', description: `Blend ticket ${ticket.ticket_number} rejected`, performedBy: profile.id, entityType: 'blend_ticket', entityId: ticket.id, customerId: ticket.customer_id || undefined });
       },
-      toast,
+      toast: toastForTicket(ticket),
       sentryTag: 'reject_blend_ticket',
-      onSuccess: () => navigate('/blend-tickets'),
+      onSuccess: () => {
+        if (routeIdRef.current === ticket.id) navigate('/blend-tickets');
+        else toast('success', `Blend ticket ${ticket.ticket_number} was rejected.`);
+      },
     });
   }
 
@@ -911,7 +966,8 @@ export function BlendTicketDetail() {
   }
 
   async function handleCreateInvoice() {
-    if (!ticket || !profile) return;
+    if (!ticket || !profile || ticketLoadFailed || refreshing) return;
+    const isCurrent = () => routeIdRef.current === ticket.id;
     setCreateInvoiceConfirmOpen(false);
     if (invoiceActionBlockReason) {
       toast('error', invoiceActionBlockReason);
@@ -943,7 +999,7 @@ export function BlendTicketDetail() {
           p_created_by: profile.id,
           p_idempotency_key: key,
           ...(reason ? { p_approved_zero_lines: zeroLinesToSend(detail) } : {}),
-        }, reason)));
+        }, reason)), { isCurrent, signal: routeAbortRef.current?.signal });
         if (error) {
           // U6 #91a: the ticket's job already has a live invoice — billing the ticket
           // too would double-charge. Give a plain-English reason instead of the raw token.
@@ -953,7 +1009,8 @@ export function BlendTicketDetail() {
           // Goal 3 pricing: nothing was invoiced; staff pick the quoted price, then bill again.
           const choices = getBlendQuotePriceChoices(error);
           if (choices) {
-            setQuotePriceChoices(choices);
+            if (isCurrent()) setQuotePriceChoices(choices);
+            else toastForTicket(ticket)('info', 'Open the ticket to choose a quoted price before creating the invoice.');
             throw new CriticalActionHandledError('quote price choice required');
           }
           const missingPrice = blendTicketMissingPriceMessage(error);
@@ -979,10 +1036,10 @@ export function BlendTicketDetail() {
           entityType: 'invoice',
           entityId: firstInvoiceId,
         });
-        navigate(`/invoices/${firstInvoiceId}`);
+        if (isCurrent()) navigate(`/invoices/${firstInvoiceId}`);
       },
-      toast,
-      setLoading: setCreatingInvoice,
+      toast: toastForTicket(ticket),
+      setLoading: (busy) => { if (isCurrent()) setCreatingInvoice(busy); },
       successMessage: 'Invoice created from blend ticket',
       sentryTag: 'create_invoice_from_blend_ticket',
     });
@@ -1164,9 +1221,15 @@ export function BlendTicketDetail() {
 
   if (loading) {
     return (
-      <div className="space-y-6">
+      <div className="space-y-6" aria-busy="true">
         <Skeleton className="h-12 w-64" />
         <Skeleton className="h-96 w-full" />
+        <div className="flex justify-end">
+          <Button disabled>
+            <Save className="h-4 w-4" />
+            Save Changes
+          </Button>
+        </div>
       </div>
     );
   }
@@ -1174,7 +1237,12 @@ export function BlendTicketDetail() {
   if (!ticket) {
     return (
       <div className="text-center py-12">
-        <p className="text-gray-600">Ticket not found</p>
+        {ticketLoadFailed ? (
+          <>
+            <p role="alert" className="text-secondary">Could not load this blend ticket.</p>
+            <Button className="mt-4" disabled={refreshing} onClick={() => { void loadTicketData(); }}>Retry ticket refresh</Button>
+          </>
+        ) : <p className="text-gray-600">Ticket not found</p>}
         <Button className="mt-4" onClick={() => navigate('/blend-tickets')}>
           Back to Tickets
         </Button>
@@ -1183,10 +1251,23 @@ export function BlendTicketDetail() {
   }
 
   return (
+    <div className="space-y-6">
+      {ticketLoadFailed && (
+        <Card className="flex flex-wrap items-center gap-3 p-4">
+          <p role="alert" className="text-sm text-secondary">
+            Could not refresh this ticket. The previous details are still shown.
+            {isDirty || fieldsDirty ? ' Your draft is still visible. Reload the page to review the latest values.' : ' Retry the refresh to continue.'}
+          </p>
+          <Button size="sm" variant="secondary" disabled={refreshing || isDirty || fieldsDirty}
+            onClick={() => { void loadTicketData(); }}>
+            Retry ticket refresh
+          </Button>
+        </Card>
+      )}
     <fieldset
-      disabled={saving || savingFields}
+      disabled={saving || savingFields || refreshing || ticketLoadFailed}
       className="m-0 min-w-0 space-y-6 border-0 p-0"
-      aria-busy={saving || savingFields}
+      aria-busy={saving || savingFields || refreshing}
     >
       <Breadcrumbs items={[
         { label: 'Blend Tickets', href: '/blend-tickets' },
@@ -1475,11 +1556,28 @@ export function BlendTicketDetail() {
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Application Service</label>
-              <select value={formData.application_service_id} onChange={(e) => setFormData({ ...formData, application_service_id: e.target.value })} className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green">
+              <label htmlFor="blend-application-service" className="block text-sm font-medium text-gray-700 mb-1">Application Service</label>
+              <select
+                id="blend-application-service"
+                value={formData.application_service_id}
+                disabled={appServicesStatus !== 'ready'}
+                onChange={(e) => setFormData({ ...formData, application_service_id: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
+              >
                 <option value="">None (no application fee)</option>
+                {formData.application_service_id && !appServices.some((svc) => svc.id === formData.application_service_id) && (
+                  <option value={formData.application_service_id}>Saved service unavailable</option>
+                )}
                 {appServices.map((svc) => (<option key={svc.id} value={svc.id}>{svc.name}</option>))}
               </select>
+              {appServicesStatus === 'failed' && (
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <p role="alert" className="text-xs text-red-600">Application services could not be loaded.</p>
+                  <Button size="sm" variant="secondary" onClick={() => { void retryApplicationServices(); }}>
+                    Retry application services
+                  </Button>
+                </div>
+              )}
             </div>
 
             <div>
@@ -2076,5 +2174,6 @@ export function BlendTicketDetail() {
         variant="warning"
       />
     </fieldset>
+    </div>
   );
 }

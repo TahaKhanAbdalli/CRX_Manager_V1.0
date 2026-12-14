@@ -56,13 +56,17 @@ afterEach(() => { cleanup(); vi.useRealTimers(); db.auth = { profile: { id: 'off
 
 describe('Team Board callback outcome button', () => {
   it.each([
-    ['office', [], true],
-    ['office', ['customers'], false],
-    ['sales_rep', [], true],
-    ['driver', [], false],
-  ])('%s with %j denied sees it: %s', async (role, denied_pages, shown) => {
+    ['office', [], {}, true],
+    ['office', ['customers'], {}, true], // Office always keeps Customers (Mason, 2026-12-10)
+    ['office', [], { assigned_to: 'other' }, true], // creator only
+    ['office', [], { created_by: 'other' }, true], // assignee only
+    ['office', [], { created_by: 'other', assigned_to: 'other' }, false],
+    ['sales_rep', [], {}, true],
+    ['sales_rep', ['customers'], {}, false],
+    ['driver', [], {}, false],
+  ])('%s with %j denied and task %j sees it: %s', async (role, denied_pages, ownership, shown) => {
     db.auth = { profile: { id: 'office', full_name: 'Test Person', is_active: true, denied_pages }, role };
-    mockQueries([task('Call the farm', { linked_entity_type: 'customer', linked_entity_id: 'c1' })]);
+    mockQueries([task('Call the farm', { linked_entity_type: 'customer', linked_entity_id: 'c1', ...ownership })]);
     mount();
     fireEvent.click((await screen.findAllByRole('heading', { level: 4, name: 'Call the farm' }))[0]);
     await screen.findByRole('dialog');

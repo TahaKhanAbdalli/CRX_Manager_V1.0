@@ -1,0 +1,5 @@
+## 2026-12-13 - Final Opus review pilot: stricter evidence steps
+
+`claude-review.md`'s final-review commands now stop on every failed command or empty value. Each run writes a new uniquely named file that holds the exact command and its full terminal output. Both routes refuse to run with local Claude guidance or settings (`CLAUDE.local.md`, `.claude/settings.local.json`) present. A run counts only when its capture shows the real Opus model, a complete run and one terminal verdict, which the lander checks by hand for the fallback. The fallback states that its reviewer sees staging versions of files, and the lander then checks the PR head's versions of the files a finding depends on.
+
+The record check now needs `Builder:` as the first line of `## Proof`, counts malformed duplicate labels, treats `<pre>` like a code block, and no longer mistakes headings such as `## Proof of delivery` for a second Proof heading. A stale comment in the apply-proof ordering test now describes both accepted stops.

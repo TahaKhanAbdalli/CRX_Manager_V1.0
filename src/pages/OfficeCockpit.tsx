@@ -360,7 +360,8 @@ const TILE_LIMIT = 50;
 
 // The AR Aging page ages every invoice type but credit memos (get_ar_aging), so the overdue
 // tile lists the same types. Field-app invoices open in Field Invoices; the rest in Invoices.
-const OVERDUE_AR_INVOICE_TYPES = ['field_application', 'chemical_sale', 'misc_charge'];
+// M14: an overdue opening balance is overdue A/R like any invoice.
+const OVERDUE_AR_INVOICE_TYPES = ['field_application', 'chemical_sale', 'misc_charge', 'opening_balance'];
 
 function overdueInvoicePath(row: Pick<OverdueARRow, 'id' | 'invoice_type'>): string {
   return row.invoice_type === 'field_application' ? `/field-invoices/${row.id}` : `/invoices/${row.id}`;
@@ -369,6 +370,7 @@ function overdueInvoicePath(row: Pick<OverdueARRow, 'id' | 'invoice_type'>): str
 function overdueInvoiceKind(invoiceType: string): string {
   if (invoiceType === 'field_application') return 'Field app';
   if (invoiceType === 'chemical_sale') return 'Chemical';
+  if (invoiceType === 'opening_balance') return 'Opening balance';
   return 'Misc charge';
 }
 // "Delivered, not invoiced" pages back through completed deliveries at most this many times.

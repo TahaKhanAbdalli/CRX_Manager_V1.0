@@ -53,6 +53,8 @@ interface MonthlySummary {
   // M9 (20270301180000): refunds paid outside CRX and returned checks recorded in the month (absent before that is live)
   refunds?: { count: number; total_cents: number };
   returned_checks?: { count: number; total_cents: number };
+  // M14 (20270420180000): opening balances carried over from Chem Man, left out of the invoice figures above
+  opening_balances?: { owed_count: number; owed_cents: number; credit_count: number; credit_cents: number };
   // #2175: fingerprint of this month's figures; the close is refused unless it still matches (absent before that is live)
   review_token?: string;
 }
@@ -714,7 +716,7 @@ export default function MonthEndClose() {
           <>
             <h3 className="sr-only">Period Summary</h3>
             <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-gray-200 pt-4 @min-[44rem]:grid-cols-4">
-              <SummaryFigure label="Recognized Invoices" value={fmt(summary.invoices.total_amount_cents)} note={`${summary.invoices.posted_count} invoice${summary.invoices.posted_count === 1 ? '' : 's'}`} />
+              <SummaryFigure label="Recognized Invoices" value={fmt(summary.invoices.total_amount_cents)} note={`${summary.invoices.posted_count} invoice${summary.invoices.posted_count === 1 ? '' : 's'}${summary.opening_balances ? ' · opening balances left out' : ''}`} />
               <SummaryFigure label="Cost of Goods" value={fmt(summary.invoices.total_cost_cents)} />
               <SummaryFigure label="Gross Margin" value={fmt(summary.invoices.total_amount_cents - summary.invoices.total_cost_cents)} valueClass="text-crx-green" />
               <SummaryFigure label="Payments Received" value={fmt(summary.payments.total_cents)} note={paymentsNote(summary)} />
@@ -726,6 +728,10 @@ export default function MonthEndClose() {
               <SummaryDetail label={summary.commissions.basis === 'billed_share' ? 'Commissions on Sales Billed' : 'Commissions Earned'} value={fmt(summary.commissions.earned_cents)} />
               {summary.refunds && <SummaryDetail label="Prepay refunded" value={`${summary.refunds.count} · ${fmt(summary.refunds.total_cents)}`} />}
               {summary.returned_checks && <SummaryDetail label="Checks returned" value={`${summary.returned_checks.count} · ${fmt(summary.returned_checks.total_cents)}`} />}
+              {summary.opening_balances && (summary.opening_balances.owed_count > 0 || summary.opening_balances.credit_count > 0) && (
+                <SummaryDetail label="Opening balances (not sales)"
+                  value={`${summary.opening_balances.owed_count} owed · ${fmt(summary.opening_balances.owed_cents)} · ${summary.opening_balances.credit_count} in credit · ${fmt(summary.opening_balances.credit_cents)}`} />
+              )}
               {/* KI-130: today's receivables, not as of the period end (AR Aging has the as-of figure) */}
               <SummaryDetail label="Current AR (today)" value={fmt(summary.ar_balance_cents)}
                 valueClass={`font-bold ${summary.ar_balance_cents > 0 ? 'text-red-600' : 'text-crx-green'}`} />

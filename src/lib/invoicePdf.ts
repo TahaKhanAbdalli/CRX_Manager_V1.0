@@ -22,16 +22,27 @@ import {
   buildInvoicePdfDataFromRow as buildSharedInvoicePdfDataFromRow,
   centsPerAcre,
   deriveFieldAppAppliedAcres as deriveSharedFieldAppAppliedAcres,
+  discountOffered,
   drawInvoicePdf,
+  drawRemittanceStub,
+  dueLabel,
   fmtDate,
   fmtNum,
   InvoiceLinesUnavailableError,
   isFuelSurchargeLine,
+  loadEarlyPayForPdf as loadSharedEarlyPayForPdf,
+  loadInvoicePdfData as loadSharedInvoicePdfData,
+  readablePayerPages as readableSharedPayerPages,
+  owesNow,
+  paidInFullOn,
   productCellText,
+  STUB_HEIGHT,
+  type BillSplitPayer,
   type InvoicePdfData,
   type InvoicePrintOptions,
   type InvoiceRowForPdf,
 } from '../../supabase/functions/_shared/pdf/invoicePdf.ts';
+import { invoiceActivityLog, loadInvoiceActivity as loadSharedInvoiceActivity } from '../../supabase/functions/_shared/pdf/invoiceActivity.ts';
 import { invoiceLineEpaText } from '../../supabase/functions/_shared/brandNotes.ts';
 
 export {
@@ -49,6 +60,21 @@ export {
   type InvoicePdfItem,
   type InvoicePdfShare,
 } from '../../supabase/functions/_shared/pdf/invoicePdf.ts';
+
+/** M10: the ledger rows behind an invoice's payment totals, for its Activity Log (see the shared module). */
+export function loadInvoiceActivity(invoiceId: string, invoiceType: string | null | undefined) {
+  return loadSharedInvoiceActivity(supabase, invoiceId, invoiceType);
+}
+
+/** M5's early-pay row and note for a list print, as email reads them (see the shared module). */
+export function loadEarlyPayForPdf(inv: Parameters<typeof loadSharedEarlyPayForPdf>[1], offerCents: number) {
+  return loadSharedEarlyPayForPdf(supabase, inv, offerCents);
+}
+
+/** M10 pick 3: the payers whose invoice this user may open, each a page of a one-page-per-payer print. */
+export function readablePayerPages(payers: BillSplitPayer[]): Promise<BillSplitPayer[]> {
+  return readableSharedPayerPages(supabase, payers);
+}
 
 /** Applied acres for a field-application invoice's diluent total (see the shared module). */
 export function deriveFieldAppAppliedAcres(
@@ -69,17 +95,40 @@ export function buildInvoicePdfDataFromRow(
   return buildSharedInvoicePdfDataFromRow(supabase, inv, options);
 }
 
-export async function generateInvoicePdf(data: InvoicePdfData): Promise<JsPDFWithAutoTable> {
+/** `into`: a document already holding other invoices (one page per payer, M10); this one starts on a new page. */
+export async function generateInvoicePdf(data: InvoicePdfData, into?: JsPDFWithAutoTable): Promise<JsPDFWithAutoTable> {
   if (!data.company) data = { ...data, company: await loadCompanyInfoForPdf() };
+  // Printed two-sided, an invoice added to a file must start on a sheet front, never on the back of another payer's
+  // page (Sol r2 HIGH): after an odd page count, a blank back first.
+  if (into && into.getNumberOfPages() % 2 === 1) into.addPage();
   // Field-app parity #30: route to the legacy ("Old Print") layout when asked.
   // Both formats consume the SAME InvoicePdfData, so the money lines are
-  // identical — no recompute, Total/Payments/Prepay/Balance Due reconcile.
+  // identical — no recompute, Total/Payments/Prepay/Total due reconcile.
   if (data.options?.format === 'legacy') {
-    return generateLegacyInvoicePdf(data);
+    return generateLegacyInvoicePdf(data, into);
   }
   const { default: jsPDF } = await import('jspdf');
   const { default: autoTable } = await import('jspdf-autotable');
-  return drawInvoicePdf({ jsPDF, autoTable }, data);
+  return drawInvoicePdf({ jsPDF, autoTable }, data, into);
+}
+
+/**
+ * M10: every payer's own invoice of a Bill Split in one file, each starting on its own page, for printing and
+ * mailing (Taha, pick 5: email still sends one payer's own invoice). The pages are the payers' saved invoices, each
+ * with its own quantities and money (pick 1); the caller passes only the payers this user may open (pick 3).
+ */
+export async function downloadInvoicePdfPages(list: InvoicePdfData[]): Promise<void> {
+  if (list.length === 0) throw new Error('No invoices to print');
+  // One Settings read for the pages that lack it, so one file never mixes letterheads (Sol r2 LOW).
+  const company = list.every((d) => d.company) ? undefined : await loadCompanyInfoForPdf();
+  let doc: JsPDFWithAutoTable | undefined;
+  for (const data of list) doc = await generateInvoicePdf({ ...data, company: data.company ?? company }, doc);
+  doc!.save(list.length === 1 ? `${list[0].invoice_number}.pdf` : `${list[0].invoice_number} (${list.length} invoices).pdf`);
+}
+
+/** The emailed invoice's data for any invoice by id (shared loadInvoicePdfData), for the other payers' pages. */
+export function loadInvoicePdfDataById(invoiceId: string): Promise<InvoicePdfData> {
+  return loadSharedInvoicePdfData(supabase, invoiceId);
 }
 
 const BATCH_PDF_CONCURRENCY = 5;
@@ -150,12 +199,13 @@ export function batchInvoicePrintToast(
 // Prepay, and Balance Due all come straight from the data object, so a legacy
 // print of a posted invoice WITH a payment reconciles exactly (Total − Payments
 // − Prepay = Balance Due), and a split's per-customer rows sum to the whole.
-async function generateLegacyInvoicePdf(data: InvoicePdfData): Promise<JsPDFWithAutoTable> {
+async function generateLegacyInvoicePdf(data: InvoicePdfData, into?: JsPDFWithAutoTable): Promise<JsPDFWithAutoTable> {
   const { default: jsPDF } = await import('jspdf');
   const { default: autoTable } = await import('jspdf-autotable');
   const { deriveSplitRef } = await import('../components/field-app/customerSplit');
 
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'letter' }) as JsPDFWithAutoTable;
+  const doc = into ?? new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'letter' }) as JsPDFWithAutoTable;
+  if (into) into.addPage();
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
   const margin = 48;
@@ -172,7 +222,8 @@ async function generateLegacyInvoicePdf(data: InvoicePdfData): Promise<JsPDFWith
       doc.setFont('courier', 'normal');
       doc.setTextColor(120, 120, 120);
       doc.text(
-        [COMPANY_LEGAL_NAME, company.email, '(Old Print format)', `Generated ${generatedDateLabel()}`].filter(Boolean).join('   '),
+        // The invoice number on every sheet, so a sheet of a combined file goes to the right payer (M10 Sol HIGH).
+        [data.invoice_number, COMPANY_LEGAL_NAME, company.email, '(Old Print format)', `Generated ${generatedDateLabel()}`].filter(Boolean).join('   '),
         pageW / 2,
         footerY,
         { align: 'center' },
@@ -274,12 +325,12 @@ async function generateLegacyInvoicePdf(data: InvoicePdfData): Promise<JsPDFWith
     }
   }
 
-  // Header notes
+  // Header notes: Chem Man's Comment (M10)
   if (data.header_notes) {
     doc.setFont('courier', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(80, 80, 80);
-    const noteLines = doc.splitTextToSize(data.header_notes, pageW - margin * 2);
+    const noteLines = doc.splitTextToSize(`Comment: ${data.header_notes}`, pageW - margin * 2);
     doc.text(noteLines, margin, y);
     y += noteLines.length * 10 + 4;
   }
@@ -415,16 +466,32 @@ async function generateLegacyInvoicePdf(data: InvoicePdfData): Promise<JsPDFWith
   // Review #1873: the rows add up to BALANCE DUE as invoices.balance_cents does (a credit memo's credit used is +).
   const credit = data.credit_applied_cents ?? 0;
   if (credit > 0) totalRow('Credits Applied:', fmt(data.invoice_type === 'credit_memo' ? credit : -credit));
-  if ((data.write_off_cents ?? 0) > 0) totalRow('Write-off:', `-${fmt(data.write_off_cents ?? 0)}`);
+  // M5: the early-pay discount taken is part of write_off_cents; it prints as its own row.
+  const earlyPayCents = data.early_pay_row?.cents ?? 0;
+  if (earlyPayCents > 0) totalRow(`${data.early_pay_row?.label}:`, `-${fmt(earlyPayCents)}`);
+  if ((data.write_off_cents ?? 0) - earlyPayCents > 0) totalRow('Write-off:', `-${fmt((data.write_off_cents ?? 0) - earlyPayCents)}`);
 
   doc.setDrawColor(...black);
   doc.setLineWidth(0.6);
   doc.line(labelX, y - 4, valX, y - 4);
   y += 4;
-  totalRow('BALANCE DUE:', fmt(data.balance_cents), true);
+  const dueText = `${dueLabel(data).toUpperCase()}:`;
+  totalRow(dueText, fmt(data.balance_cents), true);
+  // M5 (chemical sales): the early-pay offer, or that it ended, under BALANCE DUE.
+  if (data.early_pay_note) {
+    doc.setFont('courier', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(90, 90, 90);
+    for (const line of doc.splitTextToSize(data.early_pay_note, valX - labelX) as string[]) {
+      doc.text(line, labelX, y);
+      y += 11;
+    }
+    doc.setTextColor(...black);
+    doc.setFontSize(9);
+  }
   // #33: informational Discount Earned line — recorded/printed, NOT deducted from the
-  // balance (so Balance Due still reconciles to total − payments − prepay − write-off).
-  if ((data.discount_earned_cents ?? 0) > 0) {
+  // balance (so Total due still reconciles to total − payments − prepay − write-off).
+  if (discountOffered(data)) {
     doc.setFont('courier', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(90, 90, 90);
@@ -432,15 +499,53 @@ async function generateLegacyInvoicePdf(data: InvoicePdfData): Promise<JsPDFWith
     doc.setTextColor(...black);
     doc.setFontSize(9);
   }
-  // Review #1873: a finance charge is already in its own invoice's balance (20260803221244), so it shows here as
-  // information, not as a row above BALANCE DUE that the balance would have to add.
-  if ((data.finance_charge_cents ?? 0) > 0) {
+  // ── Invoice Activity Log (M10): the same rows as the current layout, ending at the total due ──
+  const activity = invoiceActivityLog(data);
+  if (activity.length > 0) {
+    y += 8;
+    if (y + 60 > pageH - 48) { doc.addPage(); y = margin; }
+    doc.setFont('courier', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(...black);
+    doc.text('INVOICE ACTIVITY LOG', margin, y);
+    y += 4;
+    const logBody: Array<Array<string | { content: string; styles: { fontStyle: 'bold' } }>> = activity
+      .map((r) => [r.transaction, r.date ? fmtDate(r.date) : '', r.description, fmt(r.amountCents), fmt(r.balanceCents)]);
+    logBody.push([dueText.slice(0, -1), '', '', '', fmt(data.balance_cents)].map((content) => ({ content, styles: { fontStyle: 'bold' as const } })));
+    autoTable(doc, {
+      startY: y,
+      margin: { left: margin, right: margin },
+      head: [['Transaction', 'Date', 'Description', 'Amount', 'Balance']],
+      body: logBody,
+      theme: 'grid',
+      styles: { font: 'courier', fontSize: 7.5, cellPadding: 2.5, textColor: black, lineColor: [150, 150, 150], lineWidth: 0.4 },
+      headStyles: { fillColor: [255, 255, 255], textColor: black, fontStyle: 'bold', fontSize: 7.5, lineColor: black, lineWidth: 0.6 },
+      columnStyles: { 0: { cellWidth: 96 }, 1: { cellWidth: 62 }, 2: { cellWidth: 'auto' }, 3: { halign: 'right', cellWidth: 70 }, 4: { halign: 'right', cellWidth: 70, fontStyle: 'bold' } },
+      didDrawPage: drawLegacyFooter,
+    });
+    y = doc.lastAutoTable.finalY + 12;
+    const paidOn = paidInFullOn(data);
+    if (paidOn) {
+      if (y > pageH - 48) { drawLegacyFooter(); doc.addPage(); y = margin; }
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(...black);
+      doc.text(`PAID IN FULL ON ${fmtDate(paidOn)}. Thank you.`, margin, y);
+      y += 12;
+    }
+  }
+
+  // ── Pay-by line (M10): only while a posted or overdue invoice is owed ──
+  if (owesNow(data)) {
     doc.setFont('courier', 'normal');
     doc.setFontSize(8);
-    doc.setTextColor(90, 90, 90);
-    totalRow('Finance charge (in balance):', fmt(data.finance_charge_cents ?? 0));
     doc.setTextColor(...black);
-    doc.setFontSize(9);
+    const payBy = `${data.due_date ? `PLEASE PAY BY ${fmtDate(data.due_date)}.` : 'PAYMENT IS DUE ON RECEIPT.'} Make checks payable to ${COMPANY_LEGAL_NAME} and write the invoice number on the check.`;
+    const payLines = doc.splitTextToSize(payBy, pageW - margin * 2);
+    // Never over the footer: a long activity log can end near the foot of the page (Luna r1 L3).
+    if (y + (payLines.length - 1) * 10 > pageH - 48) { drawLegacyFooter(); doc.addPage(); y = margin; }
+    doc.text(payLines, margin, y);
+    y += payLines.length * 10 + 4;
   }
 
   // ── Footer notes ───────────────────────────────────────────────────
@@ -450,7 +555,17 @@ async function generateLegacyInvoicePdf(data: InvoicePdfData): Promise<JsPDFWith
     doc.setFontSize(8);
     doc.setTextColor(80, 80, 80);
     const lines = doc.splitTextToSize(data.footer_notes, pageW - margin * 2);
+    // Never over the footer: the activity log and pay-by line can end near the foot of the page (Sol MED).
+    if (y + (lines.length - 1) * 10 > pageH - 48) { drawLegacyFooter(); doc.addPage(); y = margin; }
     doc.text(lines, margin, y);
+    y += lines.length * 10;
+  }
+
+  // ── Tear-off remittance stub (M10): foot of the last page, only while owed ──
+  if (owesNow(data)) {
+    const stubTop = pageH - 48 - STUB_HEIGHT;
+    if (y + 8 > stubTop) { drawLegacyFooter(); doc.addPage(); }
+    drawRemittanceStub(doc, data, 'courier', margin, stubTop);
   }
 
   drawLegacyFooter();

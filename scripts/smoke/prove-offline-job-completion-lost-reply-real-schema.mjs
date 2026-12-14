@@ -126,6 +126,14 @@ try {
  const expired=complete(6); psql(`UPDATE public.idempotency_keys SET expires_at=now()-interval '1 second' WHERE idempotency_key='${key(6)}';`);
  const beforeExpired=readState(job(6)); stage(USERS.applicator,job(6),key(6),action(6),expired.snapshot);
  assertReceipt(action(6),USERS.applicator,'needs_review','TARGET_STATE_CONFLICT'); assert.equal(readState(job(6)),beforeExpired);
+ const otherOperationSnapshot=snap(job(12));
+ const otherOperationResult=attempt(USERS.applicator, `${asUser(callComplete(job(12),key(13)))} v:=r::text;`, {commit:true});
+ assert.equal(parse(otherOperationResult).success,true);
+ psql(`UPDATE public.idempotency_keys SET operation='different_operation' WHERE idempotency_key='${key(13)}';`);
+ assert.equal(scalar(`SELECT operation FROM public.idempotency_keys WHERE idempotency_key='${key(13)}';`),'different_operation');
+ const beforeOtherOperation=readState(job(12));
+ stage(USERS.applicator,job(12),key(13),action(13),otherOperationSnapshot);
+ assertReceipt(action(13),USERS.applicator,'needs_review','TARGET_STATE_CONFLICT'); assert.equal(readState(job(12)),beforeOtherOperation);
  const editSnapshot=snap(job(7)); psql(`UPDATE public.jobs SET updated_at=clock_timestamp()+interval '1 second' WHERE id='${job(7)}';`);
  const editState=readState(job(7)); stage(USERS.applicator,job(7),key(7),action(7),editSnapshot);
  assertReceipt(action(7),USERS.applicator,'needs_review','TARGET_STATE_CONFLICT'); assert.equal(readState(job(7)),editState);

@@ -1,0 +1,5 @@
+## 2026-12-10 — Office always keeps the Customers page
+
+**Decision (Mason, 2026-12-10):** Office users must always be able to view customers (phone, email, address) and log calls; Page Access must not strip either (answering Taha's 2026-12-09 staging audit). Asked whether the Customers switch should still be able to stop an Office user editing customers, Mason answered "A: no switch for Office".
+**Why:** billing staff call customers about balances; the database already allowed Office to read customers and log calls whatever Page Access said, and only the screens blocked them.
+**What this forbids/implies:** Settings > Page Access shows no Customers switch for Office ("Always on for this role: Customers."), and `hasPageAccess` ignores a stored Office Customers denial. One admin Save of such a user clears the stored denial, after which the database also allows that user's customer edits (as approved for Office on 2026-12-04). Sales reps keep the Customers switch. Contract: `docs/plans/2026-12-10-office-keeps-customers-CONTRACT.md`.

@@ -13,7 +13,8 @@
 // Deliberately Claude-only hooks (NOT wired for Codex), each with why:
 export const CLAUDE_ONLY_HOOKS = new Set([
   // Codex has its OWN production guard (.codex/hooks/production-action-guard.mjs)
-  // that covers pushes AND PR merges, so Codex doesn't wire Claude's push/merge
+  // that covers pushes AND PR merges (Codex lands into staging only, Mason
+  // 2026-12-10, with pr-merge-guard's checks), so Codex doesn't wire Claude's push/merge
   // guards. That guard runs the same landing claim (pr-claim-lib.mjs) for pushes
   // and merges (#1948); only Claude's push guard also claims a Sol run.
   "codex-push-guard.mjs",
@@ -37,6 +38,11 @@ export const CLAUDE_ONLY_HOOKS = new Set([
   // (SendMessage, the app's send_message), which Codex does not have. Codex
   // sessions take no Sol claim, only merge claims, and never merge.
   "ready-claim-warning.mjs",
+  // Staging review lock: only Claude runs the /review-workflow Workflow it protects.
+  "staging-review-lock.mjs",
+  // Staging-proof Stop check: it only re-checks PRs this session merged into staging, and Codex never
+  // merges (AGENTS.md › Autonomous landing). Its PostToolUse half runs for both through posttool-router.mjs.
+  "staging-proof-reminder.mjs",
 ]);
 
 // Deliberately Codex-only shared hooks (in .codex/hooks.json but NOT settings.json).

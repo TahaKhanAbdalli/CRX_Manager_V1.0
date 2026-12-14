@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Search, X } from 'lucide-react';
 import { Sentry } from '../../lib/sentry';
 import { useToast } from './Toast';
@@ -112,12 +112,6 @@ export default function RecordSearchPicker<T extends { id: string }>({
     if (!isOpen || !editedRef.current) setQuery(selectedLabel);
   }, [selectedLabel, value, isOpen]);
 
-  // A reply that lands after the box is disabled or gone must not touch it.
-  useEffect(() => {
-    if (disabled) requestRef.current += 1;
-  }, [disabled]);
-  useEffect(() => () => { requestRef.current += 1; }, []);
-
   const runSearch = useCallback(async (q: string, key: string) => {
     const requestId = ++requestRef.current;
     if (q.length < MIN_QUERY_LENGTH) {
@@ -161,9 +155,13 @@ export default function RecordSearchPicker<T extends { id: string }>({
 
   // Only search while the text differs from the selected record's name.
   const term = isOpen && !disabled && query !== selectedLabel ? query.trim() : '';
-  useEffect(() => {
+  useLayoutEffect(() => {
     const t = setTimeout(() => runSearch(term, searchKey), 200);
-    return () => clearTimeout(t);
+    return () => {
+      clearTimeout(t);
+      // Invalidate the old reply as soon as the input changes, before the next debounce ends.
+      requestRef.current += 1;
+    };
   }, [term, searchKey, retryCount, runSearch]);
 
   const select = (record: T) => {

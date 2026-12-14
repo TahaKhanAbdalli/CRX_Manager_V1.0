@@ -1,6 +1,7 @@
 import { fetchAllRows, pageWithList } from './pagedRead';
 
-export const FIELD_SOURCED_FROM_DB_READY = false;
+// On since lane A (2026-12-07): needs 20270413210000 live, or every office job save is blocked.
+export const FIELD_SOURCED_FROM_DB_READY = true;
 const JOB_STOCK_PATH_COLUMN = 'stock_path' as const;
 const JOB_CHEMICAL_SOURCE_VENDOR_COLUMN = 'source_vendor_id' as const;
 const JOB_CHEMICAL_SOURCE_SELECT = 'id, source_vendor_id';
@@ -30,9 +31,20 @@ function hasErrorCodePrefix(error: unknown, prefix: string): boolean {
 }
 
 export function jobSaveErrorMessage(error: unknown): string | null {
-  return hasErrorCodePrefix(error, FIELD_PLAN_FIELD_HAS_WORK_PREFIX)
-    ? FIELD_PLAN_FIELD_HAS_WORK_MESSAGE
-    : null;
+  if (hasErrorCodePrefix(error, FIELD_PLAN_FIELD_HAS_WORK_PREFIX)) return FIELD_PLAN_FIELD_HAS_WORK_MESSAGE;
+  const line = error && typeof error === 'object' && 'details' in error && typeof error.details === 'string' && error.details
+    ? ` Check ${error.details}.`
+    : '';
+  if (hasErrorCodePrefix(error, 'CHEM_COST_UNIT_UNCONVERTIBLE')) {
+    return `Nothing was saved. The catalog cost could not be converted to a chemical line’s unit.${line} Use the product’s stock unit or ask an admin to enter the cost in the line’s unit.`;
+  }
+  if (hasErrorCodePrefix(error, 'CHEM_COST_CATALOG_MISSING')) {
+    return `Nothing was saved. Enter a cost for the chemical line whose catalog cost is missing.${line}`;
+  }
+  if (hasErrorCodePrefix(error, 'CHEM_COST_SUPPLIER_CONFLICT')) {
+    return `Nothing was saved. The selected supplier has conflicting saved costs for this product and unit.${line} An admin must enter the cost for the line.`;
+  }
+  return null;
 }
 
 export type JobStockPath = 'at_completion' | 'batch';
@@ -92,6 +104,16 @@ export function jobSupportsVendorSourcing(
   return featureReady && isOffice && stockPath.available && stockPath.path === 'batch';
 }
 
+// The legacy "Customer supplied" tick: batch jobs use Sourced from, and an unknown office path locks it
+// so a tick cannot be dropped when the path turns out batch (lane A Sol MED).
+export function legacyCustomerSuppliedLocked(
+  featureReady: boolean,
+  isOffice: boolean,
+  stockPath: JobStockPathRead,
+): boolean {
+  return featureReady && isOffice && (!stockPath.available || stockPath.path === 'batch');
+}
+
 export function sourceReadBlocksJobSave(
   featureReady: boolean,
   isOffice: boolean,
@@ -105,14 +127,13 @@ export function sourceReadBlocksJobSave(
   },
 ): boolean {
   if (!featureReady || !isOffice) return false;
+  // An unknown path (failed or still loading) blocks every office save: the screen cannot tell
+  // whether the job needs its line sources, and it never falls back to CRX (lane A R1).
+  if (!reads.stockPath.available) return true;
   // Only a job known to be at_completion never carries vendor sources.
-  if (reads.stockPath.available && reads.stockPath.path !== 'batch') return false;
-  // A new job needs its path; any other job must not save without its saved sources,
-  // because the payload would send source_vendor_id: null and wipe them. An unknown path also
-  // leaves vendor lines out of the payload (batch save_job then refuses), so say so here first.
-  if (!reads.stockPath.available && (reads.isNew || reads.hasSourceVendorLine)) return true;
-  return !reads.chemicalSourcesAvailable
-    || (reads.stockPath.available && !reads.vendorListAvailable && reads.hasSourceVendorLine);
+  if (reads.stockPath.path !== 'batch') return false;
+  // A batch job must not save without its saved sources (lines would lose their supplier).
+  return !reads.chemicalSourcesAvailable || (!reads.vendorListAvailable && reads.hasSourceVendorLine);
 }
 
 const unavailableStockPath: JobStockPathRead = { available: false, path: null };

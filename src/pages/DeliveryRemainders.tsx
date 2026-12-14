@@ -2,7 +2,7 @@
  * DeliveryRemainders — Shows all pending delivery remainder items across all customers.
  * Allows creating follow-up deliveries from grouped remainders.
  */
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useLayoutEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AlertTriangle, Truck, Package } from 'lucide-react';
 import Card from '../components/ui/Card';
@@ -18,6 +18,8 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import HelpTip from '../components/ui/HelpTip';
 import PageHeader from '../components/ui/PageHeader';
 import { toSentryError } from '../lib/sentryError';
+import { hasPageAccess } from '../lib/pagePermissions';
+import { useLatestRef } from '../hooks/useLatestRef';
 
 interface RemainderRow {
   id: string;
@@ -42,7 +44,14 @@ interface RemainderRow {
 export default function DeliveryRemainders() {
   const navigate = useNavigate();
   const { toast } = useToast();
-  const { profile } = useAuth();
+  const { profile, deniedPages } = useAuth();
+  const canViewDeliveries = hasPageAccess(profile?.role ?? null, deniedPages, 'deliveries');
+  const isCurrentPage = useRef(false);
+  useLayoutEffect(() => {
+    isCurrentPage.current = true;
+    return () => { isCurrentPage.current = false; };
+  }, []);
+  const canViewDeliveriesRef = useLatestRef(canViewDeliveries);
   const followupIdem = useIdempotencyKey('create_followup_delivery', profile?.id || '');
   const [remainders, setRemainders] = useState<RemainderRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -115,6 +124,8 @@ export default function DeliveryRemainders() {
   const customerCount = new Set(remainders.filter((r) => r.status === 'pending').map((r) => r.customer_id)).size;
 
   const handleCreateFollowup = async (deliveryId: string) => {
+    if (creating !== null) return;
+    const startedBrowserPath = window.location.pathname;
     setCreating(deliveryId);
     try {
       // Keyed per remainder row: a retry on row A reuses A's key, row B never redeems A's receipt.
@@ -126,13 +137,24 @@ export default function DeliveryRemainders() {
       if (error) throw error;
       const followupResult = assertRpcResult<{ delivery_id: string; delivery_number: string; item_count: number }>(data, 'create_followup_delivery');
       followupIdem.resetKeyFor(deliveryId);
+      // The browser address can change before React commits the next route.
+      // The mount check also covers leaving the page and returning before the reply.
+      const stillOnStartingRoute = isCurrentPage.current
+        && window.location.pathname === startedBrowserPath;
       toast('success', `Follow-up delivery ${followupResult.delivery_number} created with ${followupResult.item_count} item(s)`);
-      navigate(`/deliveries/${followupResult.delivery_id}`);
+      if (stillOnStartingRoute) {
+        if (canViewDeliveriesRef.current) {
+          navigate(`/deliveries/${followupResult.delivery_id}`);
+        } else {
+          await fetchRemainders();
+        }
+      }
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'create_followup_delivery' } });
       toast('error', sanitizeError(err));
+    } finally {
+      setCreating(null);
     }
-    setCreating(null);
   };
 
   const columns: Column<RemainderRow>[] = [
@@ -178,12 +200,14 @@ export default function DeliveryRemainders() {
       header: 'Original Delivery',
       sortable: true,
       render: (row) => (
-        <button
-          onClick={(e) => { e.stopPropagation(); navigate(`/deliveries/${row.original_delivery_id}`); }}
-          className="text-crx-green hover:underline text-sm"
-        >
-          {row.original_delivery_number}
-        </button>
+        canViewDeliveries ? (
+          <button
+            onClick={(e) => { e.stopPropagation(); navigate(`/deliveries/${row.original_delivery_id}`); }}
+            className="text-crx-green hover:underline text-sm"
+          >
+            {row.original_delivery_number}
+          </button>
+        ) : row.original_delivery_number
       ),
     },
     {
@@ -242,11 +266,12 @@ export default function DeliveryRemainders() {
             size="sm"
             icon={<Truck className="w-3 h-3" />}
             onClick={(e) => { e.stopPropagation(); handleCreateFollowup(row.original_delivery_id); }}
+            disabled={creating !== null}
             loading={creating === row.original_delivery_id}
           >
             Follow-up
           </Button>
-        ) : row.followup_delivery_id ? (
+        ) : row.followup_delivery_id && canViewDeliveries ? (
           <button
             onClick={(e) => { e.stopPropagation(); navigate(`/deliveries/${row.followup_delivery_id}`); }}
             className="text-xs text-crx-green hover:underline"

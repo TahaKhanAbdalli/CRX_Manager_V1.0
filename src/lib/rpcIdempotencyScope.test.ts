@@ -228,7 +228,8 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   create_direct_order_with_credit_notice: ['create_direct_order'],
   send_direct_order_credit_notice: ['create_direct_order'],
   _guard_idempotency_key_insert: ['allocate_payment'],
-  // Field-load candidate batch implementation shares save_job's receipt so a retry survives a stock-path switch.
+  // Both private save_job writers share its receipt so a retry survives a stock-path switch.
+  _save_job_cost_step2_impl: ['save_job'],
   _save_job_cost_step2_batch_impl: ['save_job'],
   // Read-only: a queued Field Mode completion looks up the caller's own bound complete_job receipt
   // (same key, actor, fingerprint) to record a lost-reply copy as done (#3008). It never writes that namespace.
@@ -327,6 +328,9 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // wrapper's receipt namespace. 20261027040000 (sent-price lock) re-emits the live bodies;
   // changing the literal would orphan existing receipts.
   _save_quote_below_cost_impl_20260810: ['save_quote'],
+  // Same RENAME for duplicate_quote's body (20260812115237); 20270426170000 re-emits it only so the copy names the
+  // new-quote sales rep. Changing the literal would orphan existing receipts.
+  _duplicate_quote_below_cost_impl_20260810: ['duplicate_quote'],
   _create_quote_version_owner_impl: ['create_quote_version'],
   _convert_quote_to_order_below_cost_impl_20260810: ['convert_quote_to_order'],
   // Direct EXECUTE is revoked (proacl postgres-only, live 2026-10-13). These are the private
@@ -378,6 +382,12 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   // Same rename for start_job; 20261217100000 (KI-73 part C) re-emits it only to end whole-job access with
   // the job. Changing the literal would orphan existing receipts.
   _start_job_replay_impl_20261015: ['start_job'],
+  // Same rename for rollover_quote_to_season (batch 4e, 20261123110000); 20270420160000 re-emits it only so a
+  // rollover keeps each section's level, need date and quantity. Changing the literal would orphan existing receipts.
+  _rollover_quote_to_season_replay_impl_20261015: ['rollover_quote_to_season'],
+  // Same rename for create_quote_from_template (batch 4e); 20270424000000 re-emits it (and the rollover body) only so
+  // a turned-off product's line is left out and named. Changing the literal would orphan existing receipts.
+  _create_quote_from_template_replay_impl_20261015: ['create_quote_from_template'],
   // Batch 4d (20261114200000) renamed the save_field body; field application FP-1 (20270305190000) re-emits it to
   // save splits through the versioned writer and keeps the public 'save_field' literal the wrapper's receipts use.
   _save_field_replay_impl_20261015: ['save_field'],
@@ -551,6 +561,7 @@ const OTHER_OPERATION_REFERENCES: Record<string, string[]> = {
   _void_payment_replay_impl_20261015: ['void_payment'],
   _create_commission_payment_intent_impl_20260809: ['create_commission_payment'],
   _dispatch_job_locations_replay_impl_20261015: ['dispatch_job_locations'],
+  _undispatch_job_locations_replay_impl_20261015: ['undispatch_job_locations'],
   _create_inventory_hold_intent_impl_20260905: ['create_inventory_hold'],
   _transition_rebate_claim_replay_impl_20261015: ['transition_rebate_claim'],
   _create_rush_order_below_cost_impl_20260810: ['create_rush_order'],

@@ -13,7 +13,7 @@ Crop RX Solutions' production agricultural chemical distribution app. Repository
 - Mason cannot safely review code or diffs. Own the technical process: plain-English outcomes, risk, proof, and one recommended next step.
 - Mason should never have to nudge. Keep moving through authorized work; report milestones and what failed, what it means, and what you are trying next.
 - Decide routine details. Only genuine business decisions stop for Mason (2026-11-20): deletions, an unrequested change to money, stock, invoices or what customers see, a finding where both answers are business choices, or a live apply failing partway (stop all, report). Fix, re-review and land the rest; keep working while waiting. Genuine stops begin `NEEDS MASON - ACTION REQUIRED` or `NEEDS MASON - DECISION REQUIRED`, with the reason and exact app-native action.
-- **Not stops; fix these yourself (Mason, 2026-12-03):** your own wording, record or format slips (correct your own summaries openly; never falsify an approval or evidence), technical choices no rule reserves for him, and repeat FYIs about an unchanged outage (a gate it blocks is still a stop). Every stop and reserved action this contract names is unchanged, and an outage never counts as a passed gate.
+- Correct your own wording, records and formatting openly. Never falsify approval or evidence. Resolve routine technical choices yourself. Skip repeat notices for an unchanged outage. A blocked gate stays blocked and all stop rules apply.
 
 ## Operating Contract
 
@@ -35,7 +35,7 @@ Current code, migrations, tests, grants, and live read-only evidence outrank his
 | Database, migration, or RLS | `docs/workflows/DATABASE_CHANGE_CHECKLIST.md`, `docs/workflows/RLS_SECURITY_GUIDE.md`, `.claude/schema-registry.json` |
 | Quote-to-cash or inventory | `docs/workflows/QUOTE_TO_DELIVERY.md` or `docs/workflows/INVENTORY_RULES.md` |
 | Frontend/UI | `docs/workflows/UI_PATTERNS.md` |
-| Delegation, agent collaboration, or agent-surface changes | `docs/workflows/AGENT_COLLABORATION.md` and `docs/reference/agent-guardrails.md` |
+| Delegation, agent collaboration, or agent-surface changes | `docs/workflows/AGENT_COLLABORATION.md` and relevant sections of `docs/reference/agent-guardrails.md` (search by tool or rule) |
 | Choosing a Codex model or effort | `docs/reference/codex-model-tuning.md` |
 | Push, PR finalization, merge, release, or a live migration apply | `.claude/commands/ship.md` |
 | Settled decisions, known problems, or current status | `docs/manual/DECISION_LOG.md` + `decision-log.d/`, `docs/manual/KNOWN_ISSUES.md` + `known-issues.d/`; `docs/manual/CURRENT_STATE.md` |
@@ -65,13 +65,13 @@ Choose the simplest complete implementation preserving business rules: existing 
 - **Taha (Mason, 2026-11-06):** only comment on his PRs; his own Sol lands his; our applies + hold-list PRs wait for him: `ship.md` › Taha's PRs.
 - **Staging-first:** feature PRs, migrations too, target `staging` with all `main` gates; only `release/next` and `hotfix/<name>` go into `main`; Taha or Mason merges them and the back-merge, never an agent. Agents never approve PRs or merge a `.github/` change. Taha's PRs: comment only. Details: `ship.md` › Staging and › Taha's PRs.
 - **CodeRabbit is optional:** only a PR labelled `needs-coderabbit` needs its review. Never post `@coderabbitai` commands on an unlabelled PR; never ask Mason to comment, label, or click for CodeRabbit. For CodeRabbit and the Codex GitHub App, fix or refute every comment in one push and resolve its thread (replies optional; outdated threads never hold a merge); fixes stay on the same PR. Rules: `ship.md` Step 8.
-- **Autonomous landing.** Codex never merges, and hands every live apply, dry runs too, to Claude. Claude merges a PR into `staging` once the merge gate passes and any owner hold clears, and applies a hotfix's or release's NON-destructive migration before Taha or Mason merges it, through the apply gate (`ship.md` Step 8).
+- **Autonomous landing.** Claude or Codex merges a PR into `staging` once the merge gate passes and any owner hold clears (Mason, 2026-12-10). Codex never touches production: no other base, no deploy, and every live apply, dry runs too, goes to Claude. Claude applies a hotfix's or release's NON-destructive migration before Taha or Mason merges it, through the apply gate (`ship.md` Step 8).
 - Get Mason’s explicit approval in the current conversation before force-pushing, applying a DESTRUCTIVE migration (deletes rows or drops data; his plain `yes` to its request, valid 24 hours), changing live data outside a reviewed migration, deploying an Edge Function or out-of-band production change, deleting data, or changing secrets, authentication, permissions (outside a migration), billing, domains, or ownership.
 
 ## Verification and Closeout
 
 - Done needs observed behavior and risk-matched proof, not just new tests; state unverified behavior and its risk. Verify findings against current code or live read-only evidence; report location/severity. Plans need files, risks, verification; changes need protected delivery or a named parking reason and owner.
-- Unasked, whoever opens, hands off or lands a PR (role limits apply) makes it carry `## Proof` (test commands and results or why none, what you observed, anything not run with its risk, review verdicts with their commit) and `## Follow-ups` (each item in plain words with its issue, KI or `known-issues.d` home, or `- None`), current at that point. A summary update never changes evidence; a follow-up never resolves a finding or lifts a gate.
+- Unasked, whoever opens, hands off or lands a PR (role limits apply) makes it carry `## Proof` (test commands and results or why none, what you observed, anything not run with its risk, review verdicts with their commit) and `## Follow-ups` (each item in plain words with its issue, KI or `known-issues.d` home, or `- None`), current at that point. A summary update never changes evidence; a follow-up never resolves a finding or lifts a gate. Codex-written code kept in Mason's staging PRs needs the final Opus review, recorded there, before an agent merges it (`ship.md` › Final Opus review).
 - Close substantial work `COMPLETE`, `READY FOR APPROVAL`, `BLOCKED`, or `PARTIAL`: outcome, proof, remaining owner, one next step. Automation never loosens gates.
 
 ## Knowledge Vaults

@@ -15,9 +15,11 @@ type ExpiredIntentLock = {
 const CLEAR_ROLES: readonly string[] = ['admin', 'sales_rep', 'driver', 'applicator', 'office'];
 
 // KI-27: the only way out of an expired uncertain-mutation lock in this browser.
-export default function ClearExpiredIntentButton({ intent, operation }: {
+export default function ClearExpiredIntentButton({ intent, operation, onCleared }: {
   intent: ExpiredIntentLock;
   operation: string;
+  /** Runs once the request is cleared, before the reload: a screen that keeps its form elsewhere (a saved draft) empties it. */
+  onCleared?: () => void;
 }) {
   const { role, profile } = useAuth();
   const { toast } = useToast();
@@ -89,6 +91,11 @@ export default function ClearExpiredIntentButton({ intent, operation }: {
     // The clear unlocks the screen, but it may still hold the recovered form values:
     // block every click and key until the reload, or they could be resent under a new key.
     document.body.inert = true;
+    try {
+      onCleared?.();
+    } catch (err) {
+      try { Sentry.captureException(err, { tags: { operation, action: 'clear_expired_intent_on_cleared' } }); } catch { /* the reload below still runs */ }
+    }
     const outcomeLogged = logOutcome('uncertain_request_cleared', 'succeeded');
     let flushed: Promise<unknown> = Promise.resolve();
     try {

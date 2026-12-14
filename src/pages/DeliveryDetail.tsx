@@ -34,6 +34,7 @@ import { logActivity } from '../lib/activityLogger';
 import { sumNeedByProduct } from '../lib/inventoryShortage';
 import { sendEmail, EmailUnconfirmedError } from '../lib/emailService';
 import { buildDeliveryReceiptHtml } from '../lib/deliveryReceiptEmail';
+import { assertManualTripCurrent, manualReceiptSigner, readManualConfirmation } from '../lib/manualDeliveryConfirmation';
 import { RECEIPT_COMPLETED_BY_EARLIER_ATTEMPT_MESSAGE, RECEIPT_NO_EMAIL_ON_FILE_MESSAGE } from '../lib/deliveryCompletionEmail';
 import { buildLinesSeen, countTicketPhotosForLoad, fetchReceiptRecipient, LINES_CHANGED_ON_SERVER_MESSAGE, linesChangedOnServer, staleProofPhotoMessage, INVALID_SIGNATURE_MESSAGE, isLoadProofRefusal, isNetworkFailure, keptQuantity, LINES_LOADING_MESSAGE, type LineSeen, loadProofProblem, NOTHING_DELIVERED_MESSAGE, sameLinesSeen, SIGNATURE_LOAD_CHANGED_MESSAGE, isSignatureDataUrl, isSignatureImageMissing, evidencePhotoForLoad, reconcileFailedCompletion, signatureDigest, signatureImagePathFor, storedNoProofReason, uploadSignatureImage } from '../lib/deliveryEvidence';
 import { notifySavedDeliveryCompletion } from '../lib/notificationTriggers';
@@ -93,6 +94,8 @@ const PRIORITY_BADGE: Record<string, BadgeVariant> = {
   high: 'warning',
   urgent: 'error',
 };
+
+const PARTIAL_DELIVERY_HELP = 'Enter the quantities you delivered. After completion, an admin or sales rep can select Create Follow-up Delivery under Remaining Items to schedule the rest.';
 
 interface CreateDeliveryInvoiceResult {
   success: boolean;
@@ -169,6 +172,7 @@ export default function DeliveryDetail() {
     signatureRouteIdRef.current = id;
     setSignedSignatureUrl(null);
     setSignatureUrlFailed(false);
+    return () => { signatureRouteIdRef.current = undefined; };
   }, [id]);
 
   // Driver completion state
@@ -729,6 +733,7 @@ export default function DeliveryDetail() {
   }, [items, delivery]);
 
   const updateDeliveryQty = (itemId: string, qty: number, max: number) => {
+    if (completeClaimRef.current) return;
     setDeliveryQtys((prev) => ({ ...prev, [itemId]: Math.max(0, Math.min(qty, max)) }));
   };
 
@@ -1177,6 +1182,7 @@ export default function DeliveryDetail() {
 
   const handleCreateFollowup = async () => {
     if (!profile) return;
+    const startedPath = window.location.pathname;
     setCreatingFollowup(true);
 
     // F1 (Codex round 5): retaining the key past the assert is only worth anything if the
@@ -1197,7 +1203,8 @@ export default function DeliveryDetail() {
       const result = assertRpcResult<{ delivery_id: string; delivery_number: string; item_count: number }>(data, 'create_followup_delivery');
       followupIdem.resetKey();
       toast('success', `Follow-up delivery ${result.delivery_number} created with ${result.item_count} items`);
-      navigate(`/deliveries/${result.delivery_id}`);
+      // The address can change before React unmounts this page while the next route loads.
+      if (signatureRouteIdRef.current === id && window.location.pathname === startedPath) navigate(`/deliveries/${result.delivery_id}`);
     } catch (err: unknown) {
       toast('error', sanitizeError(err));
     } finally {
@@ -1631,8 +1638,19 @@ export default function DeliveryDetail() {
   };
 
   // A paused receipt whose hand send never went out: the server will not send it either, so say so (Taha LOW).
-  const warnHeldNotSent = (deliveryNumber: string) => {
-    toast('warning', `Delivery ${deliveryNumber}: the email did not go out. Its receipt is on "Customer receipts to check" and the server will not send it. Send it again, or an admin can mark it handled.`);
+  const warnHeldNotSent = (deliveryNumber: string, mayHaveSent: boolean) => {
+    const message = mayHaveSent
+      ? `Delivery ${deliveryNumber}: the server may already have emailed this receipt. It is on "Customer receipts to check" and the server will not send it again. Check with the customer before sending; an admin can mark it handled.`
+      : `Delivery ${deliveryNumber}: the email did not go out. Its receipt is on "Customer receipts to check" and the server will not send it. Send it again, or an admin can mark it handled.`;
+    toast('warning', message);
+  };
+  const warnEarlierHeld = (deliveryNumber: string, earlierHeld: boolean, heldNotSent: boolean) => {
+    if (earlierHeld && !heldNotSent) toast('warning', `Delivery ${deliveryNumber}: the server may already have emailed this receipt. It is on "Customer receipts to check" and the server will not send it again. Check with the customer before sending; an admin can mark it handled.`);
+  };
+  const wasEarlierHeld = (confirmedFor: string | undefined, deliveryId: string) =>
+    confirmedFor === deliveryId && resendCopyCheck?.outcome === 'paused';
+  const toastResendError = (deliveryId: string, error: unknown) => {
+    if (signatureRouteIdRef.current === deliveryId) toast('error', sanitizeError(error));
   };
 
   // ── Resend Delivery Confirmation Email ──────────────────────────────────
@@ -1649,31 +1667,37 @@ export default function DeliveryDetail() {
     setResendCopyCheck(null);
     setSendingEmail(true);
     let heldNotSent = false;
+    let heldMayHaveSent = false;
+    const earlierHeld = wasEarlierHeld(confirmedFor, delivery.id);
     try {
+      const prepared = await readManualConfirmation(delivery.id, delivery.customer_id);
+      if (signatureRouteIdRef.current !== delivery.id) return;
       // Always asked, a confirmed second copy too: the server refuses a delivery no longer completed (Sol HIGH).
       const paused = await pauseQueuedReceipt(delivery.id);
       if (!paused) return;
       heldNotSent = paused.outcome === 'paused';
+      heldMayHaveSent = receiptMayAlreadyBeSent(paused);
       // The office moved to another delivery while this answer was on its way: send nothing, show nothing.
       if (signatureRouteIdRef.current !== delivery.id) return;
-      if (confirmedFor !== delivery.id && receiptMayAlreadyBeSent(paused)) { heldNotSent = false; setResendCopyCheck(paused); return; }
+      if (confirmedFor !== delivery.id && heldMayHaveSent) { heldNotSent = false; setResendCopyCheck(paused); return; }
       // The current picks, so a brand corrected after completion shows (Brand PR B-3).
       const brandInfo = await loadDeliveryBrandInfo(delivery.id);
       // Moved to another delivery during the lookup: send nothing; the paused receipt stays listed (Luna MED).
       if (signatureRouteIdRef.current !== delivery.id) return;
-      const deliveredLines = items
-        .filter((item) => (item.quantity_delivered ?? item.quantity) > 0)
-        .map((item) => ({ name: item.product?.product_name || 'Product', qty: item.quantity_delivered ?? item.quantity, ...brandInfo.get(item.id) }));
+      await assertManualTripCurrent(prepared, delivery.customer_id);
+      if (signatureRouteIdRef.current !== delivery.id) return;
+      const deliveredLines = prepared.lines.filter((item) => item.quantity_delivered! > 0)
+        .map((item) => ({ name: item.product?.product_name || 'Product', qty: item.quantity_delivered!, ...brandInfo.get(item.id) }));
 
       // A delivery recorded without proof has no customer signer to show (its signer is office text).
       const html = buildDeliveryReceiptHtml({
         variant: 'confirmation',
-        deliveryNumber: delivery.delivery_number,
+        deliveryNumber: prepared.trip.delivery_number,
         contactName: customer.contact_name ?? null,
-        dateText: delivery.completed_at ? new Date(delivery.completed_at).toLocaleDateString() : new Date().toLocaleDateString(),
+        dateText: new Date(prepared.trip.completed_at!).toLocaleDateString(),
         lines: deliveredLines,
-        signedBy: delivery.signed_by && delivery.completion_evidence !== 'no_proof' ? delivery.signed_by : null,
-        isPartial: false,
+        signedBy: manualReceiptSigner(prepared.trip),
+        isPartial: prepared.isPartial,
       });
 
       await sendEmail({
@@ -1690,14 +1714,15 @@ export default function DeliveryDetail() {
       toast('success', `Confirmation email sent to ${customer.email}`);
       await closeSentReceipt(delivery.id, paused.queued_at, delivery.delivery_number, paused.outcome === 'paused');
     } catch (err: unknown) {
-      toast('error', sanitizeError(err));
+      toastResendError(delivery.id, err);
+      warnEarlierHeld(delivery.delivery_number, earlierHeld, heldNotSent);
       // No answer came back: the email may have gone out, so never say it did not (Codex P2).
       if (heldNotSent && err instanceof EmailUnconfirmedError) {
         heldNotSent = false;
         toast('warning', `Delivery ${delivery.delivery_number}: the email may have gone out. Its receipt is on "Customer receipts to check" and the server will not send it. Check before sending again; an admin can mark it handled.`);
       }
     } finally {
-      if (heldNotSent) warnHeldNotSent(delivery.delivery_number);
+      if (heldNotSent) warnHeldNotSent(delivery.delivery_number, heldMayHaveSent);
       setSendingEmail(false);
     }
   };
@@ -1975,7 +2000,7 @@ export default function DeliveryDetail() {
 
           {/* Products: one list; a row delivering less than planned turns amber */}
           <section>
-            <h2 className="mb-2 flex items-center font-heading text-xl font-bold text-nav-dark">Products<HelpTip text="Adjust quantities down if you couldn't deliver everything. The remaining items automatically create a follow-up delivery." className="ml-1" /></h2>
+            <h2 className="mb-2 flex items-center font-heading text-xl font-bold text-nav-dark">Products<HelpTip text={PARTIAL_DELIVERY_HELP} className="ml-1" /></h2>
             <ul className="overflow-hidden rounded-xl border border-gray-200 bg-white divide-y divide-gray-100">
               {items.map((item) => {
                 const currentQty = deliveryQtys[item.id] ?? item.quantity;
@@ -1998,6 +2023,7 @@ export default function DeliveryDetail() {
                         <button
                           type="button"
                           onClick={() => updateDeliveryQty(item.id, currentQty - 1, item.quantity)}
+                          disabled={completing}
                           aria-label={`Less ${productName || 'item'}`}
                           className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-crx-green-light text-crx-green hover:bg-crx-green-tint transition-colors"
                         >
@@ -2007,6 +2033,7 @@ export default function DeliveryDetail() {
                           type="number"
                           value={currentQty}
                           onChange={(e) => updateDeliveryQty(item.id, parseFloat(e.target.value) || 0, item.quantity)}
+                          disabled={completing}
                           className="h-12 w-0 min-w-0 flex-1 rounded-xl border border-gray-300 bg-white text-center font-heading text-[1.75rem]! font-bold tabular-nums text-nav-dark focus:outline-none focus:ring-2 focus:ring-crx-green focus:border-crx-green"
                           min="0"
                           step={isWholeItemUnit(item.unit_size) ? 1 : 'any'}
@@ -2015,6 +2042,7 @@ export default function DeliveryDetail() {
                         <button
                           type="button"
                           onClick={() => updateDeliveryQty(item.id, currentQty + 1, item.quantity)}
+                          disabled={completing}
                           aria-label={`More ${productName || 'item'}`}
                           className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-crx-green-light text-crx-green hover:bg-crx-green-tint transition-colors"
                         >
@@ -2095,7 +2123,7 @@ export default function DeliveryDetail() {
           {/* Complete delivery section — only when in_progress; the Complete button is pinned at the bottom */}
           {delivery.status === 'in_progress' && (
             <section className="rounded-xl border border-gray-200 bg-white p-4 space-y-4">
-              <h2 className="flex items-center font-heading text-xl font-bold text-nav-dark">Complete Delivery<HelpTip text="Finalizes the delivery. Inventory is deducted, the customer gets an email receipt, and a draft invoice is created automatically." className="ml-1" /></h2>
+              <h2 className="flex items-center font-heading text-xl font-bold text-nav-dark">Complete Delivery<HelpTip text="Finalizes the delivery, deducts inventory, and creates a draft invoice. Select Email delivery receipt to customer to request a receipt if we have an email address." className="ml-1" /></h2>
               <CompletionProofFields
                 idPrefix="driver"
                 signedBy={signedBy}
@@ -2843,7 +2871,7 @@ export default function DeliveryDetail() {
 
           {/* Quantity adjustments per item */}
           <div className="space-y-2 mb-4">
-            <p className="text-sm text-secondary">Adjust quantities if partial delivery:<HelpTip text="Adjust quantities down if you couldn't deliver everything. The remaining items automatically create a follow-up delivery." className="ml-1" /></p>
+            <p className="text-sm text-secondary">Adjust quantities if partial delivery:<HelpTip text={PARTIAL_DELIVERY_HELP} className="ml-1" /></p>
             {items.map((item) => {
               const currentQty = deliveryQtys[item.id] ?? item.quantity;
               return (
@@ -2857,6 +2885,7 @@ export default function DeliveryDetail() {
                   <div className="flex items-center gap-2">
                     <button
                       onClick={() => updateDeliveryQty(item.id, currentQty - 1, item.quantity)}
+                      disabled={completing}
                       className="w-8 h-8 rounded-lg border border-gray-200 flex items-center justify-center hover:bg-gray-100 transition-colors"
                     >
                       <Minus className="w-3.5 h-3.5 text-secondary" />
@@ -2865,12 +2894,14 @@ export default function DeliveryDetail() {
                       type="number"
                       value={currentQty}
                       onChange={(e) => updateDeliveryQty(item.id, parseFloat(e.target.value) || 0, item.quantity)}
+                      disabled={completing}
                       className="w-20 text-center px-2 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
                       min="0"
                       step={isWholeItemUnit(item.unit_size) ? 1 : 'any'}
                     />
                     <button
                       onClick={() => updateDeliveryQty(item.id, currentQty + 1, item.quantity)}
+                      disabled={completing}
                       className="w-8 h-8 rounded-lg border border-gray-200 flex items-center justify-center hover:bg-gray-100 transition-colors"
                     >
                       <Plus className="w-3.5 h-3.5 text-secondary" />

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { USERS, buildContainer, claims, id, psql, removeContainer, scalar, seedUsers } from './undo-paths/harness.mjs';
 
 const migration = '20270419160000_keep_field_marker_create_receipts.sql';
@@ -15,6 +17,7 @@ const job = id(3416);
 const jobField = id(3417);
 const baselineField = id(3418);
 const baselinePin = id(3419);
+const newPin = id(3420);
 const markers = [[admin, cascadePin], [rep, deletedPin], [applicator, applicatorPin]];
 const assignApplicator = `INSERT INTO public.job_fields (id, job_id, field_id) VALUES ('${jobField}', '${job}', '${field}')`;
 
@@ -78,6 +81,16 @@ try {
     assert.deepEqual(JSON.parse(scalar(asAccount(owner, receiptRows))).map(({ id }) => id), [pin]);
   }
 
+  // A marker first saved after the upgrade still gets a durable receipt.
+  psql(asAccount(admin, place(newPin, otherField), 'COMMIT'));
+  const newReceipt = `SELECT count(*) FROM public.field_marker_create_receipts WHERE id = '${newPin}' AND field_id = '${otherField}' AND created_by = '${admin}'`;
+  assert.equal(scalar(newReceipt), '1');
+  assert.equal(saveState(admin, newPin, otherField), 'saved');
+  assert.equal(scalar(asAccount(admin, `DELETE FROM public.field_obstacles WHERE id = '${newPin}' RETURNING id`, 'COMMIT')), newPin);
+  assert.equal(scalar(newReceipt), '1', 'post-upgrade receipt survives marker deletion');
+  assert.equal(saveState(admin, newPin, otherField), 'removed');
+  assertReserved(newPin, otherField);
+
   const deletePin = `DELETE FROM public.field_obstacles WHERE id = '${deletedPin}' RETURNING id`;
   assert.equal(scalar(asAccount(rep, deletePin, 'COMMIT')), deletedPin);
   assert.equal(scalar(`SELECT count(*) FROM public.field_obstacles WHERE id = '${deletedPin}'`), '0');
@@ -112,7 +125,15 @@ try {
     }
   }
 
-  console.log('FIELD_MARKER_RETENTION_PROOF_PASS');
+  assert.equal(scalar(asAccount(admin, deleteField(otherField), 'COMMIT')), otherField);
+  assert.equal(scalar(newReceipt), '1', 'post-upgrade receipt survives field deletion');
+  assert.equal(saveState(admin, newPin, otherField), 'unavailable');
+  assertReserved(newPin, field);
+
 } finally {
   removeContainer();
 }
+
+// The companion proof replays the full schema so it also checks newer field access rules.
+execFileSync(process.execPath, [fileURLToPath(new URL('./prove-former-applicator-marker-visibility-real-schema.mjs', import.meta.url))], { stdio: 'inherit' });
+console.log('FIELD_MARKER_RETENTION_PROOF_PASS');

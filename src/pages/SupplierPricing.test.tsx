@@ -673,6 +673,76 @@ describe('SupplierPricing page', () => {
     expect(mockGetWorkspace).toHaveBeenCalledTimes(2);
   });
 
+  it('compares exactly with the approved package size, whatever the two package sizes (#2561)', async () => {
+    const link = (id: string) => ({
+      id, product_id: 'product-1', product_name: 'Urea',
+      vendor_id: 'vendor-1', vendor_name: 'The Andersons', supplier_sku: id,
+      supplier_product_name: 'Urea', supplier_uom: 'lb',
+      supplier_pack_description: null, inventory_units_per_supplier_unit: 1,
+      conversion_unit: 'lb', comparison_status: 'comparable', comparison_note: null,
+      link_status: 'confirmed', is_reusable: true, is_preferred: false, is_active: true,
+    });
+    const approved = (linkId: string, cents: bigint, quantity: string, perLbCents: bigint, unit = 'LB') => ({
+      vendor_id: 'vendor-1', vendor_name: 'The Andersons', product_supplier_link_id: linkId,
+      quoted_package_cost_cents: cents, quoted_package_quantity: quantity, quoted_price_unit: unit, normalized_cost_cents: perLbCents,
+      effective_from: '2026-07-01', comparison_status: 'comparable', is_best_comparable: false,
+    });
+    const row = (n: number, linkId: string, cents: bigint, quantity: number) => ({
+      id: `row-${n}`, row_number: n, product_id: 'product-1', product_name: 'Urea',
+      product_supplier_link_id: linkId, supplier_sku: linkId, supplier_product_name: 'Urea',
+      cost_cents: cents, price_unit: 'lb', package_quantity: quantity,
+      effective_from: `2026-07-${10 + n}`, effective_to: null, price_kind: 'quote', row_status: 'new',
+      validation_errors: [], observation_id: null,
+    });
+    mockGetWorkspace.mockResolvedValue({
+      vendors: [{ id: 'vendor-1', name: 'The Andersons' }],
+      products: [{ id: 'product-1', product_name: 'Urea', sku: 'U-1', inventory_unit: 'lb' }],
+      links: [link('link-1'), link('link-2'), link('link-3')],
+      imports: [makeImportSummary('import-1', 'The Andersons')],
+      aliases: [],
+      evidence: [{
+        product_id: 'product-1', supplier_quote_count: 3, comparable_quote_count: 3,
+        replacement_cost_cents: 1n, replacement_cost_as_of: '2026-07-01', best_supplier: 'The Andersons',
+        last_paid_cents: null, last_paid_as_of: null, recent_po_weighted_average_cents: null,
+        recent_po_window: 'trailing_12_months', comparison_status: 'comparable',
+        // link-1: $40.00 for 2000 lb = 2 cents/lb. link-2: $2.00 for 200 lb = 1 cent/lb.
+        // link-3's approved quote was in another unit, so it is not compared exactly: the rounded cents (3 vs 2) warn.
+        suppliers: [approved('link-1', 4_000n, '2000.00000000', 2n), approved('link-2', 200n, '200.00000000', 1n),
+          approved('link-3', 4_000n, '1.00000000', 2n, 'ton')],
+      }],
+    });
+    mockGetImport.mockResolvedValue({
+      ...makeImportDetail('import-1', 'The Andersons', 'Urea'),
+      vendor_id: 'vendor-1',
+      rows: [
+        row(1, 'link-1', 3_000n, 1000), // 3 cents/lb: 50% above.
+        row(2, 'link-1', 2_700n, 1000), // 2.7 cents/lb: 35% above, no warning (rounded 3 vs 2 cents would warn).
+        row(3, 'link-2', 145n, 100), // 1.45 cents/lb: 45% above, though both round to 1 cent.
+        row(4, 'link-1', 1_200n, 1000), // 1.2 cents/lb: exactly 40% below, no warning (rounded 1 vs 2 would warn).
+        row(5, 'link-1', 1_199n, 1000), // 1.199 cents/lb: just over 40% below.
+        row(6, 'link-1', 2_800n, 1000), // 2.8 cents/lb: exactly 40% above, no warning.
+        row(7, 'link-3', 2_700n, 1000), // As row 2, but the approved unit differs.
+      ],
+    });
+
+    renderSupplierPricing();
+    fireEvent.click(await screen.findByRole('button', { name: /The Andersons/ }));
+
+    expect(await screen.findAllByText(
+      'Check this price: $0.03 per lb is more than 40% above the current approved $0.02 per lb'
+      + ' (effective 2026-07-01). This warning does not block approval.',
+    )).toHaveLength(2);
+    expect(screen.getByText(
+      'Check this price: $0.01 per lb is more than 40% above the current approved $0.01 per lb'
+      + ' ($1.45 for 100 lb vs $2.00 for 200 lb; effective 2026-07-01). This warning does not block approval.',
+    )).toBeInTheDocument();
+    expect(screen.getByText(
+      'Check this price: $0.01 per lb is more than 40% below the current approved $0.02 per lb'
+      + ' (effective 2026-07-01). This warning does not block approval.',
+    )).toBeInTheDocument();
+    expect(screen.getAllByText(/^Check this price/)).toHaveLength(4);
+  });
+
   it('compares a few-cents-per-unit quote exactly, and shows a sub-cent cost as less than $0.01', async () => {
     // 1 ton = 2000 lb, so a quote per ton costs a few cents per lb and rounds to whole cents.
     const link = (id: string) => ({

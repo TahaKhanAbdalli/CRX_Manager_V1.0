@@ -118,10 +118,12 @@ export function collect({ fetch = true, cwd = process.cwd() } = {}) {
   const prs = JSON.parse(run("gh", ["pr", "list", "--state", "open", "--limit", String(LIMIT), "--json", "number,files,baseRefName"]));
   if (prs.length >= LIMIT) throw new Error(`${prs.length} open PRs reached the ${LIMIT} listing cap; some may be unseen`);
   for (const pr of prs) {
-    // gh lists at most 100 files per PR; read the full list for any PR at that cap.
+    // gh lists at most 100 files per PR; read the full list for any PR at that cap. `gh pr diff` refuses past 300.
     const paths = (pr.files ?? []).length >= 100
-      ? run("gh", ["pr", "diff", String(pr.number), "--name-only"]).split("\n").map((p) => p.trim())
+      ? run("gh", ["api", "--paginate", `repos/{owner}/{repo}/pulls/${pr.number}/files?per_page=100`, "--jq", ".[].filename"]).split("\n").map((p) => p.trim()).filter(Boolean)
       : (pr.files ?? []).map((f) => f.path);
+    // GitHub's file list stops at 3000 without saying so.
+    if (paths.length >= 3000) throw new Error(`PR #${pr.number} reached the 3000 file listing cap; some may be unseen`);
     for (const p of paths) if (p.startsWith(`${DIR}/`)) {
       add(p, `open PR #${pr.number}`);
       // A migration on its way into staging waits for the release too (Luna, #1838 fixes).

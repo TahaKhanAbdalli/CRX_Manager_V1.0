@@ -1,13 +1,12 @@
 import { useRef, useState } from 'react';
 import {
   UNCERTAIN_MUTATION_INTENT_CONFLICT,
-  UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE,
   UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE,
   UNCERTAIN_MUTATION_RETRY_EXPIRED,
   useUncertainMutationIntent,
 } from '../../hooks/useUncertainMutationIntent';
 import { assertRpcResult, supabaseUntyped } from '../../lib/db';
-import { formatCents, formatCentsMinus } from '../../lib/money';
+import { formatExactCents, formatExactCentsMinus } from '../../lib/money';
 import { Sentry } from '../../lib/sentry';
 import ClearExpiredIntentButton from '../ClearExpiredIntentButton';
 import Button from '../ui/Button';
@@ -16,6 +15,7 @@ import Modal from '../ui/Modal';
 import Select from '../ui/Select';
 import { ReasonField } from './ProductParentPanel';
 import { isKnownSplitRefusal, splitErrorMessage } from './productStockSplitMessages';
+import { savedSplitDiffers, splitLockState, useSplitRecordCheck } from './productStockSplitRecovery';
 
 interface SplitTarget { product_id: string; product_name: string }
 
@@ -36,11 +36,14 @@ interface SplitPreview {
   source_free_before: number;
   target_before: number;
   target_after: number;
-  /** Admins only (catalog cost, never changed by a split); null when a product has no cost. */
-  source_cost_cents?: number | null;
-  target_cost_cents?: number | null;
-  value_change_cents?: number | null;
+  /** Admins only (catalog cost, never changed by a split); whole cents as text (20270422210000), a number before it. */
+  source_cost_cents?: Cents;
+  target_cost_cents?: Cents;
+  /** The change in the Inventory Value total; null only from the database before 20270422210000 (a product had no cost). */
+  value_change_cents?: Cents;
 }
+
+type Cents = string | number | null;
 
 /** The exact split sent, saved in this browser until the database answers (it survives a reload). */
 interface SplitIntent { target: string; containers: string; lot: string; reason: string; preview: SplitPreview }
@@ -72,15 +75,23 @@ const withoutCosts = ({ source_cost_cents: _s, target_cost_cents: _t, value_chan
 const refusedAfterReplay = (code: string | null) => code !== null && code.startsWith('STOCK_SPLIT_')
   && code !== 'STOCK_SPLIT_ROLE_REQUIRED' && code !== 'STOCK_SPLIT_PRODUCTS_PAGE_OFF';
 
-const cost = (cents: number | null | undefined) => (cents == null ? 'none' : formatCents(cents));
+// Exact whole cents: BigInt never rounds the text the database sends.
+const cost = (cents: Cents | undefined) => (cents == null ? 'none' : formatExactCents(BigInt(cents)));
+const hasCost = (cents: Cents | undefined) => cents != null && BigInt(cents) > 0n;
 
 function SplitCostRows({ preview }: { preview: SplitPreview }) {
+  const costMissing = !hasCost(preview.source_cost_cents) || !hasCost(preview.target_cost_cents);
   return (
     <>
       <dt className="text-secondary">Catalog cost per {preview.stock_unit} (not changed)</dt>
       <dd>{cost(preview.source_cost_cents)} → {cost(preview.target_cost_cents)}</dd>
-      <dt className="text-secondary">Stock value change at catalog cost (estimate)</dt>
-      <dd>{preview.value_change_cents == null ? 'Not known (a product has no cost)' : formatCentsMinus(preview.value_change_cents)}</dd>
+      <dt className="text-secondary">Inventory Value change at catalog cost (estimate)</dt>
+      <dd>
+        {preview.value_change_cents == null ? 'Not known (a product has no cost)' : formatExactCentsMinus(BigInt(preview.value_change_cents))}
+        <span className="block text-xs text-secondary">
+          As on Inventory, stock below zero{costMissing ? ' and a product with no cost (or a zero cost) are' : ' is'} not counted.
+        </span>
+      </dd>
     </>
   );
 }
@@ -98,18 +109,34 @@ function SplitDone({ done, productName, targetName }: { done: SplitReceipt; prod
   );
 }
 
+// The way out of an unanswered split: check its record, and past the retry window, the checked clear (shown only then).
+function SavedSplitActions({ intent, ownSaved, checking, disabled, onCheck }: {
+  intent: Parameters<typeof ClearExpiredIntentButton>[0]['intent']; ownSaved: boolean; checking: boolean; disabled: boolean; onCheck: () => void;
+}) {
+  return (
+    <>
+      {ownSaved && (
+        <Button type="button" size="sm" variant="secondary" showChevron={false} loading={checking} disabled={disabled} onClick={onCheck}>
+          Check whether it was recorded
+        </Button>
+      )}
+      <ClearExpiredIntentButton intent={intent} operation="split_product_stock" />
+    </>
+  );
+}
+
 const MAX_CONTAINERS = 2147483647;
 const isWhole = (value: string) => /^[1-9][0-9]*$/.test(value) && Number(value) <= MAX_CONTAINERS;
 
-function SplitChoice({ targets, loading, locked, target, containers, lot, reason, onTarget, onContainers, onLot, onReason }: {
-  targets: SplitTarget[] | null; loading: boolean; locked: boolean; target: string; containers: string; lot: string; reason: string;
+function SplitChoice({ targets, loading, locked, lockNote, target, containers, lot, reason, onTarget, onContainers, onLot, onReason }: {
+  targets: SplitTarget[] | null; loading: boolean; locked: boolean; lockNote: string; target: string; containers: string; lot: string; reason: string;
   onTarget: (value: string) => void; onContainers: (value: string) => void; onLot: (value: string) => void; onReason: (value: string) => void;
 }) {
   if (targets === null) return loading ? <p role="status" className="text-secondary">Loading matching products…</p> : null;
   if (targets.length === 0) return <p className="text-secondary">No other active product has matching brands, form and container, so this stock cannot be split.</p>;
   return (
     <fieldset disabled={locked} className="space-y-3">
-      {locked && <p className="text-secondary">The last confirm got no answer, so it may have gone through. Preview and confirm the same split again to check; the choices stay locked until then.</p>}
+      {locked && <p className="text-secondary">{lockNote}</p>}
       <Select id="split-target" label="Move stock to" value={target} placeholder="Choose a product"
         options={targets.map((option) => ({ value: option.product_id, label: option.product_name }))}
         onChange={(event) => onTarget(event.target.value)} />
@@ -156,7 +183,11 @@ export default function ProductStockSplit({ productId, productName, profileId, d
     getIntentIdentity: (intent) => [productId, intent.target, intent.containers, intent.lot, intent.reason],
   });
   const frozen = splitIntent.isIntentResolved ? null : splitIntent.unresolvedIntent;
-  const unsure = frozen !== null || splitIntent.isForeignIntentLocked;
+  // This tab still holds an unanswered split that another tab already settled: locked until its receipt is read here.
+  const [peerSettled, setPeerSettled] = useState(false);
+  const ownSaved = frozen !== null || peerSettled;
+  const unsure = ownSaved || splitIntent.isForeignIntentLocked;
+  const { foreignMessage, lockNote } = splitLockState(splitIntent);
 
   const fail = (err: unknown, context: string) => {
     const { code, message } = splitErrorMessage(err);
@@ -173,13 +204,29 @@ export default function ProductStockSplit({ productId, productName, profileId, d
     setPreview(saved?.preview ?? null);
   }
 
+  const { checking, check: lookUpSaved } = useSplitRecordCheck({
+    intent: splitIntent, productId, profileId, onMessage: setError,
+    onError: (err) => fail(err, 'product_stock_split_lookup'),
+    onFound: (saved, row) => {
+      setPeerSettled(false);
+      showSaved(saved);
+      setError('');
+      setDone({ quantity: row.quantity, stock_unit: row.stock_unit, source_after: row.source_after, target_after: row.target_after, replayed: true });
+      onStockChanged();
+    },
+  });
+
   async function openDialog() {
+    // Another tab already got the receipt for this tab's unanswered split: show it rather than a blank form.
+    const settledElsewhere = splitIntent.getIsIntentResolved() && splitIntent.getAttemptIdempotencyKey() !== null;
+    setPeerSettled(settledElsewhere);
+    if (settledElsewhere) void lookUpSaved(true);
     const mine = ++request.current;
     setOpen(true);
     setTargets(null);
     // Start clean, except after an unanswered confirm: that split, its preview and its key are retried as they
     // were (a new preview could fail once the first split has used the stock; the database replays by key first).
-    showSaved(frozen);
+    showSaved(settledElsewhere ? splitIntent.getUnresolvedIntent() : frozen);
     setDone(null);
     setError('');
     setBusy(true);
@@ -220,19 +267,20 @@ export default function ProductStockSplit({ productId, productName, profileId, d
     }
   }
 
-  function showIntentError(err: unknown) {
+  async function showIntentError(err: unknown) {
     const message = err instanceof Error ? err.message : '';
-    if (message === UNCERTAIN_MUTATION_INTENT_CONFLICT) setError(UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE);
+    // Refused because the saved split is no longer pending here (another tab may have got its receipt): look it up.
+    if (message === UNCERTAIN_MUTATION_INTENT_CONFLICT) { if (await lookUpSaved(false) === 'missing') setError(foreignMessage); }
     else if (message === UNCERTAIN_MUTATION_RETRY_EXPIRED) setError(UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE);
     else fail(err, 'product_stock_split_intent');
   }
 
   async function confirm() {
     if (!preview || busy) return;
-    if (splitIntent.isForeignIntentLocked) { setError(UNCERTAIN_MUTATION_OTHER_SURFACE_MESSAGE); return; }
+    if (splitIntent.isForeignIntentLocked) { setError(foreignMessage); return; }
     if (splitIntent.isRetryExpired) { setError(UNCERTAIN_MUTATION_RECONCILIATION_MESSAGE); return; }
     const saved = splitIntent.getUnresolvedIntent();
-    if (saved && (saved.preview.preview_hash !== preview.preview_hash || saved.target !== target || saved.containers !== containers)) {
+    if (saved && savedSplitDiffers(saved, { hash: preview.preview_hash, target, containers, lot, reason })) {
       // An earlier unanswered split (this page or another tab) is saved: show that one, so what is confirmed is what is on screen.
       showSaved(saved);
       setError('The earlier split that got no answer is shown again. Confirm to retry it; stock is never moved twice.');
@@ -248,8 +296,8 @@ export default function ProductStockSplit({ productId, productName, profileId, d
         saved ? { requireIdempotencyKey: splitIntent.getPendingIdempotencyKey() ?? '' } : undefined);
       key = splitIntent.getIdempotencyKey();
     } catch (err) {
-      showIntentError(err);
       setBusy(false);
+      await showIntentError(err);
       return;
     }
     try {
@@ -284,7 +332,8 @@ export default function ProductStockSplit({ productId, productName, profileId, d
   }
 
   const choiceReady = target !== '' && isWhole(containers);
-  const canConfirm = preview != null && reason.trim() !== '' && !busy;
+  const waiting = busy || checking;
+  const canConfirm = preview != null && reason.trim() !== '' && !waiting;
   const changeChoice = (apply: () => void) => { apply(); setPreview(null); setError(''); };
 
   return (
@@ -293,9 +342,9 @@ export default function ProductStockSplit({ productId, productName, profileId, d
         onClick={() => void openDialog()}>
         Split stock…
       </Button>
-      <Modal open={open} onClose={close} closeDisabled={busy} size="large" title={`Split stock: ${productName}`}
+      <Modal open={open} onClose={close} closeDisabled={waiting} size="large" title={`Split stock: ${productName}`}
         footer={<>
-          <Button type="button" variant="secondary" disabled={busy} onClick={close}>{done ? 'Done' : 'Cancel'}</Button>
+          <Button type="button" variant="secondary" disabled={waiting} onClick={close}>{done ? 'Done' : 'Cancel'}</Button>
           {!done && (preview
             ? <Button type="button" loading={busy} disabled={!canConfirm} onClick={() => void confirm()}>Confirm split</Button>
             : <Button type="button" variant="secondary" loading={busy} disabled={!choiceReady || busy || !targets?.length} onClick={() => void loadPreview()}>Preview</Button>)}
@@ -310,13 +359,13 @@ export default function ProductStockSplit({ productId, productName, profileId, d
             Once you split stock out of this product, CRX refuses to reverse its earlier receipts or stock counts that added stock, or cancel its earlier returns, even if you split it back; correct the stock with a stock adjustment instead.
           </p>
           {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
-          {/* Past the retry window a lost split can no longer be resent; this is the way out (shown only then). */}
-          {!done && <ClearExpiredIntentButton intent={splitIntent} operation="split_product_stock" />}
+          {!done && <SavedSplitActions intent={splitIntent} ownSaved={ownSaved} checking={checking} disabled={waiting}
+            onCheck={() => void lookUpSaved(true)} />}
           {done ? (
             <SplitDone done={done} productName={productName} targetName={preview?.target_name} />
           ) : (
             <fieldset disabled={busy} className="space-y-3">
-              <SplitChoice targets={targets} loading={busy} locked={unsure} target={target} containers={containers} lot={lot} reason={reason}
+              <SplitChoice targets={targets} loading={busy} locked={unsure} lockNote={lockNote} target={target} containers={containers} lot={lot} reason={reason}
                 onTarget={(value) => changeChoice(() => setTarget(value))} onContainers={(value) => changeChoice(() => setContainers(value))}
                 onLot={setLot} onReason={setReason} />
               {preview && <SplitPreviewDetails preview={preview} />}

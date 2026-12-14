@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const companyInfo = vi.hoisted(() => ({
   load: vi.fn(async () => ({ name: 'Prairie Ag Co', phone: '555-0100', email: '', address: '12 Main St Annapolis, IL 62413' })),
 }));
+const tableCapture = vi.hoisted(() => ({ options: null as { head?: string[][]; body?: string[][] } | null }));
 vi.mock('./companyInfoForPdf', () => ({ loadCompanyInfoForPdf: companyInfo.load }));
 
 const mockDoc = {
@@ -21,6 +22,8 @@ const mockDoc = {
   getTextWidth: vi.fn(() => 50),
   setLineDashPattern: vi.fn(),
   addPage: vi.fn(),
+  getNumberOfPages: vi.fn((): number => mockDoc.addPage.mock.calls.length + 1),
+  setPage: vi.fn(),
   save: vi.fn(),
   lastAutoTable: { finalY: 300 },
 };
@@ -34,7 +37,9 @@ vi.mock('jspdf', () => {
 
 vi.mock('jspdf-autotable', () => ({
   default: vi.fn((doc, opts) => {
-    doc.lastAutoTable = { finalY: (opts.startY || 0) + 100 };
+    tableCapture.options = opts;
+    if (opts.body.length > 30) doc.addPage();
+    doc.lastAutoTable = { finalY: opts.body.length > 30 ? 720 : (opts.startY || 0) + 100 };
   }),
 }));
 
@@ -67,10 +72,78 @@ function makeReceivingData(overrides: Partial<PdfReceivingData> = {}): PdfReceiv
 
 beforeEach(() => {
   vi.clearAllMocks();
+  tableCapture.options = null;
   mockDoc.lastAutoTable.finalY = 300;
 });
 
 describe('generateReceivingPdf', () => {
+  it('keeps PO and stock unit labels distinct and totals mixed units separately', async () => {
+    await generateReceivingPdf(makeReceivingData({
+      items: [
+        makeReceivingItem({ unit_size: 'Cases', stock_unit: 'Gal', quantity_received: 2 }),
+        makeReceivingItem({ unit_size: 'gAL', stock_unit: 'Gal', quantity_received: 5 }),
+        makeReceivingItem({ unit_size: 'Cases', stock_unit: 'Gal', quantity_received: 3 }),
+        makeReceivingItem({ unit_size: 'Cases', stock_unit: 'Gal', quantity_received: 0.1 }),
+        makeReceivingItem({ unit_size: 'Cases', stock_unit: 'Gal', quantity_received: 0.2 }),
+      ],
+    }));
+    expect(tableCapture.options?.body?.[0]?.[4]).toContain('PO: Cases');
+    expect(tableCapture.options?.body?.[0]?.[4]).toContain('Stock: Gal');
+    expect(tableCapture.options?.body?.[0]?.[4]).toContain('no conversion applied');
+    expect(tableCapture.options?.body?.[1]?.[4]).toContain('PO: gAL');
+    expect(tableCapture.options?.body?.[1]?.[4]).not.toContain('no conversion applied');
+    const printed = mockDoc.text.mock.calls.flatMap((call) => Array.isArray(call[0]) ? call[0] : [call[0]]);
+    expect(printed).toContain('Total Quantity (Cases, Atrazine 4L): 5.3');
+    expect(printed).toContain('Total Quantity (Gal, Atrazine 4L): 5');
+  });
+
+  it('identifies legacy labels without claiming they are stock units', async () => {
+    await generateReceivingPdf(makeReceivingData({
+      items: [makeReceivingItem({ unit_size: 'Case', legacy_unit_label: '4 x 1 gal' })],
+    }));
+    expect(tableCapture.options?.body?.[0]?.[4]).toContain('Stock unit unverified (legacy label: 4 x 1 gal)');
+  });
+
+  it('keeps missing PO units separate by verified stock unit and excludes unknown quantities from totals', async () => {
+    await generateReceivingPdf(makeReceivingData({ items: [
+      makeReceivingItem({ product_name: 'A', unit_size: '', stock_unit: 'Gal', quantity_received: 100 }),
+      makeReceivingItem({ product_name: 'B', unit_size: ' ', stock_unit: 'Lb', quantity_received: 50 }),
+      makeReceivingItem({ product_name: 'C', unit_size: '', stock_unit: '', legacy_unit_label: 'Case', quantity_received: 7 }),
+    ] }));
+    expect(tableCapture.options?.body?.[0]?.[4]).toContain('PO: (missing)');
+    expect(tableCapture.options?.body?.[1]?.[4]).toContain('PO unit missing; check supplier document');
+    const printed = mockDoc.text.mock.calls.flatMap((call) => Array.isArray(call[0]) ? call[0] : [call[0]]);
+    expect(printed).toContain('Total Quantity (Stock Gal, A): 100');
+    expect(printed).toContain('Total Quantity (Stock Lb, B): 50');
+    expect(printed).toContain('Quantities not totalled for 1 line with unverified units');
+    expect(printed).not.toContain('Total Quantity (units): 150');
+  });
+
+  it('starts another page when many unit totals approach the footer', async () => {
+    await generateReceivingPdf(makeReceivingData({
+      items: Array.from({ length: 40 }, (_, i) => makeReceivingItem({
+        product_name: `Product ${i}`,
+        unit_size: `Unit ${i}`,
+        quantity_received: 1,
+      })),
+    }));
+    expect(mockDoc.addPage).toHaveBeenCalled();
+    expect(mockDoc.text).toHaveBeenCalledWith(expect.stringContaining('PO-2026-0001 · Page 2 of'), 40, 26);
+    expect(mockDoc.text).toHaveBeenCalledWith(new Date('2026-03-01T10:30:00').toLocaleString(), 40, 39);
+    expect(mockDoc.text.mock.calls.filter(([text]) => String(text).includes('Thank you for your business')))
+      .toHaveLength(mockDoc.getNumberOfPages());
+  });
+
+  it('keeps long notes above the footer on every page', async () => {
+    await generateReceivingPdf(makeReceivingData({
+      items: Array.from({ length: 55 }, () => makeReceivingItem({ notes: 'Keep dry' })),
+    }));
+    const notes = mockDoc.text.mock.calls.filter(([line]) => line === 'Keep dry');
+    expect(notes).toHaveLength(55);
+    expect(notes.every(([, , y]) => y <= 737 && y >= 55)).toBe(true);
+    expect(mockDoc.addPage.mock.calls.length).toBeGreaterThan(1);
+  });
+
   it('returns a jsPDF document', async () => {
     const doc = await generateReceivingPdf(makeReceivingData());
     expect(doc).toBeDefined();
@@ -119,6 +192,7 @@ describe('generateReceivingPdf', () => {
       (call) => typeof call[0] === 'string' && call[0] === 'SUMMARY'
     );
     expect(summaryCall).toBeDefined();
+    expect(textCalls).toContainEqual(['Total Quantity: 0', expect.any(Number), expect.any(Number)]);
   });
 
   it('handles item with good condition', async () => {

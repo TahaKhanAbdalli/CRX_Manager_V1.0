@@ -140,6 +140,39 @@ export function summarizeSizeResults(root, results, parseSource) {
   return sortKeys(size);
 }
 
+// Count native JSX controls only; strings, comments and component names are not controls.
+export function summarizeNativeControls(root, files, parseSource) {
+  const controls = {};
+  for (const filePath of files) {
+    const file = relativePath(root, filePath);
+    if (!file.startsWith('src/') || file.startsWith('src/components/ui/') ||
+        /\.(?:test|spec)\.[jt]sx?$|(?:^|\/)(?:tests|__tests__)\//.test(file)) continue;
+    const counts = { selects: 0, dateTimeInputs: 0 };
+    const walk = (node) => {
+      if (node.type === 'JSXOpeningElement' && node.name.type === 'JSXIdentifier') {
+        if (node.name.name === 'select') counts.selects++;
+        // The kit's <Input> passes type through, so <Input type="date"> is still the browser's picker.
+        if (['input', 'Input'].includes(node.name.name) && node.attributes.some((attr) => {
+          if (attr.type !== 'JSXAttribute' || attr.name.name !== 'type') return false;
+          const value = attr.value?.type === 'JSXExpressionContainer' ? attr.value.expression : attr.value;
+          return value?.type === 'Literal' && ['date', 'datetime-local', 'time'].includes(value.value);
+        })) {
+          counts.dateTimeInputs++;
+        }
+      }
+      for (const [field, value] of Object.entries(node)) {
+        if (['parent', 'loc', 'range'].includes(field)) continue;
+        for (const child of Array.isArray(value) ? value : [value]) {
+          if (child && typeof child.type === 'string') walk(child);
+        }
+      }
+    };
+    walk(parseSource(filePath));
+    if (counts.selects || counts.dateTimeInputs) controls[file] = counts;
+  }
+  return sortKeys(controls);
+}
+
 // Knip JSON report -> { file: ["export:name", "type:name", ...] }
 export function summarizeUnusedResults(report) {
   if (!report || !Array.isArray(report.issues)) throw new Error('Knip returned no issues list');
@@ -186,6 +219,12 @@ export function findRegressions(baseline, current) {
       if (!allowed.has(item)) regressions.push(`${file}: unused ${item}`);
     }
   }
+  for (const [file, counts] of Object.entries(current.nativeControls || {})) {
+    for (const [kind, count] of Object.entries(counts)) {
+      const allowed = baseline.nativeControls?.[file]?.[kind] || 0;
+      if (count > allowed) regressions.push(`${file}: native ${kind} — ${count} found, baseline allows ${allowed}; see docs/workflows/UI_PATTERNS.md#ui-rulebook-check-before-every-ui-pr`);
+    }
+  }
   return regressions;
 }
 
@@ -202,6 +241,12 @@ export function findImprovements(baseline, current) {
     const present = new Set(current.unused[file] || []);
     for (const item of items) {
       if (!present.has(item)) improvements.push(`${file}: unused ${item} is gone`);
+    }
+  }
+  for (const [file, counts] of Object.entries(baseline.nativeControls || {})) {
+    for (const [kind, allowed] of Object.entries(counts)) {
+      const count = current.nativeControls?.[file]?.[kind] || 0;
+      if (count < allowed) improvements.push(`${file}: native ${kind} ${allowed} -> ${count}`);
     }
   }
   return improvements;

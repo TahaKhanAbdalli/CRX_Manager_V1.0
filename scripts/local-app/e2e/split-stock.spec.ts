@@ -123,10 +123,17 @@ test('Office splits stock (refusal, lost reply retried with the same key); a rep
     await page.getByRole('button', { name: 'Done' }).click();
     await page.reload();
     await expect(page.getByRole('button', { name: 'Split stock…' })).toBeVisible();
+    // Both stock cards show the moved stock after a reload; Office cannot open Inventory, so no link to it.
+    await expect(page.getByText('On hand: 15 Gal')).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Open in Inventory' })).toHaveCount(0);
+    await page.goto(`/products/${target}`);
+    await expect(page.getByText('On hand: 5 Gal')).toBeVisible();
+    await page.goto(`/products/${source}`);
 
     setRole(actor, 'sales_rep');
     await page.reload();
     await expect(page.getByTestId('product-parent-panel')).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Open in Inventory' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Split stock…' })).toHaveCount(0);
     await page.screenshot({ path: info.outputPath('5-rep-no-split.png'), fullPage: true });
   } finally {

@@ -42,12 +42,19 @@ Run the focused localhost-only feature proof with, for example,
 After a stop, it restarts the saved database, services and frontend. It refuses the sales-only scenario. The product unit proof signs in, creates a liquid product with a gallon
 inventory unit, and verifies those choices after reloading it. Close the app with
 `node scripts/local-app/walkthrough.mjs stop`. `status` shows the database build and any saved browser proof separately.
+The applicator phone proof (`applicator-phone.spec.ts`) removes its invented rows when it ends. If a run is killed
+partway, `node scripts/local-app/walkthrough.mjs test applicator-phone-restore.spec.ts` puts the local admin role back,
+sets the batch switch back to its value before that run, and removes what that run left (a tank shared with another
+local job is kept). If the killed command left its lock behind, clear it first as described under interrupted commands
+below. The restore run replaces the saved proof record, so run the applicator phone proof again when one is needed.
 The shared `app.mjs` copy, sales gauntlet and document-proof stack retain their existing names, ports, volumes and state.
-Each walkthrough's generated login, local keys and browser evidence stay under its ignored
-`scripts/local-app/.state/screen-walk/` folder. Each test attempt that starts clears the old proof
+Each walkthrough's generated login and local keys stay under its ignored
+`scripts/local-app/.state/screen-walk/` folder. Browser evidence goes outside the checkout, to a per-checkout
+folder under the system temp directory (`crx-local-app-results/`), so the pre-push private-artifact check never
+sees it. Each test attempt that starts clears the old proof
 (`last-test.json`) before it takes a snapshot. A passing run writes a new record with the spec, tested commit,
 whether there were uncommitted changes, a fingerprint of the staged, unstaged and untracked changes, the database
-build, result and the checkout-relative path to the run's evidence folder. If the commit or fingerprint changes
+build, result and the path to the run's evidence folder. If the commit or fingerprint changes
 during the run, the command exits with an error and leaves no proof record. The Playwright output is still
 available for diagnosis.
 Keep the checkout unchanged for the entire run. The runner watches for file changes and compares snapshots before and after the test.
@@ -91,8 +98,8 @@ volumes and fixed loopback ports: app 5209, API 54821, database gateway 54822. T
 touch the shared `crx-local-app` stack. An older checkout without this launcher refuses rather than
 interpreting a new option as a rebuild of the default copy. Unknown command options also refuse.
 
-Its ignored settings, generated one-origin gateway config, build manifest and browser artifacts live
-under `scripts/local-app/.state/sales-gauntlet/`. The settings contain three invented logins: admin,
+Its ignored settings, generated one-origin gateway config and build manifest live
+under `scripts/local-app/.state/sales-gauntlet/`; its browser artifacts go to the temp results folder. The settings contain three invented logins: admin,
 sales rep and another sales rep. Default test-copy settings and its one-user check are unchanged.
 Never put these generated files or credentials in a PR. The browser profile runs only
 `chemical-sales.spec.ts`; the default suite excludes it. Marking a quote sent records its version;
@@ -145,6 +152,9 @@ the version these steps are proven on.
 | `node --test scripts/local-app/target.test.mjs` | Runs the refusal tests. Port 5199 must be free. |
 
 Sign in with `LOCAL_TEST_EMAIL` and `LOCAL_TEST_PASSWORD` from `scripts/local-app/.state/local.env`.
+That is the admin. The same file holds one login for every other role: `LOCAL_REP_*` (sales rep),
+`LOCAL_APPLICATOR_*`, `LOCAL_DRIVER_*` and `LOCAL_OFFICE_*` (`_EMAIL` and `_PASSWORD`). An older file gets them
+added by the next command, and `seed` or `rebuild` creates the users. The sales and doc-bytes lanes keep their own users.
 That folder is generated, git-ignored and holds local keys only. Never copy it into a PR or a report.
 
 There is one test copy per computer, and the last `rebuild` owns it. `start`, `seed` and `test` refuse a

@@ -56,8 +56,10 @@ BEGIN
     true
   );
 
-  INSERT INTO public.customers (farm_name, assigned_sales_rep)
-  VALUES ('[SMOKE] Owned Financial Customer ' || v_suffix, v_sales)
+  -- Own customer: the rep on record and named in its commission split (statement scope, M14 follow-up).
+  INSERT INTO public.customers (farm_name, assigned_sales_rep, default_commission_split)
+  VALUES ('[SMOKE] Owned Financial Customer ' || v_suffix, v_sales,
+          jsonb_build_object('splits', jsonb_build_array(jsonb_build_object('recipient_user_id', v_sales, 'percentage', 100))))
   RETURNING id INTO v_owned_customer;
 
   INSERT INTO public.customers (farm_name, assigned_sales_rep)
@@ -119,14 +121,23 @@ BEGIN
       CURRENT_DATE + 1
     );
 
-  -- Since 20261013220000 (Mason, 2026-10-13) a sales rep reads ANY customer's statement
-  -- and invoices ANY customer, always under the rep's own name.
-  PERFORM *
-    FROM public.get_customer_statement(
-      v_other_customer,
-      CURRENT_DATE - 1,
-      CURRENT_DATE + 1
-    );
+  -- Since the M14 follow-up (Mason, #3146, 8 Dec 2026) a sales rep reads only an own customer's statement
+  -- (commission split); a rep still invoices ANY customer under the rep's own name (20261013220000).
+  BEGIN
+    PERFORM *
+      FROM public.get_customer_statement(
+        v_other_customer,
+        CURRENT_DATE - 1,
+        CURRENT_DATE + 1
+      );
+    RAISE EXCEPTION 'SMOKE_FAIL: sales_rep read another customer''s statement';
+  EXCEPTION WHEN OTHERS THEN
+    v_err := SQLERRM;
+    IF v_err LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
+    IF v_err <> 'CUSTOMER_SCOPE_DENIED' THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: wrong off-split statement error: %', v_err;
+    END IF;
+  END;
   v_result := to_jsonb(public.save_invoice(
     jsonb_build_object(
       'customer_id', v_other_customer,

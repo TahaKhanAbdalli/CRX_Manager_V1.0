@@ -32,15 +32,15 @@
 ## How to read this
 
 You asked for one document with all the issues, the reasoning behind every decision, and
-the planned changes. This is that document. It is the **one to read**; the other two below are
-working files it was compiled from. (A third, the plain-English GAMEPLAN walkthrough, was folded
+the planned changes. This is that document. Read it for the full design and see the companion
+documents below for the working plan and numbered requirements. (A third, the plain-English GAMEPLAN walkthrough, was folded
 into this record and removed on 2026-09-26; its only unique points are in §2E. It remains in git
 history.)
 
 | Document | What it is | Read it when |
 |---|---|---|
 | **This file** | The complete record — issues, reasoning, changes | **Now, before you approve** |
-| `2026-08-18-product-data-model-plan.md` (removed 2026-10-28; listed in `docs/audits/2026-10-28-removed-finished-docs.md`) | The full working plan + three review rounds | Someone is building and needs the *why* |
+| [Product data model build plan](2026-08-19-product-data-model-BUILD-PLAN.md) | Working plan and implementation sequence | Someone is building and needs the *how* |
 | `2026-08-18-product-data-model-PRD.md` | Numbered requirements with acceptance tests | Someone is building and needs the *what* |
 
 Everything below is either quoted from you, or verified against the live database and the

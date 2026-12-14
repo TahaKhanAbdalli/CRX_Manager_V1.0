@@ -8,6 +8,7 @@ import { isSetupIncomplete, type SetupFilter } from '../../lib/productSetup';
 import Badge from '../ui/Badge';
 import Button from '../ui/Button';
 import EmptyState, { LoadFailedState } from '../ui/EmptyState';
+import { CostAgeDot } from './CostAgeDot';
 
 const MOBILE_PAGE_SIZE = 50;
 
@@ -169,6 +170,7 @@ export default function ProductsMobileList({
                 <div className="flex min-w-0 items-start justify-between gap-3">
                   <div className="min-w-0">
                     <h2 className="line-clamp-2 font-semibold text-nav-dark">{product.product_name}</h2>
+                    <CostAgeDot productId={product.id} />
                     <p className="mt-1 truncate text-sm text-secondary">SKU: {product.sku || '—'}</p>
                   </div>
                   <Badge variant={product.is_active ? 'success' : 'default'}>

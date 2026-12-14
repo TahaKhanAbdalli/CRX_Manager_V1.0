@@ -88,7 +88,7 @@ Standing policies in force: auto-push to main once green (2026-06-16); live addi
 
 ## 5. Work queue (execute in order)
 
-> Scope is embedded here so the doc stands alone. Finding numbers (`#NN`) point to `docs/audits/business-workflow-review-2026-07/findings.json`. The verbatim technical scope for U14–U20 also lived in `docs/loops/business-workflow-fix-mission-2026-07.md` (no longer in the repo; see git history) §3 — use it for detail; this file is the authority on order + gates.
+> Scope is embedded here so the doc stands alone. Finding numbers (`#NN`) point to `docs/audits/business-workflow-review-2026-07/findings.json`. Use the queue below for the scope, order and gates.
 
 > **Builder-tier tags:** each unit below carries `⟨sol⟩`, `⟨terra⟩`, or `⟨luna⟩` per Model routing. A tag applies to the whole unit unless a migration half is called out — migration/SQL halves are ALWAYS Sol with Opus review, whatever the unit's tag.
 
@@ -127,4 +127,4 @@ Standing policies in force: auto-push to main once green (2026-06-16); live addi
 
 ## 7. Morning report (the deliverable Mason wakes to)
 
-`docs/loops/workflow-waves-morning-report.md` (removed from the repo; see git history) + a plain-English chat summary. Lead with **status → ONE next step**. Contain: shipped units (live migration versions + commit SHAs + a one-line proof each) · what's live on croprxsolutions.app now · parked units with why + exact next step (the dispatch backfill will be here) · decisions needed (should be ~zero) · test/build status · any Codex-CLI or usage-limit events. Keep it honest: if a unit half-fought and you took the smaller safe variant, say so.
+Write a morning report and a plain-English chat summary. Lead with **status → ONE next step**. Contain: shipped units (live migration versions + commit SHAs + a one-line proof each) · what's live on croprxsolutions.app now · parked units with why + exact next step (the dispatch backfill will be here) · decisions needed (should be ~zero) · test/build status · any Codex-CLI or usage-limit events. Keep it honest: if a unit half-fought and you took the smaller safe variant, say so.

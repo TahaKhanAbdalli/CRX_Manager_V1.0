@@ -12,6 +12,8 @@ if (!supabaseUrl || !supabaseAnonKey) {
   );
 }
 
+const authLogoutUrl = new URL('auth/v1/logout', `${supabaseUrl.trim().replace(/\/$/, '')}/`).href;
+
 export const supabase = createClient<Database>(supabaseUrl, supabaseAnonKey, {
   auth: {
     // Keep the session alive across page reloads and tab switches
@@ -36,6 +38,10 @@ export const supabase = createClient<Database>(supabaseUrl, supabaseAnonKey, {
         data: { requestId },
         level: 'info',
       });
+      if (options.method === 'POST' && typeof url === 'string' && url.split('?', 1)[0] === authLogoutUrl) {
+        // Abort the request itself so the SDK can reach the existing device-only fallback.
+        return fetch(url, { ...options, headers, signal: options.signal ?? AbortSignal.timeout(3_000) });
+      }
       return fetch(url, { ...options, headers });
     },
   },
@@ -89,6 +95,7 @@ export function checkMutationResult(
  * compile error.
  */
 export const RpcErrorCodes = {
+  RECEIVING_SHORT_FILLS_LINE: 'RECEIVING_SHORT_FILLS_LINE',
   CALLBACK_ACCESS_DENIED: 'CALLBACK_ACCESS_DENIED',
   CALLBACK_ALREADY_RECORDED: 'CALLBACK_ALREADY_RECORDED',
   CALLBACK_DATE_IN_PAST: 'CALLBACK_DATE_IN_PAST',
@@ -119,6 +126,14 @@ export const RpcErrorCodes = {
   BOOKING_PARTIALLY_DRAWN: 'BOOKING_PARTIALLY_DRAWN',
   BOOKING_FULLY_DRAWN: 'BOOKING_FULLY_DRAWN',
   BOOKING_DRAW_ORDER_LOCKED: 'BOOKING_DRAW_ORDER_LOCKED',
+  // 20270420160000: a booking that already has a rolled-over booking (not deleted)
+  ROLLOVER_ALREADY_ROLLED: 'ROLLOVER_ALREADY_ROLLED',
+  // 20270420170000 (B7): the rollover close finds open work on the old booking.
+  ROLLOVER_SOURCE_HAS_OPEN_WORK: 'ROLLOVER_SOURCE_HAS_OPEN_WORK',
+  // 20270424000000: a template or rollover with nothing left but turned-off (off-season) products.
+  QUOTE_ALL_PRODUCTS_TURNED_OFF: 'QUOTE_ALL_PRODUCTS_TURNED_OFF',
+  // 20270424000000: an open booking whose turned-off product still has anything left to roll over (Taha 2026-12-11, option 2).
+  ROLLOVER_PRODUCT_TURNED_OFF: 'ROLLOVER_PRODUCT_TURNED_OFF',
   EMPTY_DRAW: 'EMPTY_DRAW',
   // restore_quote_version, once 20260816120000 is applied. A version restore
   // mints brand-new quote_items ids, so it cannot carry the per-line billing
@@ -374,6 +389,8 @@ export const RpcErrorCodes = {
   ZERO_APPLIED_ACRES: 'ZERO_APPLIED_ACRES',
   // save_field_app_invoice: a single-farm invoice's fields now bill another farm, or several (#2058)
   FIELD_APP_PAYER_CHANGED: 'FIELD_APP_PAYER_CHANGED',
+  // save_field_app_invoice: the draft was saved from another tab since this one loaded it (#2906)
+  FIELD_APP_DRAFT_CHANGED: 'FIELD_APP_DRAFT_CHANGED',
   // Field-application invoice edit guard: the invoice keeps its filed season, so
   // changing its date across the October 1 boundary is refused by preview and save.
   INVOICE_SEASON_DATE_CHANGE_NOT_ALLOWED: 'INVOICE_SEASON_DATE_CHANGE_NOT_ALLOWED',

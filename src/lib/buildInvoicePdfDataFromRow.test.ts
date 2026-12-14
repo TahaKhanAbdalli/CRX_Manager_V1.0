@@ -16,10 +16,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // ── Hoisted supabase mock ───────────────────────────────────────────────────
-const { mockFrom } = vi.hoisted(() => ({ mockFrom: vi.fn() }));
+const { mockFrom, mockRpc } = vi.hoisted(() => ({ mockFrom: vi.fn(), mockRpc: vi.fn() }));
 
 vi.mock('./db', () => ({
-  supabase: { from: mockFrom },
+  supabase: { from: mockFrom, rpc: mockRpc },
 }));
 
 const { mockCapture } = vi.hoisted(() => ({ mockCapture: vi.fn() }));
@@ -395,5 +395,49 @@ describe('buildInvoicePdfDataFromRow: which invoices take charge lines', () => {
   ])('%s', async (_name, row, billing, takes) => {
     installFromMock({ invoice_items: [ONE_LINE], invoices: billing });
     expect((await buildInvoicePdfDataFromRow(listRow(row))).takes_charge_lines).toBe(takes);
+  });
+});
+
+describe('buildInvoicePdfDataFromRow — M5 early-pay discount', () => {
+  const chem = { invoice_type: 'chemical_sale', total_amount_cents: 123700, balance_cents: 123700 };
+
+  it('prints the offer from get_invoice_early_pay, the same for every role, and no old "Discount earned" line', async () => {
+    installFromMock({ invoice_items: [ONE_LINE], invoices: { discount_earned_cents: 2474, discount_date: '2099-12-11' } });
+    mockRpc.mockResolvedValue({ data: [{ offer_cents: 2474, discount_date: '2099-12-11', taken_cents: 0, taken_on: null }], error: null });
+    const data = await buildInvoicePdfDataFromRow(listRow(chem));
+    expect(mockRpc).toHaveBeenCalledWith('get_invoice_early_pay', { p_invoice_ids: ['inv-1'] });
+    expect(data.early_pay_note).toBe('Early-pay discount: $24.74 if paid in full by 12/11/2099 (pay $1,212.26).');
+    expect(data.discount_earned_cents).toBe(0);
+  });
+
+  it('prints no offer the database has ruled out, and reads one passed on the row itself (Sol H6, LOW 28)', async () => {
+    installFromMock({ invoice_items: [ONE_LINE], invoices: {} });
+    mockRpc.mockResolvedValue({ data: [{ offer_cents: 2474, discount_date: '2099-12-11', taken_cents: 0, taken_on: null, blocked: 'write_off' }], error: null });
+    const data = await buildInvoicePdfDataFromRow(listRow({ ...chem, discount_earned_cents: 2474 }));
+    expect(mockRpc).toHaveBeenCalledWith('get_invoice_early_pay', { p_invoice_ids: ['inv-1'] });
+    expect(data.early_pay_note).toBeNull();
+  });
+
+  it('prints the discount taken as its own row', async () => {
+    installFromMock({ invoice_items: [ONE_LINE], invoices: { discount_earned_cents: 2474, discount_date: '2026-12-11' } });
+    mockRpc.mockResolvedValue({ data: [{ offer_cents: 2474, discount_date: '2026-12-11', taken_cents: 2474, taken_on: '2026-12-09' }], error: null });
+    const data = await buildInvoicePdfDataFromRow(listRow({ ...chem, paid_amount_cents: 121226, write_off_cents: 2474, balance_cents: 0 }));
+    expect(data.early_pay_row).toEqual({ label: 'Early-pay discount (paid 12/9, by 12/11)', cents: 2474 });
+    expect(data.early_pay_note).toBeNull();
+  });
+
+  it('refuses to print on a failed read, prints no line before the migration, and skips the read with no offer or write-off', async () => {
+    installFromMock({ invoice_items: [ONE_LINE], invoices: { discount_earned_cents: 2474, discount_date: '2026-12-11' } });
+    mockRpc.mockResolvedValue({ data: null, error: { code: 'XX000', message: 'boom' } });
+    await expect(buildInvoicePdfDataFromRow(listRow(chem))).rejects.toBeInstanceOf(InvoiceDetailsUnavailableError);
+    mockRpc.mockResolvedValue({ data: null, error: { code: 'PGRST202', message: 'not found' } });
+    const missing = await buildInvoicePdfDataFromRow(listRow(chem));
+    expect(missing.early_pay_note).toBeNull();
+    // Without the M5 read (not applied or rolled back) the stored offer prints its pre-M5 line (Sol MED 13).
+    expect(missing.discount_earned_cents).toBe(2474);
+    mockRpc.mockClear();
+    installFromMock({ invoice_items: [ONE_LINE], invoices: {} });
+    await buildInvoicePdfDataFromRow(listRow(chem));
+    expect(mockRpc).not.toHaveBeenCalled();
   });
 });

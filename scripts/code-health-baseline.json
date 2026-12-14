@@ -825,5 +825,455 @@
       "export:MAX_SUPPLIER_QUOTE_UNCOMPRESSED_BYTES",
       "export:SUPPLIER_QUOTE_MIME"
     ]
+  },
+  "nativeControls": {
+    "src/components/application-services/ApplicationServiceBillingFields.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/blendtickets/ManualTicketCreate.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 1
+    },
+    "src/components/blendtickets/UnitSelect.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/customers/CustomerContacts.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 0
+    },
+    "src/components/customers/CustomerDocuments.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 2
+    },
+    "src/components/customers/CustomerFacts.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 2
+    },
+    "src/components/customers/LogInteractionModal.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 2
+    },
+    "src/components/dashboard/CallbackAssignmentModal.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/deliveries/CompletionProofFields.tsx": {
+      "selects": 0,
+      "dateTimeInputs": 1
+    },
+    "src/components/deliveries/DeliveryBrandPicker.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/deliveries/DeliveryIssueFields.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/deliveries/QuickDeliveryModal.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 1
+    },
+    "src/components/dispatch/DispatchWizard.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 0
+    },
+    "src/components/field-app/ApplicationServicePicker.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/field-app/ApplicatorWorkEntrySections.tsx": {
+      "selects": 0,
+      "dateTimeInputs": 2
+    },
+    "src/components/field-app/CustomerSharesTable.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 1
+    },
+    "src/components/field-app/FieldAppChemicalEntry.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/field-app/SelectLocationsModal.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/field-invoices/CustomerInvoiceSummaryPanel.tsx": {
+      "selects": 0,
+      "dateTimeInputs": 2
+    },
+    "src/components/field-invoices/FieldInvoicesListPanel.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/field-invoices/FieldInvoicesPostedPanel.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 2
+    },
+    "src/components/field-invoices/FieldInvoicesUnpostedPanel.tsx": {
+      "selects": 0,
+      "dateTimeInputs": 2
+    },
+    "src/components/fields/AttributeMappingStep.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/jobs/AppliedRecordsManager.tsx": {
+      "selects": 5,
+      "dateTimeInputs": 2
+    },
+    "src/components/jobs/JobDetailOfficeAdditions.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/jobs/JobFieldPickerModal.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/jobs/JobMassEditModal.tsx": {
+      "selects": 3,
+      "dateTimeInputs": 2
+    },
+    "src/components/jobs/LegacyLoaderWorksheet.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/jobs/LoaderWorksheetsPanel.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/jobs/PayerProgramLinks.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/jobs/PrintOptionsDialog.tsx": {
+      "selects": 5,
+      "dateTimeInputs": 0
+    },
+    "src/components/map/FieldMarkerPanel.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 0
+    },
+    "src/components/orders/VendorSelect.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/prepay/PrepaymentManagerPanel.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 0
+    },
+    "src/components/prepay/PrepayWorkspacePanel.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/prepay/RefundOrReturnParts.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 0
+    },
+    "src/components/products/BrandDocuments.tsx": {
+      "selects": 0,
+      "dateTimeInputs": 1
+    },
+    "src/components/products/LabelAdjuvantsModal.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 0
+    },
+    "src/components/products/NameBrandCheckSection.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/products/ParentRatesModal.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/products/ProductParentPanel.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/products/ProductRateCorrectionModal.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/products/ProductsMobileList.tsx": {
+      "selects": 4,
+      "dateTimeInputs": 0
+    },
+    "src/components/products/ProposalGroupCard.tsx": {
+      "selects": 3,
+      "dateTimeInputs": 0
+    },
+    "src/components/products/TypedBrandReview.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 0
+    },
+    "src/components/products/UseTimingChoicesModal.tsx": {
+      "selects": 3,
+      "dateTimeInputs": 0
+    },
+    "src/components/receiving/QuickReceivePanel.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 0
+    },
+    "src/components/receiving/ReceivingLogPanel.tsx": {
+      "selects": 6,
+      "dateTimeInputs": 4
+    },
+    "src/components/reports/LogbookReport.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/reports/ReportShell.tsx": {
+      "selects": 0,
+      "dateTimeInputs": 2
+    },
+    "src/components/reports/YearEndSummaryDialog.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/components/statements/StatementPrintDialog.tsx": {
+      "selects": 0,
+      "dateTimeInputs": 1
+    },
+    "src/components/team/CallbackOutcomeModal.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 1
+    },
+    "src/components/team/QuickTaskModal.tsx": {
+      "selects": 3,
+      "dateTimeInputs": 1
+    },
+    "src/pages/ApplicationRecords.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 2
+    },
+    "src/pages/ApplicationServiceDetail.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 0
+    },
+    "src/pages/ApplicationServices.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/pages/ARaging.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 3
+    },
+    "src/pages/BlendRecipes.tsx": {
+      "selects": 6,
+      "dateTimeInputs": 0
+    },
+    "src/pages/BlendTicketDetail.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 1
+    },
+    "src/pages/BlendTickets.tsx": {
+      "selects": 3,
+      "dateTimeInputs": 0
+    },
+    "src/pages/BrandVsGeneric.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/pages/CallLists.tsx": {
+      "selects": 3,
+      "dateTimeInputs": 0
+    },
+    "src/pages/CommissionPayments.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 1
+    },
+    "src/pages/Compliance.tsx": {
+      "selects": 3,
+      "dateTimeInputs": 4
+    },
+    "src/pages/CropPrograms.tsx": {
+      "selects": 4,
+      "dateTimeInputs": 0
+    },
+    "src/pages/CustomerDetail.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/pages/Customers.tsx": {
+      "selects": 5,
+      "dateTimeInputs": 0
+    },
+    "src/pages/CycleCounts.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 0
+    },
+    "src/pages/Deliveries.tsx": {
+      "selects": 5,
+      "dateTimeInputs": 2
+    },
+    "src/pages/DeliveryDetail.tsx": {
+      "selects": 4,
+      "dateTimeInputs": 5
+    },
+    "src/pages/DeliveryRemainders.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 0
+    },
+    "src/pages/DispatchBoard.tsx": {
+      "selects": 4,
+      "dateTimeInputs": 2
+    },
+    "src/pages/FieldApplicationInvoice.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 3
+    },
+    "src/pages/FieldAppSplitInvoiceEditor.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 1
+    },
+    "src/pages/FieldDashboard.tsx": {
+      "selects": 0,
+      "dateTimeInputs": 2
+    },
+    "src/pages/FieldProfitability.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/pages/Fields.tsx": {
+      "selects": 8,
+      "dateTimeInputs": 0
+    },
+    "src/pages/FieldSetup.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/pages/GroupProducts.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 0
+    },
+    "src/pages/InventoryPage.tsx": {
+      "selects": 3,
+      "dateTimeInputs": 1
+    },
+    "src/pages/InvoiceDetail.tsx": {
+      "selects": 6,
+      "dateTimeInputs": 2
+    },
+    "src/pages/Invoices.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 0
+    },
+    "src/pages/JobDetail.tsx": {
+      "selects": 10,
+      "dateTimeInputs": 7
+    },
+    "src/pages/Jobs.tsx": {
+      "selects": 0,
+      "dateTimeInputs": 2
+    },
+    "src/pages/LabelDataQuality.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/pages/LabelReview.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 0
+    },
+    "src/pages/MonthEndClose.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 0
+    },
+    "src/pages/NewDelivery.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 2
+    },
+    "src/pages/NewOrder.tsx": {
+      "selects": 0,
+      "dateTimeInputs": 2
+    },
+    "src/pages/NewPurchaseOrder.tsx": {
+      "selects": 0,
+      "dateTimeInputs": 1
+    },
+    "src/pages/NewVendorBill.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 1
+    },
+    "src/pages/OfflineWorkReview.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/pages/OrderDetail.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/pages/Orders.tsx": {
+      "selects": 4,
+      "dateTimeInputs": 0
+    },
+    "src/pages/PaymentAllocation.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    },
+    "src/pages/ProductDetail.tsx": {
+      "selects": 11,
+      "dateTimeInputs": 0
+    },
+    "src/pages/Products.tsx": {
+      "selects": 6,
+      "dateTimeInputs": 0
+    },
+    "src/pages/ProgramTracker.tsx": {
+      "selects": 3,
+      "dateTimeInputs": 0
+    },
+    "src/pages/PurchaseOrderDetail.tsx": {
+      "selects": 0,
+      "dateTimeInputs": 2
+    },
+    "src/pages/PurchaseOrders.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 0
+    },
+    "src/pages/Rebates.tsx": {
+      "selects": 6,
+      "dateTimeInputs": 2
+    },
+    "src/pages/Reports.tsx": {
+      "selects": 3,
+      "dateTimeInputs": 2
+    },
+    "src/pages/Returns.tsx": {
+      "selects": 6,
+      "dateTimeInputs": 0
+    },
+    "src/pages/SalesReports.tsx": {
+      "selects": 3,
+      "dateTimeInputs": 2
+    },
+    "src/pages/SettingsPage.tsx": {
+      "selects": 4,
+      "dateTimeInputs": 0
+    },
+    "src/pages/SupplierPricing.tsx": {
+      "selects": 0,
+      "dateTimeInputs": 2
+    },
+    "src/pages/TeamBoard.tsx": {
+      "selects": 6,
+      "dateTimeInputs": 5
+    },
+    "src/pages/VehicleDetail.tsx": {
+      "selects": 3,
+      "dateTimeInputs": 0
+    },
+    "src/pages/Vehicles.tsx": {
+      "selects": 2,
+      "dateTimeInputs": 0
+    },
+    "src/pages/VendorBillDetail.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 3
+    },
+    "src/pages/VendorBills.tsx": {
+      "selects": 1,
+      "dateTimeInputs": 0
+    }
   }
 }

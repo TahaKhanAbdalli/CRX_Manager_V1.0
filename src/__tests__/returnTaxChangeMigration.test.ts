@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-const MIGRATION = readFileSync('supabase/migrations/20270409100000_return_tax_change_credit.sql', 'utf8');
+const MIGRATION = readFileSync('supabase/migrations/20270409100000_return_tax_change_credit.sql', 'utf8').replaceAll('\r\n', '\n');
 
 function body(name: string): string {
   const start = MIGRATION.indexOf(`CREATE OR REPLACE FUNCTION public.${name}(`);

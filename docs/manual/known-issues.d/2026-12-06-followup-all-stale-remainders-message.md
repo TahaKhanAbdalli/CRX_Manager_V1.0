@@ -3,7 +3,7 @@
 **Severity:** LOW. **Area:** deliveries. **Status:** OPEN.
 **Owner:** unassigned. **Tracked:** #2179/#2273 follow-up (PR for `20270419200200_restore_followup_delivery_remainders.sql`).
 
-When every pending remainder row on a delivery is stale (the order line no longer owes anything or the product changed), scheduling a follow-up refuses with `NO_PENDING_REMAINDERS`. The refusal rolls back the cleanup, so those rows stay pending and staff see the raw code. Fix: map the code to a clear message ("nothing left to schedule") or return a successful "nothing to schedule" result that commits the cleanup. The error-message file is also changed by PR #2537, so wait for it.
+The raw-code message is fixed (2026-12-10: `NO_PENDING_REMAINDERS` now shows a clear message). The refusal still rolls back the stale-row cleanup, so those rows stay pending; committing that cleanup would need a migration and is left open.
 
 Related, accepted with Mason's 2026-12-06 "keep them listed" decision: a row can stay pending while its order line owes nothing (for example after Cancel Remaining and then a void); scheduling skips it and it keeps its 7/14-day badges. A "dismiss" action on Delivery Remainders would let staff clear such rows.
 

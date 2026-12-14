@@ -35,6 +35,11 @@ function buildChain(result: { data: unknown; error: unknown }): Record<string, u
   return self;
 }
 
+// An ordinary (at-completion) job: these cases predate field sourcing, so its reads stay off here.
+vi.mock('../lib/jobSourcedFrom', async (orig) => ({
+  ...(await (orig() as Promise<Record<string, unknown>>)),
+  FIELD_SOURCED_FROM_DB_READY: false,
+}));
 vi.mock('../lib/db', async (orig) => {
   const actual = await (orig() as Promise<Record<string, unknown>>);
   return {

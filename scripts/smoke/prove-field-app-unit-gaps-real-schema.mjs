@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { asUser, attempt, buildContainer, id, psql, removeContainer, ROOT, scalar, seedUsers, USERS } from './undo-paths/harness.mjs';
+import { asUser, attempt, buildContainer, id, psql, removeContainer, replay, ROOT, scalar, seedUsers, USERS } from './undo-paths/harness.mjs';
 
 const CANDIDATE = '20270419190000_field_app_pricing_unit_gaps.sql';
 const YEAR_END = '20270419190100_year_end_usage_per_unit.sql';
@@ -227,6 +227,11 @@ const subcent = /^P0001\|FIELD_APP_UNIT_AMOUNT_TOO_SMALL:/;
 
 try {
   buildContainer({ stopBefore: CANDIDATE });
+  // Temporarily mark the three candidates as replayed so the rest of the base loads first.
+  const candidates = [CANDIDATE, YEAR_END, SPLIT_ACRES].map((file) => file.slice(0, -4));
+  psql(`INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ${candidates.map((name) => `('${name.slice(0, 14)}', '${name}')`).join(', ')};`);
+  replay();
+  psql(`DELETE FROM supabase_migrations.schema_migrations WHERE name IN (${candidates.map((name) => `'${name}'`).join(', ')});`);
   seed(BILLED);
   assert.equal(previewChemicalTotals(), 'ok|0|0|163', 'Preview omits the g and MG charges before the migration');
   compareSaves(BILLED);

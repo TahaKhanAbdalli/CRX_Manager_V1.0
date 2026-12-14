@@ -32,7 +32,7 @@ interface BilledCustomerRpcRow {
 
 /** The resolver result: the deduped customer list + whether resolution was complete. */
 export interface ResolvedBilledCustomers {
-  /** Deduped billed customers (name+account), in the RPC's order (primary first). */
+  /** Deduped billed customers, in the RPC's order (primary first). */
   customers: ApplicatorSheetCustomer[];
   /**
    * False when the RPC returned at least one billed customer whose name failed to

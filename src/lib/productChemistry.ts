@@ -3,7 +3,7 @@ import { generateIdempotencyKey, isDefinitiveRpcRejection } from './idempotency'
 import type {
   ActiveIngredientSummary, ChemistrySource, ChemistryStrengthBasis, ChemistryStrengthUnit, FertilizerBasis,
   FertilizerNutrient, ModeOfActionScheme, ParentActiveCosts, ParentChemistry, ParentChemistryPreview,
-  IngredientChangePreview, IngredientModeEntry, IngredientWorklist, ParentModeGroups,
+  IngredientChangePreview, IngredientModeEntry, IngredientWorklist, LabelCorrectionPreview, ParentModeGroups,
 } from '../types';
 
 // DM-1 (20261209100000_product_chemistry, 20261211100000_product_chemistry_confirmed_swaps): a parent's
@@ -230,6 +230,25 @@ export async function previewChemistryCorrection(parentId: string, changes: Chem
   return assertRpcResult<ParentChemistryPreview>(data, 'preview_parent_chemistry_correction');
 }
 
+/** One row of a label correction (CMP2-10): the row's whole resulting statement; the same ingredient_id keeps its form. */
+export interface LabelCorrection {
+  row_id: string; ingredient_id: string; strength_value: number; strength_unit: ChemistryStrengthUnit; strength_basis: ChemistryStrengthBasis;
+}
+
+export async function previewLabelCorrection(parentId: string, corrections: LabelCorrection[], epaRegistration: string, labelUrl: string): Promise<LabelCorrectionPreview> {
+  const { data, error } = await supabaseUntyped.rpc('preview_parent_label_correction', {
+    p_parent_id: parentId, p_corrections: corrections, p_epa_registration: epaRegistration, p_label_url: labelUrl,
+  });
+  if (error) throw error;
+  return assertRpcResult<LabelCorrectionPreview>(data, 'preview_parent_label_correction');
+}
+
+/** The EPA numbers the D-Z gate names ("… EPA number(s) 100-1282, 524-659; …"); the server checks the one picked. */
+export function epaNumbersOf(epaRefusal: string | null): string[] {
+  const list = epaRefusal ? /EPA number\(s\) ([^;]+);/.exec(epaRefusal)?.[1] : undefined;
+  return list ? list.split(',').map((n) => n.trim()).filter(Boolean) : [];
+}
+
 export async function previewIngredientChange(ingredientId: string, fields: IngredientFields): Promise<IngredientChangePreview> {
   const { data, error } = await supabaseUntyped.rpc('preview_active_ingredient_change', { p_ingredient_id: ingredientId, p_fields: fields });
   if (error) throw error;
@@ -249,7 +268,7 @@ export type IngredientFields = Partial<{
 }>;
 
 const CHEMISTRY_RPCS = [
-  'set_parent_chemistry', 'correct_parent_chemistry', 'set_parent_cost_reference',
+  'set_parent_chemistry', 'correct_parent_chemistry', 'correct_parent_chemistry_from_label', 'set_parent_cost_reference',
   'save_active_ingredient', 'retire_active_ingredient', 'reactivate_active_ingredient',
   'commit_weights_tab', 'commit_ingredients_tab', 'promote_chemistry_proposal', 'set_active_ingredient_modes',
 ] as const;
@@ -333,6 +352,10 @@ async function callChemistryWrite(rpc: ChemistryRpc, params: Record<string, unkn
     case 'correct_parent_chemistry': {
       const { data, error } = await supabaseUntyped.rpc('correct_parent_chemistry', params);
       return error ? { error } : { data: assertRpcResult(data, 'correct_parent_chemistry') };
+    }
+    case 'correct_parent_chemistry_from_label': {
+      const { data, error } = await supabaseUntyped.rpc('correct_parent_chemistry_from_label', params);
+      return error ? { error } : { data: assertRpcResult(data, 'correct_parent_chemistry_from_label') };
     }
     case 'set_parent_cost_reference': {
       const { data, error } = await supabaseUntyped.rpc('set_parent_cost_reference', params);

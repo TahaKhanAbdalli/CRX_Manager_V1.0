@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
 import { buildDeliveryReceiptHtml, type DeliveryReceiptInput } from './deliveryReceiptEmail';
 
 const base: DeliveryReceiptInput = {
@@ -12,6 +13,17 @@ const base: DeliveryReceiptInput = {
 };
 
 describe('buildDeliveryReceiptHtml', () => {
+  it.each([
+    [false, false, '47b98d0c818c98c00de96e20a3a548b5a4dce469716f0f751708fbc8bf765378'],
+    [false, true, '7ff4d372935f5b0a9ae3f89b6ef1ed376674afba441aee49232dacf89ecb64d6'],
+    [true, false, 'd8acd3b0ed4f6949471e50ea90ddb93806a753f50cf544a1936b7402dc0cf4dd'],
+    [true, true, '787c698406de6a9504f6f597c9eafd0a3261fc7a9e1689154c61035a1352349c'],
+  ])('keeps staging automatic receipt bytes for partial=%s branded=%s', (isPartial, branded, expected) => {
+    // Baseline hashes were captured from origin/staging before the manual-only wording change.
+    const line = { name: 'Example', qty: 2, ...(branded ? { brands: [{ name: 'Brand', epa_registration: '123-4', quantity: 2 }] } : {}) };
+    const html = buildDeliveryReceiptHtml({ variant: 'completed', deliveryNumber: 'SYN-1', contactName: 'Example', dateText: '2026-12-09', lines: [line], signedBy: 'Example', isPartial });
+    expect(createHash('sha256').update(html).digest('hex')).toBe(expected);
+  });
   it('escapes typed product, contact and signer names', () => {
     const html = buildDeliveryReceiptHtml({
       ...base,

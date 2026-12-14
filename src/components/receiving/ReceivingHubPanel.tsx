@@ -21,19 +21,20 @@ import { getIdempotencyMismatchResult } from '../../lib/idempotency';
 import type { InventoryPositionRow } from '../../types';
 import ClearExpiredIntentButton from '../ClearExpiredIntentButton';
 import { toSentryError } from '../../lib/sentryError';
+import { receiptUnitWarning, receivingUnit, sumReceiptQuantities } from '../../lib/usableReceiving';
 
 // F5 — Receiving Hub: "To-Ship for inbound". Search a product and see every open
 // purchase-order line for it across vendors (ordered − received), with a
 // commitment snapshot from get_inventory_position(). A per-line "Receive" button
 // records receipt in place via the existing receive_po_items RPC (in-full qty,
-// condition 'good', Main Warehouse); partial/damaged receiving + printed receipts
-// stay on the PO detail page. Built + compliance-reviewed but NOT fired against
-// live — Mason click-tests it.
+// condition 'good', Main Warehouse); partial receipts and printing
+// stay on the PO detail page.
 
 type POItemRaw = {
   id: string;
   product_name: string | null;
   product_id: string | null;
+  product: { inventory_unit: string | null; unit_size: string | null } | null;
   quantity_ordered: number;
   quantity_received: number;
   unit_size: string | null;
@@ -56,18 +57,27 @@ export type POLine = {
   ordered: number;
   received: number;
   remaining: number;
+  unit_warning?: string | null;
   unit_size: string | null;
 };
 type ProductGroup = {
   product_id: string;
   product_name: string;
   lines: POLine[];
-  total_remaining: number;
   pos: InventoryPositionRow | null;
 };
 
 const fmtUnits = (n: number) =>
-  new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(n || 0);
+  new Intl.NumberFormat('en-US', { maximumSignificantDigits: 15 }).format(n || 0);
+
+const fmtLineQty = (quantity: number, unit: string | null) =>
+  `${fmtUnits(quantity)}${unit ? ` ${unit}` : ''}`;
+
+function formatRemainingTotal(lines: POLine[]): string {
+  const unit = lines[0]?.unit_size?.trim();
+  if (!unit || lines.some((line) => line.unit_size?.trim().toLowerCase() !== unit.toLowerCase())) return '';
+  return fmtLineQty(sumReceiptQuantities(lines.map(line => line.remaining)), unit);
+}
 
 export default function ReceivingHubPanel() {
   const navigate = useNavigate();
@@ -118,7 +128,7 @@ export default function ReceivingHubPanel() {
         // Every open PO, read page by page (Goal 4): a fixed cap hid the oldest-due POs past it.
         const poRes = await fetchAllRows((from, to) => pageWithList(supabase
           .from('purchase_orders')
-          .select('id, po_number, vendor, status, expected_delivery_date, items:purchase_order_items(id, product_name, product_id, quantity_ordered, quantity_received, unit_size)', { count: 'exact' })
+          .select('id, po_number, vendor, status, expected_delivery_date, items:purchase_order_items(id, product_name, product_id, quantity_ordered, quantity_received, unit_size, product:products(inventory_unit, unit_size))', { count: 'exact' })
           .in('status', ['submitted', 'partially_received'])
           .order('expected_delivery_date', { ascending: true, nullsFirst: false })
           .order('id')
@@ -154,7 +164,7 @@ export default function ReceivingHubPanel() {
         const byProduct = new Map<string, ProductGroup>();
         for (const po of ((poRes.data || []) as unknown as PORaw[])) {
           for (const it of po.items || []) {
-            const remaining = (it.quantity_ordered || 0) - (it.quantity_received || 0);
+            const remaining = sumReceiptQuantities([it.quantity_ordered || 0, -(it.quantity_received || 0)]);
             if (remaining <= 0 || !it.product_id) continue;
             const key = it.product_id;
             let g = byProduct.get(key);
@@ -163,7 +173,6 @@ export default function ReceivingHubPanel() {
                 product_id: key,
                 product_name: it.product_name || 'Unknown product',
                 lines: [],
-                total_remaining: 0,
                 pos: posByProduct.get(key) ?? null,
               };
               byProduct.set(key, g);
@@ -177,9 +186,9 @@ export default function ReceivingHubPanel() {
               ordered: it.quantity_ordered || 0,
               received: it.quantity_received || 0,
               remaining,
-              unit_size: it.unit_size,
+              unit_size: receivingUnit(it.product, it.unit_size) || null,
+              unit_warning: receiptUnitWarning(it.unit_size, it.product?.inventory_unit),
             });
-            g.total_remaining += remaining;
           }
         }
 
@@ -217,7 +226,7 @@ export default function ReceivingHubPanel() {
     // printed receipt (Codex P1/P2: don't let a partial silently post here as
     // condition 'good'). The input is read-only at `remaining`; this is the backstop.
     if (qty !== receiveTarget.line.remaining) {
-      toast('error', `Quick receive records the full ${fmtUnits(receiveTarget.line.remaining)} remaining. For a partial or damaged receipt, open the PO.`);
+      toast('error', `Quick receive records the full ${fmtLineQty(receiveTarget.line.remaining, receiveTarget.line.unit_size)} remaining. For a partial receipt, open the PO.`);
       return;
     }
     let request: NonNullable<typeof receiveIntent.unresolvedIntent>;
@@ -309,7 +318,7 @@ export default function ReceivingHubPanel() {
     );
   }, [groups, search]);
 
-  const totalRemaining = groups.reduce((s, g) => s + g.total_remaining, 0);
+  const totalRemaining = formatRemainingTotal(groups.flatMap((g) => g.lines));
 
   if (loading) {
     return (
@@ -342,7 +351,7 @@ export default function ReceivingHubPanel() {
           <h2 className="text-xl font-semibold font-heading text-nav-dark">Receiving Hub</h2>
           <p className="text-xs text-secondary mt-0.5">
             Search a product to see every open purchase order for it across vendors. {groups.length} product
-            {groups.length !== 1 ? 's' : ''} on order · {fmtUnits(totalRemaining)} units inbound.
+            {groups.length !== 1 ? 's' : ''} on order{totalRemaining ? ` · ${totalRemaining} inbound` : ''}.
           </p>
         </div>
       </div>
@@ -372,6 +381,7 @@ export default function ReceivingHubPanel() {
         <div className="space-y-3">
           {filtered.map((g) => {
             const p = g.pos;
+            const remaining = formatRemainingTotal(g.lines);
             return (
               <Card key={g.product_id} padding={false}>
                 <div className="p-4">
@@ -379,8 +389,8 @@ export default function ReceivingHubPanel() {
                     <div className="min-w-0">
                       <p className="font-semibold text-nav-dark">{g.product_name}</p>
                       <p className="text-xs text-secondary mt-0.5">
-                        <span className="font-medium text-amber-600">{fmtUnits(g.total_remaining)}</span> units still to receive
-                        {' '}across {g.lines.length} PO line{g.lines.length !== 1 ? 's' : ''}
+                        {remaining && <><span className="font-medium text-amber-600">{remaining}</span> remaining across </>}
+                        {g.lines.length} open PO line{g.lines.length !== 1 ? 's' : ''}
                       </p>
                     </div>
                     {/* Commitment snapshot from get_inventory_position */}
@@ -428,7 +438,7 @@ export default function ReceivingHubPanel() {
                             </td>
                             <td className="px-2 py-1.5 text-right font-mono">{fmtUnits(l.ordered)}</td>
                             <td className="px-2 py-1.5 text-right font-mono text-secondary">{fmtUnits(l.received)}</td>
-                            <td className="px-2 py-1.5 text-right font-mono font-semibold text-amber-600">{fmtUnits(l.remaining)}</td>
+                            <td className="px-2 py-1.5 text-right font-mono font-semibold text-amber-600">{fmtLineQty(l.remaining, l.unit_size)}</td>
                             <td className="px-2 py-1.5 text-right whitespace-nowrap">
                               <button
                                 onClick={() => { setReceiveTarget({ line: l, product_name: g.product_name }); setReceiveQty(String(l.remaining)); }}
@@ -461,7 +471,7 @@ export default function ReceivingHubPanel() {
 
       <p className="text-xs text-secondary flex items-center gap-1.5">
         <Truck className="w-3.5 h-3.5" />
-        Receive a line in place, or open the PO for partial/damaged receiving and a printed receipt.
+        Receive a line in place, or open the PO for a partial receipt or to print a receipt.
       </p>
 
       <Modal
@@ -491,8 +501,9 @@ export default function ReceivingHubPanel() {
             Receive <span className="font-medium text-nav-dark">{receiveTarget?.product_name}</span> on PO{' '}
             <span className="font-medium text-nav-dark">{receiveTarget?.line.po_number}</span> from{' '}
             <span className="font-medium text-nav-dark">{receiveTarget?.line.vendor}</span>.{' '}
-            {receiveTarget ? fmtUnits(receiveTarget.line.remaining) : '0'} units remaining.
+            {receiveTarget && `${fmtLineQty(receiveTarget.line.remaining, receiveTarget.line.unit_size)} remaining.`}
           </p>
+          {receiveTarget?.line.unit_warning && <p role="alert" className="text-sm text-amber-800">{receiveTarget.line.unit_warning}</p>}
           <div>
             <label htmlFor="receive-qty" className="block text-xs font-medium text-secondary mb-1">Quantity to receive (full receipt)</label>
             <input
@@ -505,7 +516,11 @@ export default function ReceivingHubPanel() {
               tabIndex={-1}
               className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg bg-gray-50 text-secondary cursor-not-allowed"
             />
-            <p className="text-[11px] text-secondary mt-1">Receives the full remaining quantity to Main Warehouse in good condition. For a partial/damaged receipt or a printed receipt, open the PO.</p>
+            <p className="text-[11px] text-secondary mt-1">
+              Confirm only when all goods on this line are usable. This receipt adds the full quantity to Main Warehouse.
+              Set any exceptions aside and report them separately.
+              Open the PO to record a partial receipt or print a receipt.
+            </p>
           </div>
           <div className="flex justify-end gap-3 pt-2">
             <Button variant="ghost" disabled={receiveIntent.isIntentLocked && !receiveIntent.isForeignIntentLocked} onClick={() => { setReceiveTarget(null); setReceiveQty(''); }}>Cancel</Button>
@@ -548,7 +563,7 @@ export function ReceivingHubLineCards({
               </p>
             </div>
             <span className="shrink-0 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-700">
-              {fmtUnits(line.remaining)} remaining
+              {fmtLineQty(line.remaining, line.unit_size)} remaining
             </span>
           </div>
 

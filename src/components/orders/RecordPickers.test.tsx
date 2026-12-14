@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import OrderSearchPicker from './OrderSearchPicker';
 import JobSearchPicker from '../jobs/JobSearchPicker';
 import PurchaseOrderSearchPicker from '../purchase-orders/PurchaseOrderSearchPicker';
@@ -22,7 +22,8 @@ vi.mock('../../lib/costFields', () => ({
 type Call = [string, ...unknown[]];
 // Each table's query records its calls; `limit` resolves the table's next result.
 let calls: Record<string, Call[]>;
-let results: Record<string, Array<{ data: unknown; error: unknown }>>;
+type SearchResult = { data: unknown; error: unknown };
+let results: Record<string, Array<SearchResult | PromiseLike<SearchResult>>>;
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -139,6 +140,57 @@ describe('JobSearchPicker', () => {
 });
 
 describe('PurchaseOrderSearchPicker', () => {
+  it('ignores an old PO failure as soon as the next query is entered, and still reports a current failure', async () => {
+    vi.useFakeTimers();
+    const old = Promise.withResolvers<SearchResult>();
+    const currentError = new Error('current search failed');
+    results.purchase_orders = [old.promise, { data: null, error: currentError }];
+    try {
+      render(<PurchaseOrderSearchPicker value="" selectedLabel="" onSelect={vi.fn()} statuses={['submitted']} isAdmin ariaLabel="PO" />);
+      type('PO', 'old');
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      expect(calls.purchase_orders.filter(([method]) => method === 'limit')).toHaveLength(1);
+
+      type('PO', 'current');
+      await act(async () => old.resolve({ data: null, error: new Error('old search failed') }));
+      expect(screen.getByText('Searching...')).toBeInTheDocument();
+      expect(mocks.toast).not.toHaveBeenCalled();
+      expect(mocks.captureException).not.toHaveBeenCalled();
+      expect(calls.purchase_orders.filter(([method]) => method === 'limit')).toHaveLength(1);
+
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      expect(screen.getByRole('alert')).toHaveTextContent('Purchase order search failed.');
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+      expect(mocks.toast).toHaveBeenCalledTimes(1);
+      expect(mocks.captureException).toHaveBeenCalledWith(currentError, expect.anything());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['disabled', 'unmounted'])('ignores an in-flight PO failure after the picker is %s', async (state) => {
+    vi.useFakeTimers();
+    const pending = Promise.withResolvers<SearchResult>();
+    results.purchase_orders = [pending.promise];
+    const renderPicker = (disabled = false) => (
+      <PurchaseOrderSearchPicker value="" selectedLabel="" onSelect={vi.fn()} statuses={['submitted']} isAdmin ariaLabel="PO" disabled={disabled} />
+    );
+    try {
+      const { rerender, unmount } = render(renderPicker());
+      type('PO', 'pending');
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      expect(calls.purchase_orders).toContainEqual(['limit', 20]);
+      if (state === 'disabled') rerender(renderPicker(true));
+      else unmount();
+
+      await act(async () => pending.resolve({ data: null, error: new Error('old search failed') }));
+      expect(mocks.toast).not.toHaveBeenCalled();
+      expect(mocks.captureException).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('searches PO number and vendor in the old statuses and gives an admin the PO total', async () => {
     results.purchase_orders = [{ data: [{ id: 'po-250', po_number: 'SEED-PO-0250', vendor: 'Seed Vendor', status: 'submitted' }], error: null }];
     const onSelect = vi.fn();

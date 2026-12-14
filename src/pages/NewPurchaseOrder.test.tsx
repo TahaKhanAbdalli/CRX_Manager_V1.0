@@ -8,7 +8,7 @@ const { mockNavigate, mockRpc, mockToast, mockGenerateIdempotencyKey, mockAuth, 
   mockGenerateIdempotencyKey: vi.fn(),
   mockAuth: { role: 'sales_rep' },
   // How many upcoming catalog reads fail.
-  mockCatalog: { failuresLeft: 0 },
+  mockCatalog: { failuresLeft: 0, inventoryUnit: null as string | null, unitSize: 'Gallon' },
 }));
 
 const product = {
@@ -25,7 +25,7 @@ function buildProductsQuery() {
   if (failed) mockCatalog.failuresLeft -= 1;
   const result = Promise.resolve(failed
     ? { data: null, error: new Error('catalog read failed'), count: null }
-    : { data: [product], error: null, count: 1 });
+    : { data: [{ ...product, inventory_unit: mockCatalog.inventoryUnit, unit_size: mockCatalog.unitSize }], error: null, count: 1 });
   const chain: Record<string, unknown> = {};
   for (const method of ['select', 'eq', 'order', 'range']) {
     chain[method] = vi.fn(() => chain);
@@ -50,7 +50,8 @@ vi.mock('../lib/db', () => ({
   assertRpcResult: <T,>(data: T) => data,
 }));
 
-vi.mock('../lib/idempotency', () => ({
+vi.mock('../lib/idempotency', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../lib/idempotency')>(),
   generateIdempotencyKey: mockGenerateIdempotencyKey,
 }));
 
@@ -98,12 +99,49 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     vi.clearAllMocks();
     mockAuth.role = 'sales_rep';
     mockCatalog.failuresLeft = 0;
+    mockCatalog.inventoryUnit = null;
+    mockCatalog.unitSize = 'Gallon';
     const counts = new Map<string, number>();
     mockGenerateIdempotencyKey.mockImplementation((operation: string) => {
       const count = (counts.get(operation) ?? 0) + 1;
       counts.set(operation, count);
       return `${operation}-key-${count}`;
     });
+  });
+
+  it.each(['Save as Draft', 'Submit PO'])('keeps an incomplete product when staff click %s', async (action) => {
+    await fillValidPurchaseOrder();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Item' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Select Product' }));
+    fireEvent.click(screen.getAllByRole('button', { name: /Test Herbicide/ }).at(-1)!);
+    fireEvent.click(screen.getByRole('button', { name: action }));
+
+    expect(mockToast).toHaveBeenCalledWith('error', 'Enter a quantity greater than zero for "Test Herbicide".');
+    expect(screen.getAllByRole('spinbutton').map((input) => (input as HTMLInputElement).value)).toEqual(['5', '']);
+    expect(mockRpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
+  });
+
+  it('starts in the stock unit and warns on a package label without changing the quantity', async () => {
+    mockCatalog.inventoryUnit = 'Gal';
+    mockCatalog.unitSize = 'case';
+    await fillValidPurchaseOrder();
+    const unit = screen.getByDisplayValue('Gal');
+    fireEvent.change(unit, { target: { value: 'case' } });
+    expect(screen.getByText(/PO unit.*case.*stock unit.*Gal.*without conversion/i)).toBeInTheDocument();
+    expect(screen.getByRole('spinbutton')).toHaveValue(5);
+    expect(screen.getByRole('button', { name: 'Submit PO' })).toBeEnabled();
+  });
+
+  it('refuses fractional eaches using the catalog fallback unit before sending a draft', async () => {
+    mockCatalog.inventoryUnit = ' ';
+    mockCatalog.unitSize = ' Ea ';
+    await fillValidPurchaseOrder();
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '1.5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save as Draft' }));
+
+    expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('Enter a whole number.'));
+    expect(screen.getByRole('spinbutton')).toHaveValue(1.5);
+    expect(mockRpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
   });
 
   it('saves a draft before submit and retries a lost submit response without resaving', async () => {
@@ -145,7 +183,7 @@ describe('NewPurchaseOrder save and submit workflow', () => {
     expect(submitCalls[0][1].p_idempotency_key).toBe(submitCalls[1][1].p_idempotency_key);
   });
 
-  it('reuses the PO number and save key when the save response is lost', async () => {
+  it('reuses the PO number and save key when the save response is lost and an unused row is added', async () => {
     let saveAttempts = 0;
     mockRpc.mockImplementation(async (name: string) => {
       if (name === 'save_purchase_order') {
@@ -165,6 +203,7 @@ describe('NewPurchaseOrder save and submit workflow', () => {
 
     await waitFor(() => expect(saveAttempts).toBe(1));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Submit PO' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Add Item' }));
     fireEvent.click(screen.getByRole('button', { name: 'Submit PO' }));
 
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/purchase-orders/po-2', { replace: true }));

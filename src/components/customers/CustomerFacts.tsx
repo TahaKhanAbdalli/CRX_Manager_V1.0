@@ -36,6 +36,7 @@ export default function CustomerFacts({ customerId, userId }: { customerId: stri
   // Route reuse (customers/:id → customers/:otherId) must never show one customer's facts under another —
   // the sequence counter discards out-of-order responses and ID changes clear state before reloading.
   const requestSeq = useRef(0);
+  const addDraftSeq = useRef(0);
   // Retry-safe idempotency: one key per action intent (fact + verb), kept across failed attempts so a
   // retry after a network timeout replays the committed result instead of double-mutating; cleared on success.
   const intentKeys = useRef<Record<string, string>>({});
@@ -46,12 +47,60 @@ export default function CustomerFacts({ customerId, userId }: { customerId: stri
   // eslint-disable-next-line react-hooks/purity -- display grouping only; a fact that expires while the panel is open moves to history on the next reload, and the server enforces expiry
   const isCurrent = (fact: CustomerFact) => fact.status === 'verified' && !fact.superseded_at && (!fact.expires_at || new Date(fact.expires_at).getTime() > Date.now());
   const current = useMemo(() => facts.filter(isCurrent), [facts]); const pending = useMemo(() => facts.filter((fact) => fact.status === 'pending_review'), [facts]); const history = useMemo(() => facts.filter((fact) => !isCurrent(fact) && fact.status !== 'pending_review'), [facts]);
-  const openAdd = () => { setDraft(blankDraft()); setAddOpen(true); };
+  const openAdd = () => {
+    addDraftSeq.current += 1;
+    setDraft(blankDraft());
+    setAddOpen(true);
+  };
   // Retry-safe fact intake: log_customer_fact (live 2026-08-07, version 20260807220323) replays a
   // committed call on the same idempotency key instead of double-logging the fact (CRM audit §4).
-  const saveFact = async () => { const factKey = draft.factKey.trim().toLowerCase(); const validKey = /^[a-z0-9]+(?:_[a-z0-9]+)*$/.test(factKey); const confidence = draft.confidence === '' ? null : Number(draft.confidence); if (!validKey) { toast('error', 'Fact key must be a lowercase slug, such as preferred_brand'); return; } if (!draft.valueText.trim()) { toast('error', 'Add the fact value'); return; } if (confidence !== null && (!Number.isFinite(confidence) || confidence < 0 || confidence > 1)) { toast('error', 'Confidence must be between 0 and 1'); return; }
+  const saveFact = async () => {
+    const factKey = draft.factKey.trim().toLowerCase();
+    const validKey = /^[a-z0-9]+(?:_[a-z0-9]+)*$/.test(factKey);
+    const confidence = draft.confidence === '' ? null : Number(draft.confidence);
+    if (!validKey) { toast('error', 'Fact key must be a lowercase slug, such as preferred_brand'); return; }
+    if (!draft.valueText.trim()) { toast('error', 'Add the fact value'); return; }
+    if (confidence !== null && (!Number.isFinite(confidence) || confidence < 0 || confidence > 1)) {
+      toast('error', 'Confidence must be between 0 and 1');
+      return;
+    }
+
     const intent = `add:${draft.category}:${factKey}`;
-    setSaving(true); try { const { data, error } = await supabase.rpc('log_customer_fact', { p_customer_id: customerId, p_category: draft.category, p_fact_key: factKey, p_value_text: draft.valueText.trim(), p_value_json: null, p_confidence: confidence as number, p_expires_at: (draft.expiresAt ? new Date(`${draft.expiresAt}T00:00:00`).toISOString() : null) as string, p_save_verified: draft.saveVerified, p_idempotency_key: keyForIntent(intent) }); if (error) throw error; const saved = assertRpcResult<{ success: boolean; fact_id: string }>(data, 'log_customer_fact'); clearIntent(intent); const factId = saved.fact_id; await logActivity({ event: 'fact_added', description: `Added ${label(draft.category)} fact: ${factKey}`, performedBy: userId, entityType: 'customer_fact', entityId: factId, customerId }); toast('success', draft.saveVerified ? 'Verified fact saved' : 'Fact saved for review'); setAddOpen(false); await loadFacts(); } catch (error: unknown) { Sentry.captureException(toSentryError(error), { extra: { context: 'CustomerFacts.add' } }); toast('error', errorMessage(error, 'Failed to save fact')); } finally { setSaving(false); } };
+    const submittedDraft = addDraftSeq.current;
+    setSaving(true);
+    try {
+      const { data, error } = await supabase.rpc('log_customer_fact', {
+        p_customer_id: customerId,
+        p_category: draft.category,
+        p_fact_key: factKey,
+        p_value_text: draft.valueText.trim(),
+        p_value_json: null,
+        p_confidence: confidence as number,
+        p_expires_at: (draft.expiresAt ? new Date(`${draft.expiresAt}T00:00:00`).toISOString() : null) as string,
+        p_save_verified: draft.saveVerified,
+        p_idempotency_key: keyForIntent(intent),
+      });
+      if (error) throw error;
+      const saved = assertRpcResult<{ success: boolean; fact_id: string }>(data, 'log_customer_fact');
+      clearIntent(intent);
+      await logActivity({
+        event: 'fact_added',
+        description: `Added ${label(draft.category)} fact: ${factKey}`,
+        performedBy: userId,
+        entityType: 'customer_fact',
+        entityId: saved.fact_id,
+        customerId,
+      });
+      toast('success', draft.saveVerified ? 'Verified fact saved' : 'Fact saved for review');
+      if (addDraftSeq.current === submittedDraft) setAddOpen(false);
+      await loadFacts();
+    } catch (error: unknown) {
+      Sentry.captureException(toSentryError(error), { extra: { context: 'CustomerFacts.add' } });
+      toast('error', errorMessage(error, 'Failed to save fact'));
+    } finally {
+      setSaving(false);
+    }
+  };
   const review = async (fact: CustomerFact, verdict: 'verified' | 'rejected') => { const intent = `review:${fact.id}:${verdict}`; setSaving(true); try { const { data, error } = await supabase.rpc('review_customer_fact', { p_fact_id: fact.id, p_verdict: verdict, p_review_note: reviewNotes[fact.id]?.trim() || undefined, p_idempotency_key: keyForIntent(intent) }); if (error) throw error; assertRpcResult<{ success: boolean }>(data, 'review_customer_fact'); clearIntent(intent); await logActivity({ event: 'fact_reviewed', description: `${verdict === 'verified' ? 'Verified' : 'Rejected'} fact: ${fact.fact_key}`, performedBy: userId, entityType: 'customer_fact', entityId: fact.id, customerId }); toast('success', verdict === 'verified' ? 'Fact verified' : 'Fact rejected'); await loadFacts(); } catch (error: unknown) { Sentry.captureException(toSentryError(error), { extra: { context: 'CustomerFacts.review' } }); toast('error', errorMessage(error, 'Failed to review fact')); } finally { setSaving(false); } };
   // supersede_customer_fact's p_confidence and p_expires_at are SQL-nullable, but the Supabase type generator can't express nullable required args — hence the narrowing casts below.
   const supersede = async () => { if (!correcting) return; const confidence = correction.confidence === '' ? null : Number(correction.confidence); if (!correction.valueText.trim() || (confidence !== null && (!Number.isFinite(confidence) || confidence < 0 || confidence > 1))) { toast('error', 'Enter a value and a confidence from 0 to 1'); return; } const expiresAt = correction.expiresAt ? new Date(`${correction.expiresAt}T00:00:00`).toISOString() : null; if (expiresAt && new Date(expiresAt).getTime() <= Date.now()) { toast('error', 'Expiration must be in the future — clear it or pick a later date'); return; } const intent = `supersede:${correcting.id}`; setSaving(true); try { const { data, error } = await supabase.rpc('supersede_customer_fact', { p_fact_id: correcting.id, p_value_text: correction.valueText.trim(), p_value_json: null, p_confidence: confidence as number, p_expires_at: expiresAt as string, p_idempotency_key: keyForIntent(intent) }); if (error) throw error; assertRpcResult<{ success: boolean }>(data, 'supersede_customer_fact'); clearIntent(intent); await logActivity({ event: 'fact_superseded', description: `Corrected fact: ${correcting.fact_key}`, performedBy: userId, entityType: 'customer_fact', entityId: correcting.id, customerId }); toast('success', 'Corrected fact saved'); setCorrecting(null); await loadFacts(); } catch (error: unknown) { Sentry.captureException(toSentryError(error), { extra: { context: 'CustomerFacts.supersede' } }); toast('error', errorMessage(error, 'Failed to correct fact')); } finally { setSaving(false); } };

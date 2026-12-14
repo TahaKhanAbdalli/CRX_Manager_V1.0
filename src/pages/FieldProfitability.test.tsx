@@ -33,8 +33,12 @@ const alpha = {
   field_id: 'field-alpha', field_name: 'Alpha', customer_id: 'customer-b10', customer_name: 'Farm B10', season: '2026',
   total_acres_applied: '1', revenue_cents: '2003', cost_cents: '905', margin_cents: '1098', margin_per_acre_cents: '1098',
 };
+const unassigned = {
+  ...delta, field_id: null, field_name: '(unassigned field)', total_acres_applied: '0',
+  revenue_cents: '5000', cost_cents: '3000', margin_cents: '2000', margin_per_acre_cents: '0',
+};
 
-async function renderReport(rows = [charlie, bravo, alpha, delta]) {
+async function renderReport(rows: (typeof bravo | typeof unassigned)[] = [charlie, bravo, alpha, delta]) {
   mockRpc.mockImplementation((name: string, { p_season }: { p_season?: string }) => {
     if (name !== 'get_field_profitability') throw new Error(`Unexpected RPC: ${name}`);
     const data = p_season === undefined ? rows : rows.filter((row) => row.season === p_season);
@@ -70,6 +74,21 @@ describe('Field Profitability', () => {
 
     // 2,727 cents over 21 acres is 129.857… cents per acre.
     expect(totalCells()[5]).toHaveTextContent(/^\$1\.29$/);
+  });
+
+  it('includes unassigned money in the footer totals and excludes it from margin per acre', async () => {
+    await renderReport([delta, charlie, unassigned]);
+
+    expect(totalCells().slice(1).map((cell) => cell.textContent))
+      .toEqual(['10', '$81.10', '$75.06', '$6.04', '-$1.39']);
+  });
+
+  it('keeps assigned-only footer totals and truncates a negative margin per acre toward zero', async () => {
+    await renderReport([charlie, { ...delta, total_acres_applied: '0', margin_per_acre_cents: '0' }]);
+
+    // -1,396 cents over 8 acres is -174.5 cents per acre.
+    expect(totalCells().slice(1).map((cell) => cell.textContent))
+      .toEqual(['8', '$31.10', '$45.06', '-$13.96', '-$1.74']);
   });
 
   it('shows zero margin per acre when the total acreage is zero', async () => {

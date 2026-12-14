@@ -979,7 +979,7 @@ export async function runReconciliationChecks(): Promise<ReconciliationReport> {
 
   // ── Check 7: Delivery-Invoice Quantity Parity ───────────────────
   try {
-    const [deliveryItemsRes, invoiceItemsRes, externalBillingRes] = await Promise.all([
+    const [deliveryItemsRes, invoiceItemsRes, externalBillingRes, remaindersRes] = await Promise.all([
       fetchAllRows((from, to) => supabase
         .from('delivery_items')
         .select('id, delivery_id, product_id, quantity_delivered, deliveries(order_id, status, deleted_at)', { count: 'exact' })
@@ -991,11 +991,33 @@ export async function runReconciliationChecks(): Promise<ReconciliationReport> {
         .order('id')
         .range(from, to)),
       fetchBilledOutsideCrxDeliveryIds(),
+      // X9 / #3055: units a live or settled return took off the units on no invoice were never to be billed. The view
+      // nets them out of unbilled_qty, so delivered - billed - unbilled is what was returned before billing.
+      fetchAllRows((from, to) => supabaseUntyped
+        .from('delivery_billing_remainders')
+        .select('delivery_id, order_id, order_item_id, product_id, delivered_qty, billed_qty, unbilled_qty', { count: 'exact' })
+        .order('delivery_id')
+        .order('order_item_id')
+        .order('product_id')
+        .range(from, to)),
     ]);
 
     if (deliveryItemsRes.error) throw new Error(`Delivery items query failed: ${deliveryItemsRes.error.message}`);
     if (invoiceItemsRes.error) throw new Error(`Invoice items query failed: ${invoiceItemsRes.error.message}`);
     if (externalBillingRes.error) throw new Error(`External billing query failed: ${externalBillingRes.error.message}`);
+    if (remaindersRes.error) throw new Error(`Billing remainders query failed: ${remaindersRes.error.message}`);
+    // Returned-before-billing units count as negative deliveries, so the check expects only what was left to bill
+    // (a delivery billed outside CRX is skipped with its returns). Units at the view's 4 decimals.
+    const units = (n: unknown) => Math.round(Number(n) * 1e4);
+    const returnedBeforeBilling = ((remaindersRes.data ?? []) as Array<Record<string, unknown>>)
+      .map((r) => ({ r, qty: units(r.delivered_qty) - units(r.billed_qty) - units(r.unbilled_qty) }))
+      .filter(({ qty }) => qty > 0)
+      .map(({ r, qty }) => ({
+        order_id: r.order_id as string,
+        delivery_id: r.delivery_id as string,
+        product_id: r.product_id as string,
+        quantity_delivered: -qty / 1e4,
+      }));
     const deliveryItems = (deliveryItemsRes.data ?? []).map((r: Record<string, unknown>) => ({
       order_id: (r.deliveries as Record<string, unknown>)?.order_id as string,
       delivery_id: r.delivery_id as string,
@@ -1012,7 +1034,7 @@ export async function runReconciliationChecks(): Promise<ReconciliationReport> {
       product_id: r.product_id as string,
       quantity: r.quantity as number,
     }));
-    const disc = checkDeliveryInvoiceQuantityParity(deliveryItems, invoiceItems, externalBillingRes.data ?? new Set());
+    const disc = checkDeliveryInvoiceQuantityParity([...deliveryItems, ...returnedBeforeBilling], invoiceItems, externalBillingRes.data ?? new Set());
 
     checks.push({
       name: 'Delivery-Invoice Quantity Parity',

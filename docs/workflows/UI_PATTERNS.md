@@ -2,6 +2,48 @@
 
 Reference for how the CRX Manager frontend is built. Follow these patterns for consistency.
 
+## UI rulebook (check before every UI PR)
+
+Use the existing kit; paths below are relative to `src/components/ui/`.
+UI polish keeps saving, permissions, totals and other app behaviour unchanged.
+
+- Choices: use `Dropdown.tsx` on redesigned screens, `SearchableSelect.tsx` or
+  `Combobox.tsx` for searchable choices. `Select.tsx` supports existing native-event
+  callers. Do not add a native `<select>` in a screen.
+- Dates: use `DatePicker.tsx`, never a native `<input type="date">` or `<Input type="date">`
+  (the kit `Input` passes the type through to the browser picker).
+  Do not add native `datetime-local` or `time` inputs either. DatePicker supports
+  calendar dates only; a time requirement needs a shared kit design first.
+- Actions: use `Button.tsx`, with its primary, secondary, ghost or danger variant,
+  instead of styling a raw `<button>`. Use `Input.tsx` for text and number fields.
+- Dialogs: use `Modal.tsx`, `ConfirmModal.tsx` or `ReasonModal.tsx` as appropriate,
+  never `window.confirm` or `alert`. Use `Toast.tsx` for action feedback.
+- States: use `EmptyState.tsx` for empty or failed lists and `Skeleton.tsx` while
+  loading. Every data screen needs loading, empty, error and permission-denied
+  states; keep denied content hidden and explain why it cannot be shown.
+- Lists: use `DataTable.tsx` with its phone layout or `MobileCardList.tsx` for
+  phone cards. Use `PageHeader.tsx` for page titles.
+- Appearance: follow `DESIGN.md` tokens and existing Tailwind classes for colour,
+  spacing and type. Copy the kit's `Card.tsx`, `Input.tsx` and `Button.tsx`
+  conventions; add no new hex values.
+- Touch: keep every target at least 44px on touch devices, including iPad.
+  Use the full-size `Button.tsx` / `Dropdown.tsx` controls and `.phone-touch`
+  from `src/index.css` on phone screens; verify iPad targets separately.
+- Layout: check desktop 1440, iPad 820 and 1180, and phones 360/390/430px.
+  With `PageHeader.tsx`, `DataTable.tsx` and `MobileCardList.tsx`, ensure no page
+  horizontal scroll, no big empty regions, and a reachable primary action.
+- Access: give `Input.tsx`, `Dropdown.tsx` and `DatePicker.tsx` visible labels
+  (or accessible names where appropriate). Keep visible focus and make every
+  action keyboard reachable; preserve `Modal.tsx` focus handling.
+
+### Before you open the PR
+
+- [ ] Reuse the kit files above and follow `DESIGN.md`.
+- [ ] Check all six widths above, touch targets and the primary action.
+- [ ] Check loading, empty, error and permission-denied states.
+- [ ] Check input labels, visible focus and keyboard navigation.
+- [ ] Run `npm run check:code-health`; fix regressions, never raise the baseline.
+
 ---
 
 ## Adding a New Page
@@ -218,8 +260,8 @@ import { Plus, Edit, Trash2, Search } from 'lucide-react';
 - Tables: use the shared DataTable/table components
 - Modals: use the shared Modal component
 - Forms: standard controlled inputs with `useState`
-- Loading states: show a spinner or skeleton while `loading === true`
-- Error states: show error message in red text
+- Loading states: skeleton rows shaped like the content (`Skeleton.tsx`) while `loading === true`, never a lone spinner in the middle of a page (Controls and feedback › Empty, loading)
+- Error states: a failed read shows `LoadFailedState` (next line); a failed action shows an error `Toast`; a field error is red-600 text in the field's helper line
 - A list whose read failed: show `LoadFailedState` (from `src/components/ui/EmptyState.tsx`, with Try again), or pass `loadError` and `onRetry` to `DataTable`/`EditableDataTable`. Never let a failed read fall through to the empty "No … found" message.
 
 ---
@@ -332,7 +374,7 @@ Rules for new pages and for any page a screen-cleanup PR touches. Existing pages
 - `Button` shows no arrow unless you pass `showChevron`. Hand-built buttons follow the same rule.
 
 ### Count bubbles
-- A count beside a tab or jump pill is a small round bubble. On the selected tab or pill it is solid `crx-green` with white text (or white with green text when the pill itself is solid green). On the others it is gray-100 with gray-600 text.
+- A count beside a tab or jump pill is a small round bubble. On the selected tab or pill it is solid `crx-green` with white text (or white with green text when the pill itself is solid green). On the other tabs it is `crx-green-light` with `crx-green` text (`Tabs.tsx`); on the other jump pills it is gray-100 with gray-600 text (`SectionJumpBar.tsx`).
 
 ### Form errors and placeholders
 - Error text and the required asterisk are `red-600`, and an input in error has a `red-500` border. Placeholders are `gray-500`, never lighter (gray-400 fails contrast on white). Keyboard focus shows a full-strength `crx-green` ring. An element with no focus classes of its own gets a 2px `crx-green` outline from `src/index.css` (`crx-green-on-dark` inside the dark backgrounds listed there), never the browser's default.
@@ -381,13 +423,13 @@ The rules for screens built or redesigned with the kit in `src/components/ui/`. 
 - Tables: priority columns stay at 1024px and wider; below 768px rows become cards. The page never scrolls sideways.
 - Headings: the two-tone accent word is for the page title only, not every card title.
 - PDFs follow the layout the owner knows from the old billing software: company block left, logo centred with the document name, document details right, a bill-to block where a window envelope shows it, plain grey table headers, totals right, terms and page number in the footer. No full-width colour banners.
-- Check at 360, 390, 768, 1024, 1280, 1366, 1440 and 1920px before calling a screen done.
+- Check every width in the UI rulebook's Layout line (top of this file) before calling a screen done.
 
 ---
 
 ## Style D: Compact and Bold
 
-The app-wide look Mason chose on 2026-11-02. It joins packed, label-left rows with bold headings and section icons. Every new screen follows it, and every screen rebuilt in the look-and-feel program moves to it. The mockups (Settings on desktop, a field stop on a phone) are reference pictures, not code. Name every colour by its token; the hex codes below are only there so you can match the mockups.
+The app-wide look Mason chose on 2026-11-02. It joins packed, label-left rows with bold headings and section icons. Every new screen follows it, and every screen rebuilt in the look-and-feel program moves to it. It also follows `DESIGN.md` › Do's and Don'ts › Looks generated: avoid. The mockups (Settings on desktop, a field stop on a phone) are reference pictures, not code. Name every colour by its token; the hex codes below are only there so you can match the mockups.
 
 ### Desktop
 - **Page title:** a large Barlow Semi Condensed heading (`font-heading`, about 2.25rem, bold) with the light `crx-green` accent word, and one short line under it saying what the page affects.

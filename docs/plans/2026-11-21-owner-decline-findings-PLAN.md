@@ -88,7 +88,7 @@ Migration approvals; Sol's 24-hour and head/base binding; Codex sessions hand ow
 | `scripts/write-codex-push-proof.mjs` | accept versioned log entry; help/blockers text teaches the new flow |
 | `.claude/hooks/sol-accept-lib.test.mjs` (+ a hook-level test) | below |
 | `AGENTS.md`, `.claude/commands/ship.md`, `docs/reference/agent-guardrails.md` | new rules |
-| `docs/manual/DECISION_LOG.md`, `docs/changelog.d/2026-11-21-owner-decline-plain-reply.md` (never committed under this name; the decision is in the decision log) | the policy decision |
+| [Decision log](../manual/DECISION_LOG.md) | the policy decision |
 
 ## Verification
 

@@ -1,12 +1,19 @@
-// Head-bound receipts for the two reviews the Codex delivery policy wants before every Codex push
-// (ship.md, "Codex delivery policy"): a whole-branch Luna xhigh round and a clean Opus 5.5 review.
-// The wrappers write one when a review finishes; Codex's push guard reads them and only WARNS when
-// one is missing (Mason, 2026-12-03: "A warn"). A receipt is a reminder, not a proof: nothing gates on it.
+// Head-bound receipts for the review the Codex delivery policy wants before every Codex push
+// (ship.md, "Codex delivery policy"): a whole-branch Luna xhigh round, a model other than Codex's
+// builder (Terra). A clean Sol proof on the same commit stands in for it (Sol-list changes stop
+// Luna after two rounds). Codex's push guard REFUSES a push with neither (Mason, 2026-12-09:
+// "Luna required, hard block"); before that it only warned (2026-12-03). The Opus 5.5 pre-push
+// review was dropped the same day; run-claude-review.mjs still writes its receipt (a clean Opus 5.5 base-main or
+// base-staging run on the commit, whatever its effort), which only pr-readiness's final Opus review line reads, as a hint
+// (final-opus-review-lib.mjs, 2026-12-13).
+// A receipt marks that a review ran on this computer. It is a guard against a forgotten review,
+// not a proof: the Sol gate's own proof file is what the merge gates check.
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 export const RECEIPT_DIR = "crx-review-receipts";
-export const PRE_PUSH_REVIEWS = Object.freeze({ luna: "Luna xhigh", opus: "Opus 5.5 (clean)" });
+export const PRE_PUSH_REVIEWS = Object.freeze({ luna: "Luna xhigh" });
+const RECEIPT_KINDS = new Set(["luna", "sol", "opus"]);
 const MAX_RECEIPTS = 400;
 const SHA_RE = /^[0-9a-f]{40}$/i;
 
@@ -21,7 +28,7 @@ function receiptPath(dir, head, kind, verdict) {
 }
 
 export function recordReviewReceipt({ dir, kind, head, verdict }) {
-  if (!PRE_PUSH_REVIEWS[kind]) throw new Error(`unknown review kind: ${kind}`);
+  if (!RECEIPT_KINDS.has(kind)) throw new Error(`unknown review kind: ${kind}`);
   if (!SHA_RE.test(String(head))) throw new Error(`review receipt needs a 40-character head, got: ${head}`);
   mkdirSync(dir, { recursive: true });
   writeFileSync(receiptPath(dir, head, kind, verdict), new Date().toISOString());
@@ -34,18 +41,22 @@ export function recordReviewReceipt({ dir, kind, head, verdict }) {
   for (const { name } of aged.slice(0, aged.length - MAX_RECEIPTS)) rmSync(path.join(dir, name), { force: true });
 }
 
-// Names of the pre-push reviews with no receipt for this head: Luna with any verdict, Opus only clean.
-export function missingPrePushReviews({ dir, head }) {
-  const missing = [];
-  const lunaRan = ["clean", "findings"].some((verdict) => existsSync(receiptPath(dir, head, "luna", verdict)));
-  if (!lunaRan) missing.push(PRE_PUSH_REVIEWS.luna);
-  if (!existsSync(receiptPath(dir, head, "opus", "clean"))) missing.push(PRE_PUSH_REVIEWS.opus);
-  return missing;
+// Whether this computer holds that receipt; the final Opus review warning reads it as a hint, never proof.
+export function hasReviewReceipt({ dir, head, kind, verdict }) {
+  return SHA_RE.test(String(head)) && existsSync(receiptPath(dir, head, kind, verdict));
 }
 
-export function prePushReviewWarning(head, missing) {
+// Names of the pre-push reviews with no receipt for this head: Luna with any verdict (its findings are
+// settled under ship.md Step 6), or a clean Sol in its place.
+export function missingPrePushReviews({ dir, head }) {
+  const lunaRan = ["clean", "findings"].some((verdict) => existsSync(receiptPath(dir, head, "luna", verdict)));
+  const solClean = existsSync(receiptPath(dir, head, "sol", "clean"));
+  return lunaRan || solClean ? [] : [PRE_PUSH_REVIEWS.luna];
+}
+
+export function prePushReviewRefusal(head, missing) {
   if (!missing.length) return "";
-  return `CODEX PUSH WARNING: no record that ${missing.join(" or ")} reviewed ${String(head).slice(0, 12)} on this computer `
-    + "(ship.md, Codex delivery policy). The push goes through. If they did not run on this exact commit, run them now: "
-    + "node scripts/luna-review.mjs, then node scripts/run-claude-review.mjs --scope base-staging --model claude-opus-5-5.\n";
+  return `CODEX PUSH GATE: no record that ${missing.join(" or ")} reviewed ${String(head).slice(0, 12)} on this computer `
+    + "(ship.md, Codex delivery policy; Mason, 2026-12-09). The push is refused. Commit, then run the whole-branch "
+    + "review on this exact commit: node scripts/luna-review.mjs (a clean Sol proof on the commit also counts), and push again.\n";
 }

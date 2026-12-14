@@ -26,6 +26,11 @@ const { mockFrom, mockRpc, mockToast, mockNavigate } = vi.hoisted(() => ({
 }));
 const jobSelects: { table: string; columns: unknown }[] = [];
 const mockGenerateSheet = vi.hoisted(() => vi.fn());
+// An ordinary (at-completion) job: these cases predate field sourcing, so its reads stay off here.
+vi.mock('../lib/jobSourcedFrom', async (orig) => ({
+  ...(await (orig() as Promise<Record<string, unknown>>)),
+  FIELD_SOURCED_FROM_DB_READY: false,
+}));
 vi.mock('../lib/applicatorSheetPdf', () => ({ generateApplicatorSheetPdf: mockGenerateSheet }));
 
 function buildChain(result: { data: unknown; error: unknown }): Record<string, unknown> {

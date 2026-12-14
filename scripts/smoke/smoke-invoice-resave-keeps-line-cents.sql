@@ -67,7 +67,7 @@ BEGIN
   v_q := (v_res->>'quote_id')::uuid;
   PERFORM create_quote_version(v_q, v_rep, 'presented', 'smk-resave-v1-' || v_suffix, (v_res->>'row_version')::bigint);
   v_res := draw_down_quote(v_q, jsonb_build_array(jsonb_build_object('product_id', v_p, 'quantity', 5)),
-    v_rep, 'smk-resave-draw-' || v_suffix, NULL);
+    v_rep, 'smk-resave-draw-' || v_suffix, NULL, (SELECT row_version FROM quotes WHERE id = v_q));
   v_order := (v_res->>'order_id')::uuid;
 
   -- The admin delivers it in two halves of 2.5 gal.

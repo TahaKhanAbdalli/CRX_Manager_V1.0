@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToastProvider } from '../components/ui/Toast';
 import { BelowCostApprovalProvider, useBelowCostApproval } from './BelowCostApprovalContext';
@@ -38,7 +38,7 @@ function Harness() {
 
 // Sol final r1 HIGH 4: a save's screen can leave (another invoice opened); `current` says whether it still owns it.
 let current = true;
-function CurrentHarness() {
+function CurrentHarness({ signal }: { signal?: AbortSignal }) {
   const { runWithBelowCostApproval } = useBelowCostApproval();
   const [result, setResult] = useState('idle');
   return (
@@ -48,7 +48,7 @@ function CurrentHarness() {
           try {
             const response = await runWithBelowCostApproval<{ data: unknown; error: unknown }>(
               (reason) => rpc(withBelowCostReason('save_invoice', { p_invoice: { id: 'inv-a' } }, reason)),
-              { isCurrent: () => current },
+              { isCurrent: () => current, signal },
             );
             if (!response.error) setResult('saved');
           } catch {
@@ -174,6 +174,46 @@ describe('BelowCostApprovalProvider', () => {
     expect(await screen.findByText(/2 lines in this save are priced below/)).toBeInTheDocument();
     expect(screen.getByText('Roundup')).toBeInTheDocument();
     expect(screen.getByText('Total shortfall for this save: $6.50')).toBeInTheDocument();
+    expect(rpc).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes only the prompt owned by an aborted visit', async () => {
+    const visit = new AbortController();
+    rpc.mockResolvedValue({ data: null, error: reasonError });
+    render(
+      <ToastProvider>
+        <BelowCostApprovalProvider>
+          <CurrentHarness signal={visit.signal} />
+          <Harness />
+        </BelowCostApprovalProvider>
+      </ToastProvider>,
+    );
+
+    fireEvent.click(screen.getByText('Save A'));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Save'));
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
+    await act(async () => visit.abort());
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(rpc).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels an open prompt when its visit ends without retrying', async () => {
+    const visit = new AbortController();
+    rpc.mockResolvedValue({ data: null, error: reasonError });
+    render(
+      <ToastProvider>
+        <BelowCostApprovalProvider>
+          <CurrentHarness signal={visit.signal} />
+        </BelowCostApprovalProvider>
+      </ToastProvider>,
+    );
+
+    fireEvent.click(screen.getByText('Save A'));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    await act(async () => visit.abort());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByText('handled')).toBeInTheDocument();
     expect(rpc).toHaveBeenCalledTimes(1);
   });
 

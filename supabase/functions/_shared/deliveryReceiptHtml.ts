@@ -100,7 +100,7 @@ export function buildDeliveryReceiptHtml(input: DeliveryReceiptInput): string {
     ? `<p style="color:#475569;font-size:13px;">${completed ? '' : '✍️ '}Signed by: <strong>${escapeHtml(input.signedBy)}</strong></p>`
     : '';
   const partialNote = input.isPartial
-    ? '<p style="color:#d97706;font-size:13px;font-weight:600;margin-top:8px;">This was a partial delivery. Remaining items will be delivered separately.</p>'
+    ? `<p style="color:#d97706;font-size:13px;font-weight:600;margin-top:8px;">This was a partial delivery.${completed ? ' Remaining items will be delivered separately.' : ''}</p>`
     : '';
   const intro = completed
     ? `Your delivery <strong>${deliveryNumber}</strong> has been completed.`

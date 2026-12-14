@@ -397,10 +397,21 @@ function mkCard(over: Partial<FieldViewJobCard>): FieldViewJobCard {
     customer_name: 'Farm A',
     job_applied_acres: 0,
     job_total_acres: 100,
+    job_updated_at: null,
     locations: [{ job_field_id: 'jf-1', field_id: null, field_name: 'North 40', location_acres: 40 }],
     ...over,
   };
 }
+
+it('withholds the completion version for a job read across two versions', () => {
+  const earlier = '2026-12-10T16:00:00.123456+00:00';
+  const later = '2026-12-10T16:00:01.654321+00:00';
+  const first = mkDispatchedRow({ job_field_id: 'jf-1', job_updated_at: earlier });
+  const last = mkDispatchedRow({ job_field_id: 'jf-2', job_updated_at: later });
+  expect(groupDispatchedByJob([first])[0].job_updated_at).toBe(earlier);
+  expect(groupDispatchedByJob([first, last])[0].job_updated_at).toBeNull();
+  expect(groupDispatchedByJob([last, first])[0].job_updated_at).toBeNull();
+});
 
 describe('groupFieldViewCards (field view My Day sections)', () => {
   it('moves a completed card into the done bucket', () => {
@@ -472,5 +483,15 @@ describe('distinctFieldNames', () => {
   it('numbers fields that still match after the farm and job are added', () => {
     expect(run([{ id: 'b', field_name: 'Home' }, { id: 'c', field_name: 'Home' }]))
       .toEqual(['Home · South farm · J-2 #1', 'Home · South farm · J-2 #2']);
+  });
+});
+
+describe('cardDetailCacheKey refreshes when the job changes (#3572)', () => {
+  it('changes when the office edits the job (its version moves), so a reload fetches the new mix and rates', () => {
+    const before = mkCard({ job_updated_at: '2026-12-13T10:00:00Z' });
+    expect(cardDetailCacheKey(before)).toBe(cardDetailCacheKey(mkCard({ job_updated_at: '2026-12-13T10:00:00Z' })));
+    expect(cardDetailCacheKey(before)).not.toBe(cardDetailCacheKey(mkCard({ job_updated_at: '2026-12-13T11:00:00Z' })));
+    // Start clears a job's cached details by this prefix.
+    expect(cardDetailCacheKey(before).startsWith(`${before.job_id}|`)).toBe(true);
   });
 });

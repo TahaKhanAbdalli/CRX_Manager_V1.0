@@ -1,5 +1,6 @@
 -- Reverse of 20270416120000_product_stock_split_products_page.sql: restores the 20270416060000 helper body
--- (role check only). Run as one transaction, before reversing 20270416060000 itself.
+-- (role check only). Run as one transaction, after product-stock-split-followups-reverse.sql and before
+-- product-stock-split-reverse.sql (20270416060000), all three in the same transaction.
 -- Refuses unless the helper is still the 20270416120000 body, so it never undoes a later change.
 DO $precheck$
 BEGIN

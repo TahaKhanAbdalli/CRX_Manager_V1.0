@@ -15,6 +15,11 @@ function positiveNumeric8(value: number | string | null): PgNumeric | null {
   return units > 0n ? { units, scale: 8 } : null;
 }
 
+/** A package quantity as an exact integer count of 10^-8 units, or null when missing, not above 0 or too large. */
+export function packageQuantityUnits(value: number | string | null | undefined): bigint | null {
+  return positiveNumeric8(value ?? null)?.units ?? null;
+}
+
 /** numerator ÷ denominator (denominator > 0), rounded half away from zero like PostgreSQL. */
 function divideRoundingHalfAway(numerator: bigint, denominator: bigint): bigint {
   const quotient = numerator / denominator;

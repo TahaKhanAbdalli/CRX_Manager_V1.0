@@ -40,7 +40,7 @@
  */
 import type { ProductForm } from '../types';
 import type { ApplicatorSheetData } from './applicatorSheetData';
-import { fmtNum } from './applicatorSheetData';
+import { fmtAppliedAmount } from './applicatorSheetData';
 import { toGallonOrLbEquivalent } from './chemCalculator';
 
 /** One aggregated product line: a product+unit total summed across the included jobs. */
@@ -48,7 +48,7 @@ export interface ChemicalSummaryRow {
   product_name: string;
   /** The measure unit this total is expressed in (e.g. "pt", "gal", "lb"). */
   unit: string;
-  /** Summed applied quantity across all included jobs for this product+unit (rounded 4dp). */
+  /** Summed applied quantity across all included jobs, rounded without zeroing a positive amount. */
   total_quantity: number;
   /** Display of the summed quantity with its unit, e.g. "440 pt". */
   total_quantity_display: string;
@@ -150,15 +150,13 @@ export function buildChemicalSummaryReportData(
       // filter), but a null total simply has nothing to add to a usage SUM.
       if (p.total_applied == null || !Number.isFinite(p.total_applied)) continue;
       const unit = (p.total_unit ?? '').trim();
-      // Key on name + a case-folded unit so "PT" and "pt" sum together, but keep the
-      // first-seen original unit casing for display. Delimit with NUL (\u0000), NOT a
-      // space: a space-joined key would conflate "Roundup fl"+"oz" with "Roundup"+"fl oz"
-      // and silently sum two different products (parked #14 NUL hardening, mirrors
-      // masterMixSummaryData.productUnitKey). NUL never appears in a product name/unit.
-      const key = `${p.product_name}\u0000${unit.toLowerCase()}`;
+      // Match the same product, registration and unit across both completion paths.
+      const printedRegistration = p.epa_registration?.trim();
+      const registration = printedRegistration && printedRegistration !== '—' ? printedRegistration : null;
+      const key = JSON.stringify([p.product_id || p.product_name, unit.toLowerCase(), registration]);
       const existing = acc.get(key);
       if (existing) {
-        existing.total = round4(existing.total + p.total_applied);
+        existing.total += p.total_applied;
         existing.job_ids.add(job_id);
         // Compare THIS row's form against the line's first-seen canonical form,
         // treating `null` as a distinct value (a no-form row is NOT the same as a
@@ -166,15 +164,15 @@ export function buildChemicalSummaryReportData(
         // rather than guessing a gallon-vs-lb branch the divergent row never had.
         // We DON'T adopt the later form — the first row's form stays canonical for
         // the all-same case; on a conflict the form is irrelevant (we emit '—').
-        if (existing.form !== p.product_form) existing.form_conflict = true;
+        if (data.filedPasses || existing.form !== p.product_form) existing.form_conflict = true;
       } else {
         acc.set(key, {
-          product_name: p.product_name,
+          product_name: registration ? `${p.product_name} (${registration})` : p.product_name,
           unit,
-          total: round4(p.total_applied),
+          total: p.total_applied,
           job_ids: new Set([job_id]),
           form: p.product_form,
-          form_conflict: false,
+          form_conflict: Boolean(data.filedPasses),
         });
       }
     }
@@ -185,12 +183,13 @@ export function buildChemicalSummaryReportData(
       // RE-DERIVE the gal/lb equivalent from the SUMMED quantity (not by adding display
       // strings). Omit it on a product_form conflict — never guess a wrong branch.
       const conv = a.form_conflict ? null : toGallonOrLbEquivalent(a.total, a.unit, a.form);
+      const rounded = round4(a.total);
       return {
         product_name: a.product_name,
         unit: a.unit,
-        total_quantity: a.total,
-        total_quantity_display: `${fmtNum(a.total)} ${a.unit}`.trim(),
-        gl_lb_display: conv ? `${fmtNum(conv.value)} ${conv.unit}` : '—',
+        total_quantity: rounded === 0 && a.total > 0 ? a.total : rounded,
+        total_quantity_display: `${fmtAppliedAmount(a.total)} ${a.unit}`.trim(),
+        gl_lb_display: conv ? `${fmtAppliedAmount(conv.value)} ${conv.unit}` : '—',
         job_count: a.job_ids.size,
       };
     })
@@ -230,7 +229,7 @@ export function chemicalSummaryCsvRows(data: ChemicalSummaryReportData): Chemica
   return data.rows.map((r) => ({
     product_name: r.product_name,
     unit: r.unit,
-    total_quantity: fmtNum(r.total_quantity),
+    total_quantity: fmtAppliedAmount(r.total_quantity),
     gl_lb_equiv: r.gl_lb_display,
     job_count: r.job_count,
   }));

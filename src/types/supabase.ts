@@ -1937,6 +1937,7 @@ export type Database = {
           customer_id: string
           customer_name: string | null
           deleted_at: string | null
+          discount_settled_at: string | null
           id: string
           invoice_id: string | null
           job_id: string | null
@@ -1961,6 +1962,7 @@ export type Database = {
           customer_id: string
           customer_name?: string | null
           deleted_at?: string | null
+          discount_settled_at?: string | null
           id?: string
           invoice_id?: string | null
           job_id?: string | null
@@ -1985,6 +1987,7 @@ export type Database = {
           customer_id?: string
           customer_name?: string | null
           deleted_at?: string | null
+          discount_settled_at?: string | null
           id?: string
           invoice_id?: string | null
           job_id?: string | null
@@ -2648,6 +2651,44 @@ export type Database = {
             columns: ["superseded_by"]
             isOneToOne: false
             referencedRelation: "customer_facts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      customer_financing_accounts: {
+        Row: {
+          cfa_account_number: string | null
+          created_at: string
+          customer_id: string
+          dll_account_number: string | null
+          john_deere_financial_account_number: string | null
+          row_version: number
+          updated_at: string
+        }
+        Insert: {
+          cfa_account_number?: string | null
+          created_at?: string
+          customer_id: string
+          dll_account_number?: string | null
+          john_deere_financial_account_number?: string | null
+          row_version?: number
+          updated_at?: string
+        }
+        Update: {
+          cfa_account_number?: string | null
+          created_at?: string
+          customer_id?: string
+          dll_account_number?: string | null
+          john_deere_financial_account_number?: string | null
+          row_version?: number
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "customer_financing_accounts_customer_id_fkey"
+            columns: ["customer_id"]
+            isOneToOne: true
+            referencedRelation: "customers"
             referencedColumns: ["id"]
           },
         ]
@@ -4796,15 +4837,7 @@ export type Database = {
           id?: string
           updated_at?: string
         }
-        Relationships: [
-          {
-            foreignKeyName: "field_marker_create_receipts_field_id_fkey"
-            columns: ["field_id"]
-            isOneToOne: false
-            referencedRelation: "fields"
-            referencedColumns: ["id"]
-          },
-        ]
+        Relationships: []
       }
       field_obstacles: {
         Row: {
@@ -6988,6 +7021,7 @@ export type Database = {
           rate_per_acre: number | null
           rate_unit: string | null
           rei_hours: number | null
+          saved_at: string
           source_vendor_id: string | null
           sort_order: number | null
           unit: string | null
@@ -7008,6 +7042,7 @@ export type Database = {
           rate_per_acre?: number | null
           rate_unit?: string | null
           rei_hours?: number | null
+          saved_at?: string
           source_vendor_id?: string | null
           sort_order?: number | null
           unit?: string | null
@@ -7028,6 +7063,7 @@ export type Database = {
           rate_per_acre?: number | null
           rate_unit?: string | null
           rei_hours?: number | null
+          saved_at?: string
           source_vendor_id?: string | null
           sort_order?: number | null
           unit?: string | null
@@ -7757,7 +7793,9 @@ export type Database = {
       jobs: {
         Row: {
           additional_info: string | null
+          application_service_bills_customer: boolean | null
           application_service_id: string | null
+          application_service_vendor_id: string | null
           applicator_id: string | null
           applied_acres: number
           batch_id: string | null
@@ -7774,6 +7812,12 @@ export type Database = {
           date_proposed: string | null
           deleted_at: string | null
           estimated_hours: number | null
+          field_ended_unsprayed_at: string | null
+          field_ended_unsprayed_by: string | null
+          field_ended_unsprayed_reason: string | null
+          field_price_captured_on: string | null
+          field_work_done_at: string | null
+          field_work_done_by: string | null
           ground_crew_id: string | null
           id: string
           internal_memo: string | null
@@ -7793,8 +7837,8 @@ export type Database = {
           schedule_date: string | null
           scheduled_time: string | null
           season: number | null
-          stock_path: string
           status: string
+          stock_path: string
           tags: string[] | null
           time_proposed: string | null
           total_acres: number | null
@@ -7806,7 +7850,9 @@ export type Database = {
         }
         Insert: {
           additional_info?: string | null
+          application_service_bills_customer?: boolean | null
           application_service_id?: string | null
+          application_service_vendor_id?: string | null
           applicator_id?: string | null
           applied_acres?: number
           batch_id?: string | null
@@ -7823,6 +7869,12 @@ export type Database = {
           date_proposed?: string | null
           deleted_at?: string | null
           estimated_hours?: number | null
+          field_ended_unsprayed_at?: string | null
+          field_ended_unsprayed_by?: string | null
+          field_ended_unsprayed_reason?: string | null
+          field_price_captured_on?: string | null
+          field_work_done_at?: string | null
+          field_work_done_by?: string | null
           ground_crew_id?: string | null
           id?: string
           internal_memo?: string | null
@@ -7842,8 +7894,8 @@ export type Database = {
           schedule_date?: string | null
           scheduled_time?: string | null
           season?: number | null
-          stock_path?: string
           status?: string
+          stock_path?: string
           tags?: string[] | null
           time_proposed?: string | null
           total_acres?: number | null
@@ -7855,7 +7907,9 @@ export type Database = {
         }
         Update: {
           additional_info?: string | null
+          application_service_bills_customer?: boolean | null
           application_service_id?: string | null
+          application_service_vendor_id?: string | null
           applicator_id?: string | null
           applied_acres?: number
           batch_id?: string | null
@@ -7872,6 +7926,12 @@ export type Database = {
           date_proposed?: string | null
           deleted_at?: string | null
           estimated_hours?: number | null
+          field_ended_unsprayed_at?: string | null
+          field_ended_unsprayed_by?: string | null
+          field_ended_unsprayed_reason?: string | null
+          field_price_captured_on?: string | null
+          field_work_done_at?: string | null
+          field_work_done_by?: string | null
           ground_crew_id?: string | null
           id?: string
           internal_memo?: string | null
@@ -7891,8 +7951,8 @@ export type Database = {
           schedule_date?: string | null
           scheduled_time?: string | null
           season?: number | null
-          stock_path?: string
           status?: string
+          stock_path?: string
           tags?: string[] | null
           time_proposed?: string | null
           total_acres?: number | null
@@ -15212,6 +15272,7 @@ export type Database = {
           customer_id: string
           id: string
           invoice_id: string
+          kind: string
           reason: string
           reversed_at: string | null
           reversed_by: string | null
@@ -15225,6 +15286,7 @@ export type Database = {
           customer_id: string
           id?: string
           invoice_id: string
+          kind?: string
           reason: string
           reversed_at?: string | null
           reversed_by?: string | null
@@ -15238,6 +15300,7 @@ export type Database = {
           customer_id?: string
           id?: string
           invoice_id?: string
+          kind?: string
           reason?: string
           reversed_at?: string | null
           reversed_by?: string | null
@@ -20192,6 +20255,10 @@ export type Database = {
         }
         Returns: Json
       }
+      delete_rebate_program: {
+        Args: { p_idempotency_key?: string; p_program_id: string }
+        Returns: Json
+      }
       delete_vendor: {
         Args: { p_idempotency_key?: string; p_vendor_id: string }
         Returns: Json
@@ -20493,6 +20560,46 @@ export type Database = {
           unit_price: number | null
         }[]
       }
+      get_chemical_sale_history: {
+        Args: {
+          p_category?: string
+          p_customer_id?: string
+          p_end_date: string
+          p_manufacturer?: string
+          p_product_id?: string
+          p_start_date: string
+          p_vendor?: string
+        }
+        Returns: {
+          account_number: string | null
+          acres: number | null
+          category: string | null
+          crop: string | null
+          customer_id: string
+          customer_name: string
+          epa_registration: string | null
+          invoice_date: string
+          invoice_id: string
+          invoice_item_id: string
+          invoice_number: string
+          is_rup: boolean
+          line_order: number
+          manufacturer: string | null
+          // Manual semantic overlay: NULL for sales reps; cost and margin are admin-only (20270422180000).
+          margin_pct: number | null
+          product_id: string
+          product_name: string
+          quantity: number
+          split_group_id: string | null
+          split_pct: number | null
+          total_cents: number
+          total_cost_cents: number | null
+          unit: string | null
+          unit_cost_cents: number | null
+          unit_price_cents: number
+          vendor: string | null
+        }[]
+      }
       get_commission_balance_report: {
         Args: { p_as_of_date: string }
         Returns: {
@@ -20575,6 +20682,19 @@ export type Database = {
       get_customer_lapsed_products: {
         Args: { p_customer_id: string }
         Returns: Json
+      }
+      get_customer_opening_balances: {
+        Args: { p_customer_id: string }
+        Returns: {
+          active: boolean
+          amount_cents: number
+          as_of: string
+          entered_by_name: string | null
+          invoice_id: string | null
+          invoice_number: string | null
+          kind: string
+          prepay_credit_id: string | null
+        }[]
       }
       get_customer_prep_card: { Args: { p_customer_id: string }; Returns: Json }
       get_customer_purchase_summary: {
@@ -21026,6 +21146,10 @@ export type Database = {
         Args: { p_period_end: string; p_period_start: string }
         Returns: Json
       }
+      get_invoice_early_pay: {
+        Args: { p_invoice_ids: string[] }
+        Returns: Json
+      }
       get_monthly_summary: {
         Args: { p_period_end: string; p_period_start: string }
         Returns: Json
@@ -21131,6 +21255,7 @@ export type Database = {
         Returns: Json
       }
       get_product_grouping_open: { Args: never; Returns: boolean }
+      get_product_msrp: { Args: { p_product_ids: string[] }; Returns: Json }
       get_product_parents: { Args: { p_product_ids?: string[] }; Returns: Json }
       get_product_price_history: {
         Args: { p_product_id: string }
@@ -21314,6 +21439,19 @@ export type Database = {
           unit: string
           unit_price: number
         }[]
+      }
+      get_sales_report_with_total: {
+        Args: {
+          p_category?: string
+          p_customer_ids?: string[]
+          p_end_date?: string
+          p_group_by?: string
+          p_product_id?: string
+          p_sales_rep_id?: string
+          p_season?: number
+          p_start_date?: string
+        }
+        Returns: Json
       }
       get_sales_summary_report: {
         Args: {
@@ -22159,6 +22297,19 @@ export type Database = {
         }
         Returns: Json
       }
+      record_opening_balance: {
+        Args: {
+          p_allow_duplicate?: boolean
+          p_amount_cents: number
+          p_as_of: string
+          p_customer_id: string
+          p_due_date?: string
+          p_idempotency_key?: string
+          p_kind: string
+          p_note?: string
+        }
+        Returns: Json
+      }
       record_outside_refund: {
         Args: {
           p_allow_duplicate_reference?: boolean
@@ -22831,6 +22982,16 @@ export type Database = {
           p_idempotency_key?: string
           p_product_ids: string[]
           p_review_token: string
+        }
+        Returns: Json
+      }
+      set_invoice_early_pay_discount: {
+        Args: {
+          p_discount_date: string | null
+          p_idempotency_key: string
+          p_invoice_id: string
+          // 0 or NULL removes the offer.
+          p_rate_pct: number | null
         }
         Returns: Json
       }

@@ -17,6 +17,8 @@ Read at `origin/staging` 24393dce9 (== this branch's base). Business source: Mas
 - New RPCs: `accept_field_tank_mismatch(job, load, idempotency key)` (office only) and `get_field_job_tank_flags(job)` (reader; works for open and closed jobs).
 - Prover `scripts/smoke/prove-field-work-entries-real-schema.mjs`, migration doc, changelog record.
 
+**As built (note added 2026-12-08, PR #3302):** `accept_field_tank_mismatch` is **admin-only** (Sol round 2 HIGH on #3188): it checks an active admin before its replay and again under lock, so where this contract says the office accepts, read an admin.
+
 **Who may act.** Crew (any caller `save_field_work_pass` allows today): saves always succeed. Office (`_field_work_is_office`): accepts a mismatch and closes. The server derives the tank, the numbers and the actor; the screen sends the job id, tank id, the `state_hash` it displayed and a retry key; the RPC checks the tank belongs to the job (or a tank upstream in its carry chain).
 
 ## 2. State and failure

@@ -170,6 +170,8 @@ export function summaryTypeLabel(type: InvoiceType): string {
       return 'Misc Charges';
     case 'credit_memo':
       return 'Credit Memos';
+    case 'opening_balance':
+      return 'Opening Balances';
     default:
       return type;
   }

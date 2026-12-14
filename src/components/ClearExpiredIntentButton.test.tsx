@@ -116,6 +116,37 @@ describe('ClearExpiredIntentButton (KI-27)', () => {
     );
   });
 
+  // New Order keeps its form in a saved draft that a reload restores: it empties it here (#2826, Sol r3).
+  it('runs onCleared after a successful clear, before the reload, and never on a refusal', async () => {
+    const onCleared = vi.fn();
+    const intent = lock();
+    render(<ClearExpiredIntentButton intent={intent} operation="create_direct_order" onCleared={onCleared} />);
+    fireEvent.click(screen.getByText(LABEL));
+    fireEvent.click(screen.getByRole('button', { name: /clear it/i }));
+    await waitFor(() => expect(mockReload).toHaveBeenCalledTimes(1));
+    expect(onCleared).toHaveBeenCalledTimes(1);
+    expect(onCleared.mock.invocationCallOrder[0]).toBeLessThan(mockReload.mock.invocationCallOrder[0]);
+  });
+
+  it('still reloads when onCleared throws', async () => {
+    const intent = lock();
+    render(<ClearExpiredIntentButton intent={intent} operation="create_direct_order" onCleared={() => { throw new Error('boom'); }} />);
+    fireEvent.click(screen.getByText(LABEL));
+    fireEvent.click(screen.getByRole('button', { name: /clear it/i }));
+    await waitFor(() => expect(mockReload).toHaveBeenCalledTimes(1));
+  });
+
+  it('does not run onCleared when the clear is refused', async () => {
+    const onCleared = vi.fn();
+    const intent = lock();
+    intent.clearExpiredIntent.mockRejectedValueOnce(new Error('DURABLE_MUTATION_INTENT_CONFLICT'));
+    render(<ClearExpiredIntentButton intent={intent} operation="create_direct_order" onCleared={onCleared} />);
+    fireEvent.click(screen.getByText(LABEL));
+    fireEvent.click(screen.getByRole('button', { name: /clear it/i }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.any(String)));
+    expect(onCleared).not.toHaveBeenCalled();
+  });
+
   it('still reloads when logging fails after a successful clear', async () => {
     mockCapture.mockImplementationOnce(() => { throw new Error('sentry down'); });
     const intent = lock();

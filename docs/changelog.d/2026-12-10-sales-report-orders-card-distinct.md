@@ -1,0 +1,2 @@
+## 2026-12-10 - Sales Reports: the Orders card counts each order once on the grouped tabs
+By Product, By Customer, By Month and By Sales Rep now take the Orders card from `get_sales_report_with_total` (#2969), so one order with two products or two payers counts once, as on Sales Detail. Each group's own Orders count is unchanged. A failed, thrown or inconsistent reply shows the load error with no totals and no export. Needs migration `20270423150000_sales_report_distinct_total` live first.

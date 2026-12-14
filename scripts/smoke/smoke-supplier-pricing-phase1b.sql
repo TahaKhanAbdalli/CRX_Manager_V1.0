@@ -451,6 +451,11 @@ BEGIN
   v_history := public.get_product_price_history(v_product);
   v_normalized := (v_market->0->>'replacement_cost_cents')::bigint;
   IF v_normalized IS DISTINCT FROM 6173
+     -- 20270422130000 (#2561): each supplier also carries its observation's exact package size and unit.
+     OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_market->0->'suppliers') x
+                     WHERE (x->>'product_supplier_link_id')::uuid = v_link_id
+                       AND x->>'quoted_package_quantity' = (SELECT o.package_quantity::text FROM public.supplier_price_observations o WHERE o.id = v_observation_id)
+                       AND x->>'quoted_price_unit' = (SELECT o.price_unit FROM public.supplier_price_observations o WHERE o.id = v_observation_id))
      OR v_market->0->>'best_supplier' IS DISTINCT FROM v_vendor_name
      OR v_market->0->>'comparison_status' IS DISTINCT FROM 'comparable' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: pre-correction market normalization wrong: %', v_market;

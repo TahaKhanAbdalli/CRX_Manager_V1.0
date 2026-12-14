@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), toast: vi.fn() })
 const toastContext = { toast: mocks.toast };
 let receiptCommitted = false;
 const poOrderCalls: unknown[][] = [];
+let ordered = 3;
 
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'receiver-1' } }) }));
 vi.mock('../ui/Toast', () => ({ useToast: () => toastContext }));
@@ -22,6 +23,7 @@ describe('ReceivingHubPanel confirmed receipt', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     receiptCommitted = false;
+    ordered = 3;
     poOrderCalls.length = 0;
     window.sessionStorage.clear();
     window.localStorage.clear();
@@ -32,7 +34,7 @@ describe('ReceivingHubPanel confirmed receipt', () => {
       chain.order = (...args: unknown[]) => { poOrderCalls.push(args); return chain; };
       const result = Promise.resolve({ data: [{
         id: 'po-a', po_number: 'PO-A', vendor: 'Vendor A', status: 'submitted', expected_delivery_date: null,
-        items: [{ id: 'line-a', product_id: 'product-a', product_name: 'Product A', quantity_ordered: 3, quantity_received: receiptCommitted ? 3 : 0, unit_size: 'GAL' }],
+        items: [{ id: 'line-a', product_id: 'product-a', product_name: 'Product A', quantity_ordered: ordered, quantity_received: receiptCommitted ? 3 : 0, unit_size: 'case', product: { inventory_unit: 'GAL', unit_size: 'case' } }],
       }], error: null, count: 1 });
       chain.then = result.then.bind(result);
       return chain;
@@ -74,6 +76,12 @@ describe('ReceivingHubPanel confirmed receipt', () => {
     expect(mocks.rpc.mock.calls.filter(([name]) => name === 'receive_po_items')).toHaveLength(1);
   });
 
+  it('keeps small positive balances visible', async () => {
+    ordered = 0.004;
+    render(<MemoryRouter><ReceivingHubPanel /></MemoryRouter>);
+    expect((await screen.findAllByText(/0\.004 case/)).length).toBeGreaterThan(0);
+  });
+
   it('orders each PO items list by the embed alias, which PostgREST requires', async () => {
     render(<MemoryRouter><ReceivingHubPanel /></MemoryRouter>);
     await screen.findAllByText('PO-A');
@@ -90,6 +98,8 @@ describe('ReceivingHubPanel confirmed receipt', () => {
     const receiveButtons = await screen.findAllByRole('button', { name: /receive/i });
     fireEvent.click(receiveButtons[0]);
     const dialog = await screen.findByRole('dialog', { name: 'Receive Stock' });
+    expect(within(dialog).getByText(/3 case remaining\./)).toBeInTheDocument();
+    expect(within(dialog).getByText(/PO unit.*case.*stock unit.*GAL.*without conversion/i)).toBeInTheDocument();
     const loadsBefore = mocks.from.mock.calls.length;
     fireEvent.click(within(dialog).getByRole('button', { name: /^receive$/i }));
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('warning', expect.stringContaining('receipt was saved once')));

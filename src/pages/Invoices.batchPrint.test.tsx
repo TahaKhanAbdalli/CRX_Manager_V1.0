@@ -12,6 +12,7 @@ type FailMode = 'error' | 'nodata' | 'notlist' | 'throws';
 
 const H = vi.hoisted(() => ({
   tables: {} as Record<string, unknown>,
+  earlyPay: { data: [] as unknown, error: null as unknown },
   failing: new Map<string, FailMode>(),
   toast: vi.fn(),
   printed: vi.fn(),
@@ -48,6 +49,7 @@ vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
   // get_bill_split_payers answers with every invoice in the selected invoice's group, as the database does.
   const rpc = (fn: string, args: { p_invoice_id?: string }) => {
+    if (fn === 'get_invoice_early_pay') return Promise.resolve(H.earlyPay);
     if (fn !== 'get_bill_split_payers') return Promise.resolve({ data: null, error: { message: `unexpected ${fn}` } });
     const all = (H.tables.invoices as Array<Record<string, unknown>>) ?? [];
     const group = all.find((i) => i.id === args.p_invoice_id)?.invoice_group_id;
@@ -100,6 +102,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-10-09T12:00:00'));
   H.failing = new Map();
   H.closedRenders = 0;
+  H.earlyPay = { data: [], error: null };
   H.tables = {
     invoices: [posted],
     invoice_items: [line],
@@ -117,6 +120,39 @@ describe('Invoices — Print Selected', () => {
     await printSelected();
     await waitFor(() => expect(H.printed).toHaveBeenCalledTimes(1));
     expect(H.printed.mock.calls[0][0][0]).toMatchObject({ invoice_number: 'CS-1001', customer_address: '9 Barn Rd' });
+  });
+
+  // Sol r2 MED: list print reads the same ledger rows and early-pay offer as the invoice page and email.
+  // M10 (Taha, 10 Dec: "use M5 kind"): the early-pay words come from get_invoice_early_pay, as on the page and in email.
+  it('prints the activity log rows and M5\'s early-pay discount taken', async () => {
+    H.tables.invoices = [{ ...posted, paid_amount_cents: 5700, write_off_cents: 300, balance_cents: 2000, discount_earned_cents: 300 }];
+    H.tables.prepay_applications = [{ applied_amount_cents: 2000, applied_at: '2026-10-06T15:00:00Z' }];
+    H.earlyPay = { data: [{ offer_cents: 300, discount_date: '2026-10-20', taken_cents: 300, taken_on: '2026-10-07', paid_on: '2026-10-06', blocked: null }], error: null };
+    await printSelected();
+    await waitFor(() => expect(H.printed).toHaveBeenCalledTimes(1));
+    expect(H.printed.mock.calls[0][0][0]).toMatchObject({
+      discount_earned_cents: 0,
+      early_pay_row: { label: 'Early-pay discount (paid 10/6, by 10/20)', cents: 300 },
+      early_pay_on: '2026-10-06',
+      activity: [expect.objectContaining({ kind: 'PREPAY', date: '2026-10-06', cents: 2000 })],
+    });
+  });
+
+  // Sol r4 MED: a discount taken after the list loaded its totals is left out, so the rows add up to the total due.
+  it('leaves out an M5 discount the cached totals do not include yet', async () => {
+    H.tables.invoices = [{ ...posted, discount_earned_cents: 300 }];
+    H.earlyPay = { data: [{ offer_cents: 300, discount_date: '2026-10-20', taken_cents: 300, taken_on: '2026-10-07', paid_on: '2026-10-06', blocked: null }], error: null };
+    await printSelected();
+    await waitFor(() => expect(H.printed).toHaveBeenCalledTimes(1));
+    expect(H.printed.mock.calls[0][0][0]).toMatchObject({ early_pay_row: null, early_pay_on: null });
+  });
+
+  it('before the M5 read exists, the offer prints the pre-M5 Discount Earned line', async () => {
+    H.tables.invoices = [{ ...posted, discount_earned_cents: 300 }];
+    H.earlyPay = { data: null, error: { code: 'PGRST202', message: 'not found' } };
+    await printSelected();
+    await waitFor(() => expect(H.printed).toHaveBeenCalledTimes(1));
+    expect(H.printed.mock.calls[0][0][0]).toMatchObject({ discount_earned_cents: 300, early_pay_row: null, early_pay_note: null });
   });
 
   it("prints a Bill Split payer's invoice with the sale's payer table, as its own page does", async () => {

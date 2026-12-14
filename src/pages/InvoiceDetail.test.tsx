@@ -136,6 +136,9 @@ vi.mock('../lib/invoicePdf', async (importOriginal) => {
     ...actual,
     // The real reader by default; a test can return a share with more decimals than the reader gives.
     loadBillSplitPayers: vi.fn(actual.loadBillSplitPayers),
+    readablePayerPages: vi.fn(actual.readablePayerPages),
+    loadInvoicePdfDataById: vi.fn(),
+    downloadInvoicePdfPages: vi.fn(),
     downloadInvoicePdf: vi.fn(),
     generateInvoicePdf: vi.fn(),
     deriveFieldAppAppliedAcres: vi.fn(),
@@ -173,12 +176,17 @@ vi.mock('../hooks/useUnsavedChanges', () => ({
 vi.mock('../components/invoices/WriteOffModal', () => ({ default: ({ open }: { open: boolean }) => (open ? <div>Write-off form</div> : null) }));
 // Open, it offers one button that prints with default options, so Print can be driven end to end.
 vi.mock('../components/invoices/InvoicePrintDialog', () => ({
-  default: ({ open, onPrint }: { open: boolean; onPrint: (options: Record<string, never>) => void }) => (open ? <button type="button" onClick={() => onPrint({})}>Print with defaults</button> : null),
+  default: ({ open, onPrint }: { open: boolean; onPrint: (options: Record<string, unknown>) => void }) => (open ? (
+    <>
+      <button type="button" onClick={() => onPrint({})}>Print with defaults</button>
+      <button type="button" onClick={() => onPrint({ one_page_per_payer: true })}>Print a page per payer</button>
+    </>
+  ) : null),
 }));
 
 import InvoiceDetail from './InvoiceDetail';
 import { BelowCostApprovalProvider } from '../contexts/BelowCostApprovalContext';
-import { loadBillSplitPayers } from '../lib/invoicePdf';
+import { downloadInvoicePdfPages, loadBillSplitPayers, loadInvoicePdfDataById, readablePayerPages } from '../lib/invoicePdf';
 
 function renderInvoiceDetail(id = 'inv-123') {
   return render(
@@ -2277,6 +2285,19 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
     }
   });
 
+  // Sol r4 MED: a chemical sale prints M5's words only. With M5's read failing (this mock has none) Print must not print
+  // the pre-M5 offer line, which ignores an ended or blocked offer.
+  it('a chemical sale whose M5 read failed prints no pre-M5 offer line', async () => {
+    const { downloadInvoicePdf } = await import('../lib/invoicePdf');
+    Object.assign(savedInvoice, { discount_earned_cents: 3744 });
+    try {
+      await printWithCustomerRead(() => buildChain({ data: { billing_address: '9 Barn Rd' }, error: null }));
+      await waitFor(() => expect(downloadInvoicePdf).toHaveBeenCalledWith(expect.objectContaining({ discount_earned_cents: 0 })));
+    } finally {
+      Object.assign(savedInvoice, { discount_earned_cents: 0 });
+    }
+  });
+
   it('still opens the confirm when the RUP check reads cleanly', async () => {
     await openLoaded();
     fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
@@ -2769,6 +2790,91 @@ describe('InvoiceDetail — one main action per status, same actions and people 
     expect(within(whoPays).getByText('Posted')).toBeInTheDocument();
   });
 
+  // Luna r2 MED: one page per payer prints every payer's saved invoice, this one too, never unsaved screen edits.
+  it('one page per payer builds every page, this invoice too, from the saved invoice', async () => {
+    const grouped = { ...draft, order_id: null, delivery_id: 'del-1', invoice_group_id: 'grp-1', customer: { farm_name: 'Maple Hollow Farms' } };
+    let reads = 0;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'invoices') {
+        reads += 1;
+        return buildChain({ data: reads === 3 ? ['inv-123', 'inv-124'].map((id) => ({ id, invoice_post_version: 'v1' })) : grouped, error: null });
+      }
+      if (table === 'invoice_items') return buildChain({ data: lines, error: null });
+      return buildChain({ data: [], error: null });
+    });
+    const payer = (n: number, name: string) => ({
+      invoice_id: `inv-12${n}`, invoice_number: `INV-0500-${n - 2}`, customer_name: name, split_percentage: 50, acres: null, amount_cents: 2000,
+    });
+    const payers = [payer(3, 'Maple Hollow Farms'), payer(4, 'Cedar Ridge Ag')];
+    vi.mocked(loadBillSplitPayers).mockResolvedValueOnce(payers);
+    vi.mocked(readablePayerPages).mockResolvedValueOnce(payers).mockResolvedValueOnce(payers); // on load, then at download
+    vi.mocked(loadInvoicePdfDataById).mockImplementation(async (id: string) => ({ invoice_number: id }) as never);
+    renderInvoiceDetail();
+    expect(await screen.findByText('Split invoice 1 of 2')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Print…' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Print a page per payer' }));
+    await waitFor(() => expect(downloadInvoicePdfPages).toHaveBeenCalledWith([
+      expect.objectContaining({ invoice_number: 'inv-123', options: { one_page_per_payer: true } }),
+      expect.objectContaining({ invoice_number: 'inv-124', options: { one_page_per_payer: true } }),
+    ]));
+  });
+
+  // Sol MED + r2: who may get a page is read again at download; a change since the screen loaded refuses the
+  // download with a message instead of silently printing a different set.
+  it('one page per payer refuses when the payers open to the user changed since the page loaded', async () => {
+    const grouped = { ...draft, order_id: null, delivery_id: 'del-1', invoice_group_id: 'grp-1', customer: { farm_name: 'Maple Hollow Farms' } };
+    let reads = 0;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'invoices') {
+        reads += 1;
+        return buildChain({ data: reads === 3 ? ['inv-123', 'inv-124', 'inv-125'].map((id) => ({ id, invoice_post_version: 'v1' })) : grouped, error: null });
+      }
+      if (table === 'invoice_items') return buildChain({ data: lines, error: null });
+      return buildChain({ data: [], error: null });
+    });
+    const payer = (n: number, name: string) => ({
+      invoice_id: `inv-12${n}`, invoice_number: `INV-0500-${n - 2}`, customer_name: name, split_percentage: 33.33, acres: null, amount_cents: 2000,
+    });
+    const payers = [payer(3, 'Maple Hollow Farms'), payer(4, 'Cedar Ridge Ag'), payer(5, 'Birch Lane Farms')];
+    vi.mocked(loadBillSplitPayers).mockResolvedValueOnce(payers);
+    vi.mocked(readablePayerPages).mockResolvedValueOnce(payers).mockResolvedValueOnce([payers[0], payers[2]]);
+    vi.mocked(loadInvoicePdfDataById).mockImplementation(async (id: string) => ({ invoice_number: id }) as never);
+    vi.mocked(downloadInvoicePdfPages).mockClear();
+    renderInvoiceDetail();
+    expect(await screen.findByText('Split invoice 1 of 3')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Print…' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Print a page per payer' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/payers on this sale changed/i)));
+    expect(downloadInvoicePdfPages).not.toHaveBeenCalled();
+  });
+
+  it('one page per payer refuses when a page loads as voided after the check', async () => {
+    const grouped = { ...draft, order_id: null, delivery_id: 'del-1', invoice_group_id: 'grp-1', customer: { farm_name: 'Maple Hollow Farms' } };
+    let reads = 0;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'invoices') {
+        reads += 1;
+        return buildChain({ data: reads === 3 ? ['inv-123', 'inv-124'].map((id) => ({ id, invoice_post_version: 'v1' })) : grouped, error: null });
+      }
+      if (table === 'invoice_items') return buildChain({ data: lines, error: null });
+      return buildChain({ data: [], error: null });
+    });
+    const payer = (n: number, name: string) => ({
+      invoice_id: `inv-12${n}`, invoice_number: `INV-0500-${n - 2}`, customer_name: name, split_percentage: 50, acres: null, amount_cents: 2000,
+    });
+    const payers = [payer(3, 'Maple Hollow Farms'), payer(4, 'Cedar Ridge Ag')];
+    vi.mocked(loadBillSplitPayers).mockResolvedValueOnce(payers);
+    vi.mocked(readablePayerPages).mockResolvedValueOnce(payers).mockResolvedValueOnce(payers);
+    vi.mocked(loadInvoicePdfDataById).mockImplementation(async (id: string) => ({ invoice_number: id, status: id === 'inv-124' ? 'voided' : 'posted' }) as never);
+    vi.mocked(downloadInvoicePdfPages).mockClear();
+    renderInvoiceDetail();
+    expect(await screen.findByText('Split invoice 1 of 2')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Print…' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Print a page per payer' }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/payers on this sale changed/i)));
+    expect(downloadInvoicePdfPages).not.toHaveBeenCalled();
+  });
+
   // Review LOW: on a sale where a line has its own payers, the share is of the billed totals, not one split of
   // every line, so the subtitle names the payer without a percentage (as the lines card does).
   it('a split payer subtitle leaves out the percentage when a line on the sale has its own payers', async () => {
@@ -3158,5 +3264,122 @@ describe('InvoiceDetail — a draft price change shows the booked price and need
     await act(async () => { save.finish({ data: null, error: belowCost }); await save.held; });
     expect(screen.queryByRole('dialog', { name: 'Approve a below-cost price?' })).not.toBeInTheDocument();
     expect(saveCalls()).toHaveLength(1);
+  });
+});
+
+// M5, 8 Dec (Mason's review MED 2; Sol MED 8, 18, 19): the invoice page's own Print, the write-off list and the
+// payment form with an early-pay offer.
+describe('InvoiceDetail — M5 early-pay discount on the invoice page', () => {
+  const posted = {
+    id: 'inv-123', invoice_number: 'CS-0037', status: 'posted', invoice_type: 'chemical_sale',
+    customer_id: 'cust-1', order_id: 'ord-1', total_amount_cents: 123700, balance_cents: 123700,
+    paid_amount_cents: 0, prepay_applied_cents: 0, write_off_cents: 0, invoice_date: '2026-11-20', due_date: null,
+    created_at: '2026-11-20T00:00:00Z', invoice_group_id: null, invoice_post_version: 'v1:loaded',
+    discount_earned_cents: 2474, discount_date: '2099-12-11',
+  };
+  const lines = [{ id: 'it-1', order_item_id: 'oi-1', product_id: 'p-1', product: { product_name: 'Herbicide' }, description: 'Herbicide', quantity: 100, unit_price_cents: 1237, extended_cents: 123700, sort_order: 0, charge_type: null }];
+  const offer = { invoice_id: 'inv-123', offer_cents: 2474, discount_date: '2099-12-11', base_cents: 123700, rate_pct: 2, taken_cents: 0, taken_on: null, paid_on: null, blocked: null };
+
+  function load(invoice: Record<string, unknown>, writeOffs: unknown[] = []) {
+    let reads = 0;
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'invoices') return buildChain({ data: ++reads <= 2 ? invoice : [], error: null });
+      if (table === 'invoice_items') return buildChain({ data: lines, error: null });
+      if (table === 'write_offs') return buildChain({ data: writeOffs, error: null });
+      return buildChain({ data: [], error: null });
+    });
+  }
+  function earlyPayRead(answer: { data: unknown; error: unknown }) {
+    mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'get_invoice_early_pay' ? answer : { data: null, error: null }));
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    intentKeys.clear();
+    nextIntentKey.value = 0;
+    authRole.value = 'admin';
+  });
+
+  it('Print carries the early-pay offer the emailed PDF prints (Mason MED 2)', async () => {
+    const { downloadInvoicePdf } = await import('../lib/invoicePdf');
+    load(posted);
+    earlyPayRead({ data: [offer], error: null });
+    renderInvoiceDetail();
+    await screen.findByText(/off if paid in full by/);
+    fireEvent.click(screen.getByRole('button', { name: 'Print…' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Print with defaults' }));
+    await waitFor(() => expect(downloadInvoicePdf).toHaveBeenCalledWith(expect.objectContaining({
+      early_pay_note: 'Early-pay discount: $24.74 if paid in full by 12/11/2099 (pay $1,212.26).', early_pay_row: null,
+    })));
+  });
+
+  it('a failed early-pay read still opens the invoice, without the discount block (Sol MED 19)', async () => {
+    load(posted);
+    earlyPayRead({ data: null, error: { code: 'XX000', message: 'boom' } });
+    renderInvoiceDetail();
+    expect(await screen.findByRole('button', { name: 'Record payment' })).toBeInTheDocument();
+    expect(screen.queryByText(/off if paid in full by/)).not.toBeInTheDocument();
+  });
+
+  it('offers no hand Reverse on an early-pay discount row (Sol MED 8)', async () => {
+    load({ ...posted, status: 'paid', balance_cents: 0, paid_amount_cents: 121226, write_off_cents: 3474 }, [
+      { id: 'wo-1', amount_cents: 1000, reason: 'Damaged', created_at: '2026-11-25T00:00:00Z', reversed_at: null, kind: 'write_off' },
+      { id: 'wo-2', amount_cents: 2474, reason: 'Early-pay discount: paid in full by 12/11/2099', created_at: '2026-11-26T00:00:00Z', reversed_at: null, kind: 'early_pay_discount' },
+    ]);
+    earlyPayRead({ data: [{ ...offer, taken_cents: 2474, taken_on: '2026-11-26' }], error: null });
+    renderInvoiceDetail();
+    await screen.findByText('Early-pay discount: paid in full by 12/11/2099');
+    expect(screen.getAllByRole('button', { name: /Reverse/ })).toHaveLength(1);
+  });
+
+  it('the payment form offers Undo only right after a Fill (Sol MED 18)', async () => {
+    load(posted);
+    earlyPayRead({ data: [offer], error: null });
+    renderInvoiceDetail();
+    fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
+    const amount = await screen.findByRole('spinbutton');
+    fireEvent.change(amount, { target: { value: '1212.26' } });
+    expect(await screen.findByText(/filled: pays in full with the early-pay discount/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Undo the fill/ })).not.toBeInTheDocument();
+    fireEvent.change(amount, { target: { value: '1230' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Undo the fill/ }));
+    expect(amount).toHaveValue(1230);
+  });
+
+  it('warns what is still owed when a filled payment took no discount because the offer was withdrawn (S4, Taha 8 Dec)', async () => {
+    load(posted);
+    mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'get_invoice_early_pay'
+      ? { data: [mockRpc.mock.calls.some(([n]) => n === 'allocate_payment') ? { ...offer, offer_cents: 0, discount_date: null } : offer], error: null }
+      : name === 'allocate_payment'
+        ? { data: { success: true, allocation_set_id: 's1', total_allocated_cents: 121226, prepay_created_cents: 0, invoices_paid: 0 }, error: null }
+        : { data: null, error: null }));
+    renderInvoiceDetail();
+    fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
+    const amount = await screen.findByRole('spinbutton');
+    fireEvent.change(amount, { target: { value: '1230' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26/ }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Record Payment' })).getByRole('button', { name: /Record Payment/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', 'Offer withdrawn; $24.74 still owed'));
+  });
+
+  it('Fill keeps the check amount and sends the rest to prepay (final Sol F1)', async () => {
+    load(posted);
+    mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'get_invoice_early_pay'
+      ? { data: [{ ...offer, taken_cents: mockRpc.mock.calls.some(([n]) => n === 'allocate_payment') ? 2474 : 0 }], error: null }
+      : name === 'allocate_payment'
+        ? { data: { success: true, allocation_set_id: 's1', total_allocated_cents: 121226, prepay_created_cents: 1774, invoices_paid: 1 }, error: null }
+        : { data: null, error: null }));
+    renderInvoiceDetail();
+    fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
+    const amount = await screen.findByRole('spinbutton');
+    fireEvent.change(amount, { target: { value: '1230' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Fill \$1,212\.26/ }));
+    expect(amount).toHaveValue(1230);
+    expect(screen.getByText('$17.74 of this payment goes to prepay.')).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Record Payment' })).getByRole('button', { name: /Record Payment/ }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('allocate_payment', expect.objectContaining({
+      p_total_cents: 123000, p_allocations: [{ invoice_id: 'inv-123', amount_cents: 121226 }],
+    })));
   });
 });

@@ -1,6 +1,6 @@
 # Issue #2952 · Label values after an EPA number change
 
-> **Scope banner (2026-12-04).** This PR ships **part 1 only**: the Label Data Quality stale-save guard (the "part 1" paragraph and its review settlement below). The trigger, Label Review and setup workbook rules are built in part 2 (`docs/plans/2026-12-04-epa-change-clears-label-values-part2-CONTRACT.md`), which records Mason's "2952 A A" decision. Everything else here is design history; line citations reflect the source read at the time.
+> **Scope banner (2026-12-04).** This PR ships **part 1 only**: the Label Data Quality stale-save guard (the "part 1" paragraph and its review settlement below). The trigger, Label Review and setup workbook rules are in the [part 2 contract](https://github.com/croprxsolutions/CRX_Manager_V1.0/blob/c4b7a04803d86ff5fbbf55f774cae1454821f737/docs/plans/2026-12-04-epa-change-clears-label-values-part2-CONTRACT.md), which records Mason's "2952 A A" decision. See [#2952 for the parked status](https://github.com/croprxsolutions/CRX_Manager_V1.0/issues/2952#issuecomment-7425887589). Everything else here is design history; line citations reflect the source read at the time.
 
 Source read at `c4f80aa8def6af005fb0242b7d337ba90eeda361` on `fix/gh-2952-epa-change-clears-label-values`, matching the checkout's `origin/staging`. Production catalog and aggregate reads were read-only on 2026-12-04. Contract for cold challenge.
 

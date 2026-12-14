@@ -191,7 +191,6 @@ const ALLOWED_REASONS: Record<string, Reason[]> = {
   // binding-rejection reset, which classify() verifies on its own line.
   // KI-11: linking to another order retires the previous attempt's key ('supersede').
   'src/pages/BlendTicketDetail.tsx': ['recovery'],  // 'supersede' went with the link flow (KI-93)
-  'src/pages/NewOrder.tsx': ['recovery'],
   'src/pages/QuoteBuilder.tsx': ['recovery'],
   // Replay-binding batch 3a (20261019200000): complete_delivery's intent/actor recovery reset
   // inside the `if (error)` branch that then rethrows. Deliveries.tsx stays pinned below for its
@@ -203,6 +202,8 @@ const ALLOWED_REASONS: Record<string, Reason[]> = {
   'src/pages/FieldApplicationInvoice.tsx': ['throw-on-error', 'recovery'],
   // Replay-binding batch 4a: create_rebate_claim's intent/actor recovery reset inside `if (error)`.
   'src/pages/Rebates.tsx': ['recovery'],
+  // B7 close prompt (20270420170000): close_rolled_over_source's intent/actor recovery reset inside `if (error)`.
+  'src/components/quotes/RolloverClosePrompt.tsx': ['recovery'],
   'src/pages/Fields.tsx': ['throw-on-error'],
   // Two DIFFERENT sites, two different reasons. The post-call reset is throw-on-error;
   // the one in the catch is a getIdempotencyBindingRejection recovery. Before that

@@ -12,6 +12,13 @@ describe('sanitizeError', () => {
       .toBe('The purchase order line details could not be verified. Reload the purchase order and try again');
   });
 
+  it('turns the statement prepayment refusals into plain words', () => {
+    expect(sanitizeError({ message: 'PREPAY_BALANCE_DRIFT: the stored prepayment balance does not match' }))
+      .toMatch(/^A customer's stored prepayment balance doesn't match their prepayment credits.*Ask an admin/);
+    expect(sanitizeError({ message: 'HISTORICAL_BALANCE_RECONSTRUCTION_UNAVAILABLE: later payment' }))
+      .toMatch(/^This statement date is in the past/);
+  });
+
   it('explains how to correct mismatched rebate claim links', () => {
     expect(sanitizeError({ message: 'REBATE_CLAIM_ORDER_CUSTOMER_MISMATCH' }))
       .toBe('Choose a customer billed on the selected order');
@@ -23,6 +30,7 @@ describe('sanitizeError', () => {
     ['REBATE_CLAIM_ORDER_DELETED', 'The selected order was deleted. Choose another order'],
     ['REBATE_CLAIM_LINKS_CHANGED_RETRY', 'Nothing was saved. Refresh Rebates and select the claim details again'],
     ['CLAIM_AMOUNT_INVALID', 'Claim amount must be more than $0.00'],
+    ['REBATE_PROGRAM_NOT_FOUND: this rebate program no longer exists', 'This rebate program was already deleted. The list has been refreshed'],
     ['PAGE_ACCESS_DENIED', 'You do not have access to this page. Ask an administrator if you need access'],
   ])('explains the rebate claim refusal %s', (message, expected) => {
     expect(sanitizeError({ message })).toBe(expected);
@@ -168,6 +176,16 @@ describe('sanitizeError', () => {
     expect(message).toContain('Reload');
     expect(message).not.toContain('INVOICE_SAVE_NOT_DRAFT');
   });
+  it('asks the receiver to review a stale Short allocation', () => {
+    expect(sanitizeError({ code: 'P0001', message: 'RECEIVING_SHORT_FILLS_LINE: stale' }))
+      .toBe('Nothing was received. Check the current PO balance and review again. Choose Good if the delivery fills the line.');
+  });
+
+  it('explains when a receipt includes goods that cannot be stocked', () => {
+    expect(sanitizeError({ code: 'P0001', message: 'RECEIVING_CONDITION_NOT_USABLE: exception goods cannot be stocked' }))
+      .toBe('Nothing was received. Enter only the usable quantity. Set aside any exceptions and report them using Create Task on the purchase order.');
+  });
+
   it('explains an UNKNOWN_STORAGE_LOCATION refusal without the raw token (KI-85)', () => {
     const message = sanitizeError({ message: 'UNKNOWN_STORAGE_LOCATION: stock can be received only into Main Warehouse until stock transfers between warehouses exist' });
     expect(message).toContain('only into Main Warehouse');
@@ -371,6 +389,7 @@ describe('sanitizeError', () => {
     expect(sanitizeError('FIX_DELIVERY_REFUSED: A payment is applied')).toMatch(/^Nothing was changed\. Something on this delivery now blocks a fix/);
     expect(sanitizeError('FIX_DELIVERY_PREVIEW_STALE: x')).toMatch(/its invoices or the order.s drafts changed/);
     expect(sanitizeError('DELIVERY_ORDER_BUSY_RETRY')).toMatch(/being updated elsewhere/);
+    expect(sanitizeError('NO_PENDING_REMAINDERS')).toMatch(/^Nothing was scheduled\. None of these remainders can be scheduled right now/);
     expect(sanitizeError('ORDER_VOIDED_DELIVERY_LOCKED: delivery DEL-1 belongs to a voided order'))
       .toMatch(/^Nothing was changed\. This delivery's order is voided/);
   });
@@ -908,7 +927,7 @@ describe('product setup and import refusals (20261107090000)', () => {
 
 describe('sanitizeError #2063 blend-billed refusal', () => {
   // The exact sentence 20270224130000 raises (no ticket number since Sol round 3).
-  const sentence = (shown: string) => 'a blend ticket for this job is already billed (%); billing the job here too would double-bill the customer. If you meant to bill the job here, ask an admin to void or delete that blend-ticket invoice first.'.replace('%', shown);
+  const sentence = (shown: string) => `a blend ticket for this job is already billed (${shown}); billing the job here too would double-bill the customer. If you meant to bill the job here, ask an admin to void or delete that blend-ticket invoice first.`;
   it('keeps the server sentence whole for an invoice the caller may open', () => {
     expect(sanitizeError('BLEND_TICKET_ALREADY_BILLED: ' + sentence('invoice INV-1001')))
       .toBe(sentence('invoice INV-1001'));
@@ -947,5 +966,19 @@ describe('M9 refund and returned-check refusals', () => {
       .toBe('Nothing was saved. This check is recorded as returned (bounced); it cannot also be voided.');
     expect(sanitizeError({ message: 'RETURNED_BEFORE_RECEIVED: the check was received on 2026-09-15; the bank cannot have returned it before that' }))
       .toBe('Nothing was saved. The check was received on 2026-09-15; the bank cannot have returned it before that.');
+  });
+  it('keeps the rollover Send check and close refusals, without control characters (B7)', () => {
+    expect(sanitizeError({ message: "ROLLOVER_SOURCE_CHANGED: Check Atra\u202Ezine\n4L: last season's booking now has 70 gal Firm left (drawn on or changed since you rolled it over), but this booking still holds the 100 it copied. Change the Firm quantity, then send." }))
+      .toBe("Check Atrazine 4L: last season's booking now has 70 gal Firm left (drawn on or changed since you rolled it over), but this booking still holds the 100 it copied. Change the Firm quantity, then send.");
+    expect(sanitizeError({ message: 'ROLLOVER_FIRM_NEEDS_DATE: Pre-plant has no need date. Give each Firm section a need date before sending.' }))
+      .toBe('Pre-plant has no need date. Give each Firm section a need date before sending.');
+    expect(sanitizeError({ message: "ROLLOVER_ALREADY_ROLLED: last season's booking was also rolled over to Q-2027-0042. Delete one of the two, then send." }))
+      .toBe("Last season's booking was also rolled over to Q-2027-0042. Delete one of the two, then send.");
+    expect(sanitizeError({ message: "ROLLOVER_SOURCE_NOT_SENT: Q-2026-0118 (the booking this was rolled over from) hasn't been sent yet. Send it first, then send this one." }))
+      .toBe("Q-2026-0118 (the booking this was rolled over from) hasn't been sent yet. Send it first, then send this one.");
+    expect(sanitizeError({ message: "ROLLOVER_RESTORE_REFUSED: Q-2027-0042 was rolled over from last season's booking and was deleted, so it can't be brought back." }))
+      .toBe("Q-2027-0042 was rolled over from last season's booking and was deleted, so it can't be brought back.");
+    expect(sanitizeError({ message: 'ROLLOVER_SEASON_REQUIRED: choose the season to roll this booking over to' }))
+      .toBe('Choose the season to roll this booking over to');
   });
 });

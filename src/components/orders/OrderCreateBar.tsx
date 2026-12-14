@@ -8,6 +8,9 @@ interface OrderCreateBarProps {
   priceLater: boolean;
   saving: boolean;
   onCreate: () => void;
+  /** An unconfirmed create is waiting (#2826): Create is off and "Finish previous order" finishes that order instead. */
+  pendingPrevious?: boolean;
+  onFinishPrevious?: () => void;
   /** 'bottom' is the phone bar stuck above the bottom navigation; 'inline' sits in the sticky desktop header. */
   placement: 'inline' | 'bottom';
 }
@@ -19,7 +22,7 @@ const fmtUsd = (n: number) =>
  * New Order's running total beside its Create Order button, kept on screen like the Quote
  * Builder's bars. Display only: the total is the page's own computed value.
  */
-export default function OrderCreateBar({ totalDollars, priceLater, saving, onCreate, placement }: OrderCreateBarProps) {
+export default function OrderCreateBar({ totalDollars, priceLater, saving, onCreate, pendingPrevious = false, onFinishPrevious, placement }: OrderCreateBarProps) {
   const total = totalDollars === null ? null : (
     <div className={`flex flex-col ${placement === 'bottom' ? 'min-w-0 flex-1' : 'items-end'}`} aria-live="polite">
       <span className="text-xs text-secondary">Order total</span>
@@ -29,14 +32,26 @@ export default function OrderCreateBar({ totalDollars, priceLater, saving, onCre
     </div>
   );
   const button = (
-    <Button
-      onClick={onCreate}
-      disabled={saving}
-      icon={<Save className="w-4 h-4" />}
-      className={placement === 'bottom' ? `min-h-11 ${total ? 'flex-[1.4]' : 'flex-1'}` : 'min-h-10'}
-    >
-      {saving ? 'Creating...' : 'Create Order'}
-    </Button>
+    <>
+      {pendingPrevious && (
+        <Button
+          onClick={onFinishPrevious}
+          disabled={saving}
+          className={placement === 'bottom' ? 'min-h-11 flex-1' : 'min-h-10'}
+        >
+          {saving ? 'Finishing...' : 'Finish previous order'}
+        </Button>
+      )}
+      <Button
+        variant={pendingPrevious ? 'secondary' : 'primary'}
+        onClick={onCreate}
+        disabled={saving || pendingPrevious}
+        icon={<Save className="w-4 h-4" />}
+        className={placement === 'bottom' ? `min-h-11 ${total && !pendingPrevious ? 'flex-[1.4]' : 'flex-1'}` : 'min-h-10'}
+      >
+        {saving && !pendingPrevious ? 'Creating...' : 'Create Order'}
+      </Button>
+    </>
   );
 
   if (placement === 'bottom') {

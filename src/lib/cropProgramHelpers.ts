@@ -44,6 +44,32 @@ export interface CropProgram {
   updated_at: string;
 }
 
+const isRate = (n: number | null | undefined): n is number => Number.isFinite(n) && (n as number) > 0;
+
+/**
+ * The rate a program row keeps after its product is picked (#3537, same rule as quote lines):
+ * re-picking the same product keeps the typed rate; a different product never inherits it and
+ * takes its own default rate in its catalog unit, or a blank rate (0) the admin must fill in.
+ * A row with no product yet keeps a typed rate when the product has no default. A kept rate
+ * keeps its own unit (blank until the admin picks one): the number means nothing in another unit.
+ */
+export function pickedProgramRate(
+  item: Pick<ProgramItem, 'product_id' | 'rate' | 'rate_unit'>,
+  product: Pick<Product, 'id' | 'rate_per_acre' | 'rate_unit' | 'inventory_unit' | 'product_form'>,
+): Pick<ProgramItem, 'rate' | 'rate_unit'> {
+  const catalogUnit = (product.product_form === 'seed' || product.product_form === 'each'
+    ? product.inventory_unit : product.rate_unit) || '';
+  const hasDefault = isRate(product.rate_per_acre);
+  const keep = isRate(item.rate) && (item.product_id === product.id || (!item.product_id && !hasDefault));
+  if (keep) return { rate: item.rate, rate_unit: item.rate_unit };
+  return { rate: hasDefault ? product.rate_per_acre as number : 0, rate_unit: catalogUnit };
+}
+
+/** The first row with a product but no usable rate or unit, or -1; Save refuses while one exists (#3537). */
+export function firstItemMissingRate(items: Pick<ProgramItem, 'product_id' | 'rate' | 'rate_unit'>[]): number {
+  return items.findIndex((i) => i.product_id && !(isRate(i.rate) && i.rate_unit));
+}
+
 /** Parse the raw app_settings.setting_value JSON into a program list (never throws). */
 export function parseCropPrograms(settingValue: string | null | undefined): CropProgram[] {
   if (!settingValue) return [];

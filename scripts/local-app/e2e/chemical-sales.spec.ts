@@ -61,17 +61,17 @@ async function login(page: Page, email: string, password: string) {
 async function addLine(page: Page, farm: string) {
   await page.getByRole('combobox', { name: 'Customer', exact: true }).fill(farm);
   await page.getByRole('option', { name: new RegExp(farm, 'i') }).click();
-  await page.getByRole('button', { name: 'Add Item', exact: true }).click();
-  await page.getByRole('button', { name: 'Select Product', exact: true }).last().click();
+  await page.getByRole('button', { name: 'Add one', exact: true }).click();
+  await page.getByRole('button', { name: 'Select product', exact: true }).last().click();
   const productPicker = page.getByPlaceholder(/search by name, SKU, category, or vendor/i);
   await productPicker.fill(productName);
   await page.getByRole('button', { name: new RegExp(productName, 'i') }).last().click();
-  await page.getByLabel('Units needed', { exact: true }).fill(String(orderQuantity));
+  await page.getByRole('spinbutton', { name: 'Quantity', exact: true }).fill(String(orderQuantity));
 }
 
-async function saveDraft(page: Page) {
+async function saveDraft(page: Page): Promise<void> {
   const saved = page.waitForResponse((response) => response.url().endsWith('/rpc/save_quote'));
-  await page.getByRole('button', { name: 'Save Draft', exact: true }).click();
+  await page.getByRole('button', { name: /^Save draft$/i }).click();
   const response = await saved;
   expect(response.ok(), await response.text()).toBe(true);
   await expect(page).toHaveURL(/\/quotes\/[0-9a-f-]+/i, { timeout: 15_000 });
@@ -133,13 +133,15 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
     await page.reload();
     await expect(page.getByRole('button', { name: new RegExp(productName) })).toBeVisible();
     const pdf = page.waitForEvent('download');
-    await page.getByRole('button', { name: 'Download PDF', exact: true }).first().click();
+    await page.getByRole('button', { name: 'More actions', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Download PDF', exact: true }).click();
     const downloadedPdf = await pdf;
     expect(downloadedPdf.suggestedFilename()).toMatch(/\.pdf$/i);
     await checkPdf(downloadedPdf, 'quote');
 
-    await page.getByRole('button', { name: 'Preview Quote', exact: true }).click();
-    await page.getByRole('button', { name: 'Mark as Presented', exact: true }).click();
+    await page.getByRole('button', { name: 'Preview & send', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Preview and send' }).getByRole('button', { name: 'Mark as presented', exact: true }).click();
+    await page.getByRole('alertdialog', { name: /1 section just quoting/i }).getByRole('button', { name: 'Mark as presented', exact: true }).click();
     await expect(page.getByText(/marked as presented/i)).toBeVisible({ timeout: 20_000 });
     const sentFacts = localSql(`SELECT q.status || '|' || count(v.id)::text || '|' || coalesce(max(v.version_number),0)::text
       FROM public.quotes q LEFT JOIN public.quote_versions v ON v.quote_id=q.id
@@ -149,7 +151,7 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
     await page.getByRole('button', { name: 'Draw from booking', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Whole booking', exact: true }).click();
     const converted = page.waitForResponse((response) => response.url().endsWith('/rpc/convert_quote_to_order'));
-    await page.getByRole('button', { name: 'Create Order', exact: true }).last().click();
+    await page.getByRole('button', { name: /^Create order$/i }).last().click();
     const convertedResponse = await converted;
     expect(convertedResponse.ok(), await convertedResponse.text()).toBe(true);
     const conversionRequest = convertedResponse.request().postDataJSON();
@@ -166,22 +168,22 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
     expect(replay.data.order_id).toBe(orderId);
     expect(localSql(`SELECT count(*) FROM orders WHERE quote_id=${sqlText(quoteId)}::uuid`)).toBe('1');
 
-    await page.getByRole('button', { name: 'Schedule Delivery', exact: true }).click();
+    await page.getByRole('button', { name: /^Schedule delivery$/i }).click();
     await expect(page).toHaveURL(/\/deliveries\/new\?/i, { timeout: 15_000 });
     await expect(page.getByRole('spinbutton').first()).toHaveValue(String(orderQuantity));
     const scheduled = page.waitForResponse((response) => response.url().endsWith('/rpc/create_delivery_with_items'));
-    await page.getByRole('button', { name: 'Schedule Delivery', exact: true }).last().click();
+    await page.getByRole('button', { name: /^Schedule delivery$/i }).last().click();
     const scheduledResponse = await scheduled;
     expect(scheduledResponse.ok(), await scheduledResponse.text()).toBe(true);
     await expect(page).toHaveURL(/\/deliveries\/[0-9a-f-]+/i, { timeout: 20_000 });
     const deliveryId = localSql(`SELECT id::text FROM public.deliveries WHERE order_id=${sqlText(orderId)}::uuid ORDER BY created_at DESC LIMIT 1`);
     expect(deliveryId).toMatch(/^[0-9a-f-]{36}$/i);
     await page.goto(`/deliveries/${deliveryId}`);
-    await page.getByRole('button', { name: 'Start Delivery', exact: true }).first().click();
-    await page.getByRole('button', { name: 'Start Delivery', exact: true }).last().click();
+    await page.getByRole('button', { name: /^Start delivery$/i }).first().click();
+    await page.getByRole('button', { name: /^Start delivery$/i }).last().click();
     const stockBefore = Number(localSql(`SELECT sum(quantity_available) FROM inventory WHERE product_id='${productId}'`));
-    await expect(page.getByText('Customer Signature', { exact: true })).toBeVisible({ timeout: 15_000 });
-    await page.getByLabel('Signed By').fill('Invented Local Recipient');
+    await expect(page.getByText('Customer signature', { exact: true })).toBeVisible({ timeout: 15_000 });
+    await page.getByLabel('Signed by (name)').fill('Invented Local Recipient');
     await page.getByLabel('Email delivery receipt to customer').uncheck();
     const canvas = page.locator('canvas').last();
     const box = await canvas.boundingBox();
@@ -191,8 +193,8 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
     await page.mouse.move(box.x + box.width * 0.35, box.y + box.height * 0.25, { steps: 5 });
     await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.65, { steps: 5 });
     await page.mouse.up();
-    await page.getByRole('button', { name: 'Complete Delivery', exact: true }).last().click();
-    await page.getByRole('button', { name: 'Complete Delivery', exact: true }).last().click();
+    await page.getByRole('button', { name: /^Complete delivery$/i }).last().click();
+    await page.getByRole('button', { name: /^Complete delivery$/i }).last().click();
     await expect(page.getByText(/completed/i).first()).toBeVisible({ timeout: 25_000 });
 
     const deliveryFacts = localSql(`SELECT d.status || '|' || coalesce(d.signed_by,'') || '|' ||
@@ -208,7 +210,7 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
 
     await page.goto(`/invoices/${invoiceId}`);
     await expect(page.getByText(productName).first()).toBeVisible();
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByRole('button', { name: /^Save changes$/i }).click();
     await page.reload();
     await expect(page.getByText(productName).first()).toBeVisible();
     const secondTab = await page.context().newPage();
@@ -216,13 +218,13 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
     await expect(secondTab.getByText(productName).first()).toBeVisible();
     await secondTab.locator('textarea').first().fill(`Another tab changed this draft ${run}`);
     const changedDraft = secondTab.waitForResponse((response) => response.url().endsWith('/rpc/save_invoice'));
-    await secondTab.getByRole('button', { name: 'Save', exact: true }).click();
+    await secondTab.getByRole('button', { name: /^Save changes$/i }).click();
     const changedResponse = await changedDraft;
     expect(changedResponse.ok(), await changedResponse.text()).toBe(true);
     await secondTab.close();
     const stalePost = page.waitForResponse((response) => response.url().endsWith('/rpc/post_invoice'));
-    await page.getByRole('button', { name: 'Post', exact: true }).click();
-    await page.getByRole('button', { name: /^(Post Invoice|Post anyway)$/ }).last().click();
+    await page.getByRole('button', { name: /^Post invoice…$/i }).click();
+    await page.getByRole('button', { name: /^(Post invoice|Post anyway)$/i }).last().click();
     const staleResponse = await stalePost;
     expect(staleResponse.ok()).toBe(false);
     expect(await staleResponse.text()).toContain('INVOICE_CHANGED_SINCE_LOADED');
@@ -230,8 +232,8 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
     await page.reload();
     await expect(page.getByText(productName).first()).toBeVisible();
     const posting = page.waitForResponse((response) => response.url().endsWith('/rpc/post_invoice'));
-    await page.getByRole('button', { name: 'Post', exact: true }).click();
-    await page.getByRole('button', { name: /^(Post Invoice|Post anyway)$/ }).last().click();
+    await page.getByRole('button', { name: /^Post invoice…$/i }).click();
+    await page.getByRole('button', { name: /^(Post invoice|Post anyway)$/i }).last().click();
     const postedResponse = await posting;
     expect(postedResponse.ok(), await postedResponse.text()).toBe(true);
     await expect(page.getByText(/posted/i).first()).toBeVisible({ timeout: 20_000 });
@@ -253,20 +255,22 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
     }, postedResponse.request().postDataJSON());
     expect(postRetry.error).toBeNull();
     expect(postedSnapshot()).toBe(beforePostRetry);
-    await page.getByRole('button', { name: 'Print', exact: true }).click();
+    await page.getByRole('button', { name: /^Print…$/i }).click();
     const invoicePdf = page.waitForEvent('download');
     await page.getByRole('button', { name: 'Download PDF', exact: true }).click();
     await checkPdf(await invoicePdf, 'invoice');
 
-    await page.getByRole('button', { name: 'Unpost', exact: true }).click();
+    await page.getByRole('button', { name: 'More actions', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Unpost…', exact: true }).click();
     await page.getByRole('button', { name: 'Unpost Invoice', exact: true }).last().click();
     await expect.poll(() => localSql(`SELECT status FROM public.invoices WHERE id=${sqlText(invoiceId)}::uuid`)).toBe('unposted');
-    await page.getByRole('button', { name: 'Post', exact: true }).click();
-    await page.getByRole('button', { name: /^(Post Invoice|Post anyway)$/ }).last().click();
+    await page.getByRole('button', { name: /^Post invoice…$/i }).click();
+    await page.getByRole('button', { name: /^(Post invoice|Post anyway)$/i }).last().click();
     await expect.poll(() => localSql(`SELECT status FROM public.invoices WHERE id=${sqlText(invoiceId)}::uuid`)).toBe('posted');
-    await page.getByRole('button', { name: 'Void', exact: true }).click();
+    await page.getByRole('button', { name: 'More actions', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Void invoice…', exact: true }).click();
     await page.getByLabel('Reason for voiding').fill(`Local gauntlet ${run}: void and repost lifecycle`);
-    await page.getByRole('button', { name: 'Void Invoice', exact: true }).last().click();
+    await page.getByRole('button', { name: /^Void invoice$/i }).last().click();
     await expect.poll(() => localSql(`SELECT status FROM public.invoices WHERE id=${sqlText(invoiceId)}::uuid`)).toBe('voided');
 
     // A second delivery produces an independent draft. Voiding the completed delivery must cancel it.
@@ -274,27 +278,28 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
     await addLine(page, adminFarm);
     await saveDraft(page);
     const draftInvoiceQuoteId = page.url().split('/').at(-1)!;
-    await page.getByRole('button', { name: 'Preview Quote', exact: true }).click();
-    await page.getByRole('button', { name: 'Mark as Presented', exact: true }).click();
+    await page.getByRole('button', { name: 'Preview & send', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Preview and send' }).getByRole('button', { name: 'Mark as presented', exact: true }).click();
+    await page.getByRole('alertdialog', { name: /1 section just quoting/i }).getByRole('button', { name: 'Mark as presented', exact: true }).click();
     await expect(page.getByText(/marked as presented/i)).toBeVisible({ timeout: 20_000 });
     await page.getByRole('button', { name: 'Draw from booking', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Whole booking', exact: true }).click();
-    await page.getByRole('button', { name: 'Create Order', exact: true }).last().click();
+    await page.getByRole('button', { name: /^Create order$/i }).last().click();
     await page.getByRole('button', { name: 'Create order anyway', exact: true }).click();
     await expect(page).toHaveURL(/\/orders\/[0-9a-f-]+/i, { timeout: 25_000 });
     const draftOrderId = page.url().split('/').at(-1)!;
-    await page.getByRole('button', { name: 'Schedule Delivery', exact: true }).click();
+    await page.getByRole('button', { name: /^Schedule delivery$/i }).click();
     await expect(page.getByRole('spinbutton').first()).toHaveValue(String(orderQuantity));
-    await page.getByRole('button', { name: 'Schedule Delivery', exact: true }).last().click();
+    await page.getByRole('button', { name: /^Schedule delivery$/i }).last().click();
     await expect(page).toHaveURL(/\/deliveries\/[0-9a-f-]+/i, { timeout: 20_000 });
     const draftDeliveryId = localSql(`SELECT id::text FROM public.deliveries WHERE order_id=${sqlText(draftOrderId)}::uuid ORDER BY created_at DESC LIMIT 1`);
     await page.goto(`/deliveries/${draftDeliveryId}`);
-    await page.getByRole('button', { name: 'Start Delivery', exact: true }).first().click();
-    await page.getByRole('button', { name: 'Start Delivery', exact: true }).last().click();
+    await page.getByRole('button', { name: /^Start delivery$/i }).first().click();
+    await page.getByRole('button', { name: /^Start delivery$/i }).last().click();
     await page.getByLabel('Record without proof (admin only)').check();
     await page.getByLabel('Why is there no proof? (required)').fill(`Local sales cancellation fixture ${run}`);
-    await page.getByRole('button', { name: 'Complete Delivery', exact: true }).last().click();
-    await page.getByRole('button', { name: 'Complete Delivery', exact: true }).last().click();
+    await page.getByRole('button', { name: /^Complete delivery$/i }).last().click();
+    await page.getByRole('button', { name: /^Complete delivery$/i }).last().click();
     await expect.poll(() => localSql(`SELECT count(*)::text FROM public.invoices WHERE order_id=${sqlText(draftOrderId)}::uuid AND status='draft'`)).toBe('1');
     const autoDraftInvoiceId = localSql(`SELECT id::text FROM public.invoices WHERE order_id=${sqlText(draftOrderId)}::uuid AND status='draft' ORDER BY created_at DESC LIMIT 1`);
     await page.getByRole('button', { name: 'Void Delivery', exact: true }).click();
@@ -305,7 +310,7 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
 
   test('sales rep can create own quote and cannot save another rep’s quote edits', async ({ browser }) => {
     const repContext = await browser.newContext({
-      baseURL: 'http://127.0.0.1:5209',
+      baseURL: process.env.LOCAL_APP_URL ?? 'http://127.0.0.1:5209',
       proxy: { server: 'http://127.0.0.1:9', bypass: '127.0.0.1' },
     });
     const repPage = await repContext.newPage();
@@ -317,7 +322,7 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
     expect(localSql(`SELECT created_by::text FROM public.quotes WHERE id=${sqlText(repQuoteId)}::uuid`).toLowerCase()).toBe(ids.repId.toLowerCase());
 
     const otherContext = await browser.newContext({
-      baseURL: 'http://127.0.0.1:5209',
+      baseURL: process.env.LOCAL_APP_URL ?? 'http://127.0.0.1:5209',
       proxy: { server: 'http://127.0.0.1:9', bypass: '127.0.0.1' },
     });
     const otherPage = await otherContext.newPage();
@@ -330,12 +335,9 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
     await repPage.goto(`/quotes/${otherQuoteId}`);
     await expect(repPage.getByRole('button', { name: new RegExp(productName) })).toBeVisible();
     const before = localSql(`SELECT row_version::text || '|' || coalesce(header_notes,'') FROM quotes WHERE id='${otherQuoteId}'`);
-    await repPage.getByPlaceholder('Notes visible at the top of the quote...').fill('An unrelated rep must not save this draft');
-    const deniedSave = repPage.waitForResponse((response) => response.url().endsWith('/rpc/save_quote'));
-    await repPage.getByRole('button', { name: 'Save Draft', exact: true }).click();
-    const denied = await deniedSave;
-    expect(denied.ok()).toBe(false);
-    expect(await denied.text()).toContain('NOT_QUOTE_OWNER');
+    const notes = repPage.getByPlaceholder('Notes visible at the top of the quote...');
+    await expect(notes).toBeDisabled();
+    await expect(repPage.getByRole('button', { name: /^Save draft$/i })).toHaveCount(0);
     expect(localSql(`SELECT row_version::text || '|' || coalesce(header_notes,'') FROM quotes WHERE id='${otherQuoteId}'`)).toBe(before);
     expect(localSql(`SELECT created_by::text FROM public.quotes WHERE id=${sqlText(otherQuoteId)}::uuid`).toLowerCase()).toBe(ids.otherRepId.toLowerCase());
     await Promise.all([repContext.close(), otherContext.close()]);

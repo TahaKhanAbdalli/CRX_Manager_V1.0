@@ -102,6 +102,11 @@ function buildGatedChain(
 // uses them in its RPC error branches (the LICENSE_EXPIRED catch in handleStart, among
 // others). A factory that omits them passes today only because no test in this file reaches
 // those branches — the next one that does would fail on the mock, not on the behaviour.
+// An ordinary (at-completion) job: these cases predate field sourcing, so its reads stay off here.
+vi.mock('../lib/jobSourcedFrom', async (orig) => ({
+  ...(await (orig() as Promise<Record<string, unknown>>)),
+  FIELD_SOURCED_FROM_DB_READY: false,
+}));
 vi.mock('../lib/db', async (importOriginal) => {
   const actual = await (importOriginal() as Promise<Record<string, unknown>>);
   return {

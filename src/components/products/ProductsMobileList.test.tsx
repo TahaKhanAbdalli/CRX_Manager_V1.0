@@ -3,6 +3,10 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import type { MobileProduct, Product } from '../../types';
 import ProductsMobileList from './ProductsMobileList';
 
+vi.mock('./CostAgeDot', () => ({
+  CostAgeDot: ({ productId }: { productId: string }) => <span data-testid="cost-age-dot" data-product-id={productId} />,
+}));
+
 const createProduct = (id: string, overrides: Partial<Product> = {}): Product => ({
   id,
   product_name: `Product ${id}`,
@@ -82,6 +86,12 @@ function renderList(
 }
 
 describe('ProductsMobileList', () => {
+  it('shows the cost-age indicator for each product', () => {
+    renderList([createProduct('1'), createProduct('2')]);
+    expect(within(screen.getByRole('button', { name: /^Product 1\b/ })).getByTestId('cost-age-dot')).toHaveAttribute('data-product-id', '1');
+    expect(within(screen.getByRole('button', { name: /^Product 2\b/ })).getByTestId('cost-age-dot')).toHaveAttribute('data-product-id', '2');
+  });
+
   it('offers Change price beside the card only when the caller allows it', () => {
     const product = createProduct('1');
     const onOpenProduct = vi.fn();

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Code-health ratchet for src/: fails on NEW oversized or tangled code (ESLint size and
-// complexity rules) and NEW unused files or exports (Knip). What already exists is listed in
+// complexity rules), NEW unused files or exports (Knip), and NEW native JSX controls.
+// What already exists is listed in
 // scripts/code-health-baseline.json and grandfathered. The baseline may only shrink:
 // `--update` rewrites it after a cleanup and refuses while any regression remains.
 //
@@ -19,6 +20,7 @@ import {
   findRegressions,
   sizeLintOptions,
   summarizeSizeResults,
+  summarizeNativeControls,
   summarizeUnusedResults,
 } from './check-code-health-lib.mjs';
 
@@ -35,7 +37,10 @@ function parseSource(file) {
 async function measureSize() {
   const eslint = new ESLint(sizeLintOptions(ROOT));
   const results = await eslint.lintFiles([SOURCE_GLOB]);
-  return summarizeSizeResults(ROOT, results, parseSource);
+  return {
+    size: summarizeSizeResults(ROOT, results, parseSource),
+    nativeControls: summarizeNativeControls(ROOT, results.map((result) => result.filePath), parseSource),
+  };
 }
 
 // A change could raise its own baseline to admit new debt, so the baseline here must allow
@@ -50,7 +55,22 @@ function baselineGrowth(baseline) {
   if (git('cat-file', '-e', basePath).status !== 0) return []; // the base predates the baseline
   const shown = git('show', basePath);
   if (shown.status !== 0) throw new Error(`Could not read ${basePath}: ${shown.stderr}`);
-  return findRegressions(JSON.parse(shown.stdout), baseline);
+  const original = JSON.parse(shown.stdout);
+  // Bootstrap from the staging commit where this measure was introduced, never from
+  // the proposed baseline. Main may not yet contain staging's existing controls.
+  // Once present on the base branch it follows the same shrink-only rule as size/unused.
+  if (!original.nativeControls) {
+    const seed = 'ffb0f5e9b7bfbf01073abf0b55ab9e1780296d70';
+    const tree = git('ls-tree', '-r', '--name-only', seed, '--', 'src/');
+    if (tree.status !== 0) throw new Error(`Could not list ${seed} source`);
+    const files = tree.stdout.trim().split('\n').filter((file) => /\.[jt]sx?$/.test(file));
+    original.nativeControls = summarizeNativeControls(ROOT, files, (file) => {
+      const source = git('show', `${seed}:${file}`);
+      if (source.status !== 0) throw new Error(`Could not read ${seed}:${file}`);
+      return tseslint.parser.parseForESLint(source.stdout, { jsx: /\.[jt]sx$/.test(file) }).ast;
+    });
+  }
+  return findRegressions(original, baseline);
 }
 
 // Unused exported TYPES are deliberately not checked: exporting the parameter or result type of a
@@ -78,7 +98,7 @@ function write(current) {
   writeFileSync(BASELINE, `${JSON.stringify(current, null, 2)}\n`);
 }
 
-const current = { size: await measureSize(), unused: measureUnused() };
+const current = { ...await measureSize(), unused: measureUnused() };
 
 if (!existsSync(BASELINE)) {
   if (!init) {
@@ -103,7 +123,7 @@ const regressions = findRegressions(baseline, current);
 const improvements = findImprovements(baseline, current);
 
 if (regressions.length) {
-  console.error('FAIL - new oversized, tangled, or unused code in src/:');
+  console.error('FAIL - new oversized, tangled, unused code or native controls in src/:');
   for (const line of regressions) console.error(`  ${line}`);
   console.error('\nSplit the function or file, simplify the logic, or delete the unused export/file.');
   console.error('Limits: scripts/check-code-health-lib.mjs. Existing debt is grandfathered in');
@@ -118,5 +138,5 @@ if (update) {
   if (improvements.length) {
     console.log(`Note: ${improvements.length} grandfathered entr${improvements.length === 1 ? 'y is' : 'ies are'} fixed; run with --update to lock that in.`);
   }
-  console.log('PASS - no new oversized, tangled, or unused code in src/.');
+  console.log('PASS - no new oversized, tangled, unused code or native controls in src/.');
 }

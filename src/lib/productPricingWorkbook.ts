@@ -448,9 +448,11 @@ function exportCents(text: string | null): bigint | null {
  * prices move with cost. Fill margin_driven only when the database would re-derive today's exact prices
  * from today's margins (round(cost / (1 - margin), 2), as _calculate_product_pricing does), so an
  * untouched row still previews as unchanged. Anything else stays blank, as before, for the admin to choose.
- * The export sends '' for a missing value.
+ * The export sends '' for a missing value. #2599 (Sol MED on #2540): also only when the database says each margin
+ * text is the stored margin (current_margins_exact); a response without that field leaves the mode blank.
  */
 export function exportedPricingMode(row: PricingWorkbookExportRow): 'margin_driven' | '' {
+  if (row.current_margins_exact !== true) return '';
   const cost = exportCents(row.current_cost);
   if (cost === null || cost <= 0n) return '';
   for (const tier of [1, 2, 3] as const) {

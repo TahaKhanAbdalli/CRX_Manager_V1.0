@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { buildInMemoryQuery, SERVER_ROW_CAP } from '../test-utils/inMemoryQuery';
 
@@ -572,6 +572,33 @@ describe('CustomerDetail stale whole-record save', () => {
     expect(screen.queryByText('Outstanding')).not.toBeInTheDocument();
   });
 
+  it('offers Opening balance… to an admin only (M14: record_opening_balance is admin only)', async () => {
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'customers') return customerQuery(() => original);
+      return query({ data: [], error: null });
+    });
+    mockRpc.mockImplementation((name: string) => {
+      if (name === 'get_ar_aging') return { eq: () => Promise.resolve({ data: [], error: null }) };
+      if (name === 'get_customer_ar_aging') return Promise.resolve({ data: [], error: null });
+      return Promise.resolve({ data: [], error: null });
+    });
+    renderDetail();
+    await screen.findByDisplayValue('Original Farm');
+    fireEvent.click(screen.getByRole('button', { name: 'Financials', expanded: false }));
+    expect(await screen.findByRole('button', { name: 'Opening balance…' })).toBeInTheDocument();
+    cleanup();
+    for (const role of ['sales_rep', 'office']) {
+      mockProfile.current = { id: `${role}-1`, role, full_name: role };
+      renderDetail();
+      await screen.findByDisplayValue('Original Farm');
+      fireEvent.click(screen.getByRole('button', { name: 'Financials', expanded: false }));
+      expect(await screen.findByText('Outstanding')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Opening balance…' })).not.toBeInTheDocument();
+      cleanup();
+    }
+    mockProfile.current = { id: 'admin-1', role: 'admin', full_name: 'Admin' };
+  });
+
   describe('a sales rep (X8: own customers by commission split)', () => {
     afterEach(() => { mockProfile.current = { id: 'admin-1', role: 'admin', full_name: 'Admin' }; });
 
@@ -612,6 +639,66 @@ describe('CustomerDetail stale whole-record save', () => {
       expect(screen.queryByText('Financials could not be loaded. Reload the page to try again.')).not.toBeInTheDocument();
       expect(screen.getByText('Outstanding').parentElement?.textContent).not.toContain('$');
       expect(screen.queryByText('Credit Utilization')).not.toBeInTheDocument();
+    });
+
+    // Mason, #3146, 8 Dec: a rep sees a customer's statement and running balance only for an own customer.
+    // A $250.00 prepay credit on file: prepay stays open to every rep (29 Nov rule).
+    function withPrepayCredit() {
+      mockFrom.mockImplementation((table: string) => {
+        if (table === 'customers') return customerQuery(() => original);
+        const q = query({ data: [], error: null });
+        if (table === 'prepay_credits') {
+          q.range = () => Promise.resolve({ data: [{ id: 'pc-1', bucket_label: 'Spring', original_amount_cents: 25000, balance_cents: 25000, source_reference: null, source_type: 'check', reference_number: null, created_at: '2026-12-01T12:00:00Z' }], error: null, count: 1 });
+        }
+        return q;
+      });
+    }
+
+    it("on another rep's customer hides Recent Transactions and does not read the statement; prepay still shows", async () => {
+      repFinancials({ data: null, error: { message: 'CUSTOMER_SCOPE_DENIED', code: 'P0001' } });
+      withPrepayCredit();
+
+      renderDetail();
+      await screen.findByDisplayValue('Original Farm');
+      fireEvent.click(screen.getByRole('button', { name: 'Financials', expanded: false }));
+      expect(await screen.findByText('Not shown')).toBeInTheDocument();
+      expect((await screen.findByText('Prepay Balance')).parentElement?.textContent).toContain('$250.00');
+      expect(screen.queryByText(/^Last 90 days/)).not.toBeInTheDocument();
+      expect(screen.queryByText('No transactions in the last 90 days.')).not.toBeInTheDocument();
+      expect(mockRpc).not.toHaveBeenCalledWith('get_customer_statement', expect.anything(), expect.anything());
+      expect(mockRpc).not.toHaveBeenCalledWith('get_customer_statement', expect.anything());
+    });
+
+    it('a statement refused after the aging read (split changed) hides it like an off-split customer; prepay still loads', async () => {
+      repFinancials({ data: [{ customer_id: 'customer-1', farm_name: 'Original Farm', current_amount: 1000, days_30: 250, days_60: 0, days_90: 0, over_90: 0, total_outstanding: 1250, prepay_balance_cents: 0, open_credit_cents: 0, unavailable_reason: null }], error: null });
+      withPrepayCredit();
+      const base = mockRpc.getMockImplementation()!;
+      mockRpc.mockImplementation((name: string, ...rest: unknown[]) => (name === 'get_customer_statement'
+        ? { range: () => Promise.resolve({ data: null, error: { message: 'CUSTOMER_SCOPE_DENIED', code: 'P0001' }, count: null }) }
+        : base(name, ...rest)));
+
+      renderDetail();
+      await screen.findByDisplayValue('Original Farm');
+      fireEvent.click(screen.getByRole('button', { name: 'Financials', expanded: false }));
+      expect(await screen.findByText('Not shown')).toBeInTheDocument();
+      expect((await screen.findByText('Prepay Balance')).parentElement?.textContent).toContain('$250.00');
+      expect(screen.queryByText(/^Last 90 days/)).not.toBeInTheDocument();
+      expect(screen.queryByText('$1,250.00')).not.toBeInTheDocument();
+      expect(screen.queryByText('Financials could not be loaded. Reload the page to try again.')).not.toBeInTheDocument();
+    });
+
+    it("on an own customer reads the statement and shows Recent Transactions", async () => {
+      repFinancials({ data: [{ customer_id: 'customer-1', farm_name: 'Original Farm', current_amount: 1000, days_30: 250, days_60: 0, days_90: 0, over_90: 0, total_outstanding: 1250, prepay_balance_cents: 0, open_credit_cents: 0, unavailable_reason: null }], error: null });
+      const base = mockRpc.getMockImplementation()!;
+      mockRpc.mockImplementation((name: string, ...rest: unknown[]) => (name === 'get_customer_statement'
+        ? { range: () => Promise.resolve({ data: [], error: null, count: 0 }) }
+        : base(name, ...rest)));
+
+      renderDetail();
+      await screen.findByDisplayValue('Original Farm');
+      fireEvent.click(screen.getByRole('button', { name: 'Financials', expanded: false }));
+      expect(await screen.findByText('No transactions in the last 90 days.')).toBeInTheDocument();
+      expect(mockRpc).toHaveBeenCalledWith('get_customer_statement', expect.objectContaining({ p_customer_id: 'customer-1' }), expect.anything());
     });
 
     it('still says the financials could not be loaded when the read fails for another reason', async () => {

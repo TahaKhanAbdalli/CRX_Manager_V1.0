@@ -248,8 +248,8 @@ test('reserves both proof routes from the normal app rewrite and policy', () => 
   const googleAccess = ' https://tile.googleapis.com https://places.googleapis.com';
   assert.ok(policyOf(staging).includes("connect-src 'self'" + googleAccess));
   assert.equal(policyOf(staging).replace(googleAccess, ''), policyOf(other));
-  assert.ok(!policyOf(other).includes('://tile.googleapis.com'));
-  assert.ok(!policyOf(other).includes('://places.googleapis.com'));
+  assert.doesNotMatch(policyOf(other), /tile\.googleapis\.com/);
+  assert.doesNotMatch(policyOf(other), /places\.googleapis\.com/);
 });
 
 function startBrowserProbe(fetch, Image) {
@@ -287,7 +287,7 @@ test('reports safe reasons and omits credential-bearing provider details', async
   assert.equal(evidence.status, 403);
   assert.deepEqual(evidence.reasons, ['PERMISSION_DENIED', 'keyInvalid']);
   assert.ok(!probe.status.textContent.includes(staticKey));
-  assert.ok(!probe.status.textContent.includes('googleapis.com'));
+  assert.doesNotMatch(probe.status.textContent, /googleapis\.com/);
   providerResponse = new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } });
   await probe.click('static');
   assert.equal(JSON.parse(probe.status.textContent).state, 'unexpected response type');

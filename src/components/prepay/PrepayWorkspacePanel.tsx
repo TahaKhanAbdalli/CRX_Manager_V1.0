@@ -24,7 +24,8 @@ import { runCriticalAction } from '../../lib/criticalAction';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { getIdempotencyBindingRejection } from '../../lib/idempotency';
 import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../../lib/parseCents';
-import { localToday } from '../../lib/dateUtils';
+import { localToday, todayInBusinessTz } from '../../lib/dateUtils';
+import { earlyPayMissedText, prepayFullCents } from '../../lib/earlyPay';
 import { formatCents as fmt } from '../../lib/money';
 import { fetchAllRows, pageWithList } from '../../lib/pagedRead';
 import { Sentry } from '../../lib/sentry';
@@ -43,8 +44,10 @@ interface PrepayBucket {
 interface UnpaidInvoice {
   id: string;
   invoice_number: string;
+  invoice_type?: string;
   total_amount_cents: number;
   balance_cents: number;
+  discount_earned_cents?: number | null;
   due_date: string | null;
   created_at: string;
 }
@@ -55,6 +58,40 @@ interface PendingAllocation {
   amount_cents: number;
 }
 
+
+type EarlyPayOffers = Record<string, { offerCents: number; discountDate: string }>;
+
+// M5 (Mason's review MED 4): "Full" pays an invoice with an open early-pay offer in full WITH its discount. Only
+// offers the database still says can be earned; a failed read leaves Full as it was (the whole rest).
+async function readEarlyPayOffers(loaded: UnpaidInvoice[]): Promise<EarlyPayOffers> {
+  const offers: EarlyPayOffers = {};
+  const offered = loaded.filter((i) => i.invoice_type === 'chemical_sale' && (i.discount_earned_cents ?? 0) > 0).map((i) => i.id);
+  for (let i = 0; i < offered.length; i += 500) {
+    const { data: ep, error: epError } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: offered.slice(i, i + 500) });
+    let rows: Array<{ invoice_id: string; offer_cents: number; discount_date: string | null; taken_cents: number; blocked: string | null }> | null = null;
+    if (!epError) { try { rows = assertRpcResult(ep, 'get_invoice_early_pay'); } catch { rows = null; } }
+    for (const r of Array.isArray(rows) ? rows : []) {
+      if (r.offer_cents > 0 && r.discount_date && r.taken_cents === 0 && !r.blocked) offers[r.invoice_id] = { offerCents: r.offer_cents, discountDate: r.discount_date };
+    }
+  }
+  return offers;
+}
+
+// S4 (Taha 2026-12-08, warn): an apply that pays an invoice down to its open offer saves even if the offer was
+// withdrawn or can no longer be earned before the save; say what is still owed. A failed read only skips the warning.
+async function warnMissedDiscounts(expected: Map<string, { offerCents: number; number: string }>,
+  warn: (text: string) => void): Promise<void> {
+  if (expected.size === 0) return;
+  const { data, error } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: [...expected.keys()].slice(0, 500) });
+  if (error) return;
+  let rows: Array<{ invoice_id: string; offer_cents: number; taken_cents: number; blocked: string | null; discount_date: string | null }>;
+  try { rows = assertRpcResult(data, 'get_invoice_early_pay'); } catch { return; }
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const want = expected.get(r.invoice_id);
+    const text = want ? earlyPayMissedText(r, want.offerCents) : null;
+    if (want && text) warn(`${want.number}: ${text}`);
+  }
+}
 
 export default function PrepayWorkspacePanel() {
   const { profile } = useAuth();
@@ -80,6 +117,8 @@ export default function PrepayWorkspacePanel() {
   const [customersAttempt, setCustomersAttempt] = useState(0);
   const [buckets, setBuckets] = useState<PrepayBucket[]>([]);
   const [invoices, setInvoices] = useState<UnpaidInvoice[]>([]);
+  // M5: open early-pay offers that a prepay applied today can still take (get_invoice_early_pay), by invoice id.
+  const [earlyPayOffers, setEarlyPayOffers] = useState<EarlyPayOffers>({});
   const [pendingAllocations, setPendingAllocations] = useState<PendingAllocation[]>([]);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -145,7 +184,7 @@ export default function PrepayWorkspacePanel() {
         .range(from, to))),
       fetchAllRows((from, to) => pageWithList(supabase
         .from('invoices')
-        .select('id, invoice_number, total_amount_cents, balance_cents, due_date, created_at', { count: 'exact' })
+        .select('id, invoice_number, invoice_type, total_amount_cents, balance_cents, discount_earned_cents, due_date, created_at', { count: 'exact' })
         .eq('customer_id', selectedCustomerId)
         // 'overdue' too: the daily cron (06:00 UTC) flips past-due posted invoices to 'overdue', and
         // apply_prepay_to_invoice accepts both (same fix as PaymentAllocation, U1 #41).
@@ -163,8 +202,12 @@ export default function PrepayWorkspacePanel() {
     if (invoicesRes.error) toast('error', 'Failed to load invoices');
     // A failed read clears BOTH lists: applying credits against half a picture is unsafe.
     const failed = Boolean(bucketsRes.error || invoicesRes.error || !bucketsRes.data || !invoicesRes.data);
+    const loaded = failed ? [] : ((invoicesRes.data ?? []) as UnpaidInvoice[]);
+    const offers = await readEarlyPayOffers(loaded);
+    if (seq !== loadSeq.current) return;
+    setEarlyPayOffers(offers);
     setBuckets(failed ? [] : (bucketsRes.data ?? []));
-    setInvoices(failed ? [] : ((invoicesRes.data ?? []) as UnpaidInvoice[]));
+    setInvoices(loaded);
     setLoadFailed(failed);
     setLoading(false);
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -243,13 +286,19 @@ export default function PrepayWorkspacePanel() {
     const bucketRemaining = applyBucket.balance_cents - pendingByBucket(applyBucket.id);
     const inv = invoices.find((i) => i.id === invoiceId);
     if (!inv) return;
-    const invRemaining = inv.balance_cents - pendingByInvoice(inv.id);
-    const max = Math.min(bucketRemaining, invRemaining);
-    setApplyAmounts((prev) => ({ ...prev, [invoiceId]: (max / 100).toFixed(2) }));
+    const full = prepayFullCents({ balanceCents: inv.balance_cents, pendingCents: pendingByInvoice(inv.id), bucketCents: bucketRemaining },
+      earlyPayOffers[inv.id] ?? null, todayInBusinessTz());
+    setApplyAmounts((prev) => ({ ...prev, [invoiceId]: (full.cents / 100).toFixed(2) }));
   };
 
   const handleSave = async () => {
     if (!pendingAllocations.length) return;
+    // The invoices this batch pays down to exactly their open early-pay offer (Full with the discount).
+    const discountFills = new Map(invoices.flatMap((inv) => {
+      const offer = earlyPayOffers[inv.id];
+      return offer && pendingByInvoice(inv.id) === inv.balance_cents - offer.offerCents
+        ? [[inv.id, { offerCents: offer.offerCents, number: inv.invoice_number }] as const] : [];
+    }));
     await runCriticalAction({
       action: async () => {
         const key = batchApplyIdem.getKey();
@@ -278,6 +327,7 @@ export default function PrepayWorkspacePanel() {
         const result = assertRpcResult<{ applied_count: number; total_applied_cents: number }>(data, 'batch_apply_prepayments');
         batchApplyIdem.resetKey();
         toast('success', `Applied ${fmt(result.total_applied_cents)} across ${result.applied_count} allocation(s)`);
+        void warnMissedDiscounts(discountFills, (text) => toast('warning', text));
         setPendingAllocations([]);
         fetchData();
       },
@@ -522,6 +572,11 @@ export default function PrepayWorkspacePanel() {
                         Remaining: {fmt(invRemaining)}
                         {inv.due_date && inv.due_date < today && <span className="text-red-600 ml-1">(overdue)</span>}
                       </p>
+                      {earlyPayOffers[inv.id] && todayInBusinessTz() <= earlyPayOffers[inv.id].discountDate && (
+                        <p className="text-xs text-emerald-800">
+                          Full takes the {fmt(earlyPayOffers[inv.id].offerCents)} early-pay discount (pays {fmt(Math.max(invRemaining - earlyPayOffers[inv.id].offerCents, 0))}).
+                        </p>
+                      )}
                     </div>
                     <div className="flex items-center gap-2">
                       <Input

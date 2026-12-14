@@ -56,6 +56,13 @@ function stageText(name, text) {
 }
 function wait(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
 function ready() {
+  // The image first runs a temporary server for its init scripts, which answers pg_isready and is then shut down
+  // (about 12 s on a loaded machine): wait for its "init process complete" line, then for the real server.
+  for (let i = 0; i < 240; i += 1) {
+    const logs = docker(['logs', NAME], { allowFailure: true });
+    if (/PostgreSQL init process complete/.test(`${logs.stdout}${logs.stderr}`)) break;
+    wait(500);
+  }
   for (let i = 0; i < 120; i += 1) {
     if (docker(['exec', NAME, 'pg_isready', '-U', 'postgres'], { allowFailure: true }).status === 0) return;
     wait(500);

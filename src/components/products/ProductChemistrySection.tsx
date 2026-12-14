@@ -7,6 +7,7 @@ import { fetchIngredientWorklist, fetchParentChemistry, fetchParentModeGroups, p
 import IngredientReviewModal from './IngredientReviewModal';
 import ChemistryEntryModal from './ChemistryEntryModal';
 import ChemistryCorrectionModal from './ChemistryCorrectionModal';
+import LabelCorrectionModal from './LabelCorrectionModal';
 import ChemistryActiveCosts from './ChemistryActiveCosts';
 import EpaLookupPanel from './EpaLookupPanel';
 import IngredientGroupsModal from './IngredientGroupsModal';
@@ -14,7 +15,7 @@ import { ChemistryLists, GroupsSummary, PendingSavesNotice } from './ChemistryPa
 import { errorOf, type ReplacePrefill, type SaveOutcome } from './chemistryFormHelpers';
 import type { ParentChemistry, ParentModeGroups } from '../../types';
 
-type FormRequest = { kind: 'entry' } | { kind: 'correct'; parentId: string; prefill: ReplacePrefill | null } | { kind: 'review' }
+type FormRequest = { kind: 'entry' } | { kind: 'correct'; parentId: string; prefill: ReplacePrefill | null } | { kind: 'review' } | { kind: 'label' }
   | { kind: 'groups'; ingredientId: string; ingredientName: string; acidName: string | null };
 type OpenForm = (FormRequest & { token: number }) | null;
 /** The groups read, or why it is not shown: it failed, or it kept disagreeing with the chemistry read. */
@@ -48,6 +49,9 @@ function ChemistryActions({ chem, parentId, locked, waiting, open }: {
     <div className="flex flex-wrap justify-end gap-2">
       {!gated && chem.is_active && <Button size="sm" variant="secondary" disabled={locked} onClick={() => open({ kind: 'entry' })}>Add</Button>}
       {recorded && <Button size="sm" variant="secondary" disabled={locked} onClick={() => open({ kind: 'correct', parentId, prefill: null })}>Correct</Button>}
+      {gated && chem.is_active && chem.chemistry.ingredients.length > 0 && (
+        <Button size="sm" variant="secondary" disabled={locked} onClick={() => open({ kind: 'label' })}>Correct from label</Button>
+      )}
       <Button size="sm" variant="secondary" disabled={locked} onClick={() => open({ kind: 'review' })}>
         Review ingredients{waiting ? ` (${waiting} waiting)` : ''}
       </Button>
@@ -84,6 +88,9 @@ function ChemistryForms({ form, chem, profileId, onClose, onFinished, onReviewCl
   if (form.kind === 'groups') {
     return <IngredientGroupsModal key={form.token} ingredientId={form.ingredientId} ingredientName={form.ingredientName} acidName={form.acidName}
       profileId={profileId} onClose={onClose} onSaved={() => onFinished('saved')} />;
+  }
+  if (form.kind === 'label') {
+    return chem ? <LabelCorrectionModal key={form.token} parentId={chem.parent_id} profileId={profileId} onClose={onClose} onFinished={onFinished} /> : null;
   }
   if (form.kind === 'correct') {
     return <ChemistryCorrectionModal key={form.token} parentId={form.parentId} prefill={form.prefill} profileId={profileId} onClose={onClose} onFinished={onFinished} />;

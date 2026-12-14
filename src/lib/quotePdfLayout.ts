@@ -30,3 +30,10 @@ export const QUOTE_LOGO_SMALL_WIDTH = 64;
 export const QUOTE_NUMBER_COLUMNS = new Set(['sug_rate', 'actual_rate', 'acres', 'qty']);
 
 export const QUOTE_TOTALS_WIDTH = 210;
+
+/** F7 (PR 10, Mason 2026-12-13): the Per Acre layout, built in code; the chosen layout is never saved. */
+export const PER_ACRE_LAYOUT = {
+  id: 'per-acre',
+  template_name: 'Per Acre',
+  columns: ['product', 'actual_rate', 'acres', 'price_per_acre', 'total_price'],
+} as const;

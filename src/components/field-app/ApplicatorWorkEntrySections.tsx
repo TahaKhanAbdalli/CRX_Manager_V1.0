@@ -154,10 +154,11 @@ export function EntryProblemNotice({ message }: { message: string | null }) {
   return message ? <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{message}</p> : null;
 }
 
-export function WorkEntrySaveAction({ canSave, saving, crewAnswered, onSave }: {
+export function WorkEntrySaveAction({ canSave, saving, hint, onSave }: {
   canSave: boolean;
   saving: boolean;
-  crewAnswered: boolean;
+  /** The first answer still missing, top to bottom. */
+  hint: string | null;
   onSave: () => void;
 }) {
   return (
@@ -168,12 +169,29 @@ export function WorkEntrySaveAction({ canSave, saving, crewAnswered, onSave }: {
         loading={saving}
         disabled={!canSave}
         onClick={onSave}
+        aria-describedby={!canSave && !saving && hint ? 'save-hint' : undefined}
       >Save work entry</Button>
-      {!canSave && !saving && <p className="mt-1 text-center text-xs text-secondary">
-        {crewAnswered
-          ? 'Choose a load, its acres, and how the tank finished to save. A paused field needs its acres left, and gallons left needs the gallons.'
-          : 'Select a crew member or check No ground crew on this pass.'}
-      </p>}
+      {!canSave && !saving && hint && <p id="save-hint" className="mt-1 text-center text-sm text-secondary">{hint}</p>}
+    </div>
+  );
+}
+
+export function RestoredDraftNotice({ onDiscard }: { onDiscard: () => void }) {
+  return (
+    <div role="status" className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+      <p className="text-sm text-amber-800">Your unsaved entry for this field was kept. Check it, then save. Ticked confirmations need ticking again.</p>
+      <Button variant="secondary" className="min-h-11 shrink-0" onClick={onDiscard}>Discard</Button>
+    </div>
+  );
+}
+
+/** What a kept entry could not bring back as it was, and why. */
+export function KeptEntryChanges({ timesCleared, tankCorrected }: { timesCleared: boolean; tankCorrected: boolean }) {
+  if (!timesCleared && !tankCorrected) return null;
+  return (
+    <div role="status" className="space-y-1 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+      {timesCleared && <p>This phone's time zone changed since the entry was kept, so the typed times were cleared. Enter them again.</p>}
+      {tankCorrected && <p>The mixer corrected this tank since the entry was kept. Pick the tank and its finish again; the acres were kept.</p>}
     </div>
   );
 }

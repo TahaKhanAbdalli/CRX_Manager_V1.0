@@ -6,7 +6,7 @@
  * Sprint 16: Unified Payment Allocation
  * AR Single Source of Truth: This is now the sole payment entry point.
  */
-import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
+import { Fragment, useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
   DollarSign,
@@ -16,6 +16,7 @@ import {
   AlertTriangle,
   ChevronRight,
   ListChecks,
+  Tag,
 } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
@@ -54,6 +55,8 @@ import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents'
 import { formatCents as fmt } from '../lib/money';
 import type { DuplicatePayment, PaymentAllocationEntry, PaymentAllocationResult, InvoiceType } from '../types';
 import { toSentryError } from '../lib/sentryError';
+import EarlyPayLine from '../components/invoices/EarlyPayLine';
+import { earlyPayLine, earlyPayMatch, earlyPayMissedText, earlyPayTotal, formatEarlyPayDate, type EarlyPayRowInput } from '../lib/earlyPay';
 
 /* ─── Helpers ──────────────────────────────────────────────────────────── */
 
@@ -214,6 +217,17 @@ export default function PaymentAllocation() {
   // Submission
   const [submitting, setSubmitting] = useState(false);
   const [lastResult, setLastResult] = useState<PaymentAllocationResult | null>(null);
+  // M5: the early-pay discounts the saved check took (read back from the database), for the success card.
+  const [discountsTaken, setDiscountsTaken] = useState<Array<{ number: string; cents: number }>>([]);
+  // S4 (Taha 2026-12-08): a filled discount the database did not take (offer withdrawn before the save): what is owed.
+  const [discountsMissed, setDiscountsMissed] = useState<Array<{ number: string; text: string }>>([]);
+  // Fill / Undo move the focus to the line's other button: the payment box can be off-screen in the table.
+  const earlyPayFocus = useRef<string | null>(null);
+  // Per invoice, what its Fill replaced (that row, and for "Fill <invoice>" from the match hint the rows it cleared),
+  // so Undo on one invoice puts back only what its own Fill changed (Sol H5).
+  const earlyPayPrior = useRef(new Map<string, Map<string, number>>());
+  // Only the newest saved check's discount read may set the success card.
+  const discountReadSeq = useRef(0);
 
   // A refused edited retry: stays on screen until the next attempt, a toast is too short for it.
   const [retryRefused, setRetryRefused] = useState(false);
@@ -253,7 +267,7 @@ export default function PaymentAllocation() {
     // customer's first 200 before (2026-10-20 Goal 4 part 2).
     const { data, error } = await fetchAllRows((from, to) => pageWithList(supabase
       .from('invoices')
-      .select('id, invoice_number, invoice_date, due_date, invoice_type, total_amount_cents, balance_cents', { count: 'exact' })
+      .select('id, invoice_number, invoice_date, due_date, invoice_type, total_amount_cents, balance_cents, discount_earned_cents, discount_date', { count: 'exact' })
       .eq('customer_id', customerId)
       // U1 (#41): include 'overdue' — the 6am cron flips past-due posted invoices to
       // 'overdue', which made exactly the invoices checks arrive for vanish from this
@@ -276,7 +290,7 @@ export default function PaymentAllocation() {
     }
     setInvoicesFailed(false);
 
-    const mapped = (data as Array<{ id: string; invoice_number: string; invoice_date: string; due_date: string | null; invoice_type: string; total_amount_cents: number; balance_cents: number }>).map((inv): PaymentAllocationEntry => ({
+    const mapped = (data as Array<{ id: string; invoice_number: string; invoice_date: string; due_date: string | null; invoice_type: string; total_amount_cents: number; balance_cents: number; discount_earned_cents: number | null; discount_date: string | null }>).map((inv): PaymentAllocationEntry => ({
       invoice_id: inv.id,
       invoice_number: inv.invoice_number,
       invoice_date: inv.invoice_date,
@@ -286,7 +300,31 @@ export default function PaymentAllocation() {
       balance_cents: inv.balance_cents,
       days_aged: daysBetween(inv.invoice_date, today),
       allocated_cents: 0,
+      discount_earned_cents: inv.discount_earned_cents ?? 0,
+      discount_date: inv.discount_date,
     }));
+
+    // M5: what the database says about each offer (an earlier late payment, a write-off, a discount already taken), so
+    // the screen never promises a discount the rule will refuse (Sol r1). Read in pages of 500. Before the migration
+    // the read does not exist; on any failed read no early-pay line shows (the database still decides).
+    const offered = mapped.filter((inv) => inv.invoice_type === 'chemical_sale' && (inv.discount_earned_cents ?? 0) > 0);
+    for (let i = 0; i < offered.length; i += 500) {
+      const ids = offered.slice(i, i + 500).map((inv) => inv.invoice_id);
+      const { data: epData, error: epError } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: ids });
+      if (seq !== invoiceLoadSeq.current) return;
+      let rows: Array<{ invoice_id: string; offer_cents: number; discount_date: string | null; blocked: string | null; taken_cents: number }> | null = null;
+      if (!epError) { try { rows = assertRpcResult(epData, 'get_invoice_early_pay'); } catch { rows = null; } }
+      for (const inv of mapped) {
+        if (!ids.includes(inv.invoice_id)) continue;
+        const ep = Array.isArray(rows) ? rows.find((row) => row.invoice_id === inv.invoice_id) : undefined;
+        if (!ep) { inv.discount_earned_cents = 0; continue; }
+        // The read's offer and date, not the list's: an admin may have changed the offer between the two (Sol H4).
+        inv.discount_earned_cents = ep.offer_cents;
+        inv.discount_date = ep.discount_date;
+        inv.early_pay_blocked = ep.blocked;
+        inv.early_pay_taken_cents = ep.taken_cents;
+      }
+    }
 
     const prev = invoicesRef.current;
     const unchanged = prev.length === mapped.length
@@ -454,6 +492,55 @@ export default function PaymentAllocation() {
   const paymentDateError = paymentDateProblem(paymentDate, businessToday);
   const isCheck = paymentMethod === 'check';
 
+  // M5: what each invoice's early-pay offer will do with what is allocated now (judged by the payment date).
+  const earlyPayRows = invoices.map((inv): EarlyPayRowInput & { id: string; number: string } => ({
+    id: inv.invoice_id,
+    number: inv.invoice_number,
+    invoiceType: inv.invoice_type,
+    balanceCents: inv.balance_cents,
+    offerCents: inv.discount_earned_cents ?? 0,
+    discountDate: inv.discount_date ?? null,
+    paymentDate: paymentDate ?? businessToday,
+    allocatedCents: inv.allocated_cents,
+    blocked: inv.early_pay_blocked ?? null,
+    takenCents: inv.early_pay_taken_cents ?? 0,
+  }));
+  const earlyPayLines = new Map(earlyPayRows.map((r) => [r.id, earlyPayLine({ ...r, unallocatedCents: checkCents - totalAllocated })]));
+  const earlyPayDiscountCents = earlyPayTotal(earlyPayRows);
+  const earlyPayCheckMatch = checkCents > 0 ? earlyPayMatch(checkCents, earlyPayRows) : null;
+  // One polite announcement when a discount will be taken or has ended (the rows themselves are not live regions).
+  const earlyPayStatus = earlyPayRows.flatMap((r) => {
+    const line = earlyPayLines.get(r.id);
+    if (line?.kind === 'filled') return [`${r.number}: early-pay discount ${fmt(line.offerCents)} will be taken.`];
+    if (line?.kind === 'ended') return [`${r.number}: early-pay discount ended (payment date ${formatEarlyPayDate(line.paymentDate)}).`];
+    return [];
+  }).join(' ');
+  // only: the check goes to this invoice alone (the "check matches" hint). Undo puts back what Fill replaced.
+  const fillEarlyPay = (invoiceId: string, cents: number, only = false) => {
+    earlyPayFocus.current = invoiceId;
+    earlyPayPrior.current.set(invoiceId, new Map(invoices
+      .filter((inv) => inv.invoice_id === invoiceId || (only && inv.allocated_cents !== 0))
+      .map((inv) => [inv.invoice_id, inv.allocated_cents])));
+    setInvoices((prev) => prev.map((inv) => (inv.invoice_id === invoiceId ? { ...inv, allocated_cents: cents }
+      : only ? { ...inv, allocated_cents: 0 } : inv)));
+  };
+  const undoEarlyPay = (invoiceId: string) => {
+    const prior = earlyPayPrior.current.get(invoiceId) ?? new Map([[invoiceId, 0]]);
+    earlyPayPrior.current.delete(invoiceId);
+    // A row the Fill cleared is put back only if it is still clear (a later edit to it stays).
+    setInvoices((prev) => prev.map((inv) => (!prior.has(inv.invoice_id) ? inv
+      : inv.invoice_id === invoiceId || inv.allocated_cents === 0 ? { ...inv, allocated_cents: prior.get(inv.invoice_id) ?? 0 } : inv)));
+    // Undo can land on a line with no button (a part payment): then nothing waits to take the focus (Mason LOW 11).
+    const restored = prior.get(invoiceId) ?? 0;
+    earlyPayFocus.current = restored === 0 ? invoiceId : null;
+  };
+  const focusEarlyPayButton = (invoiceId: string) => (el: HTMLButtonElement | null) => {
+    if (el && earlyPayFocus.current === invoiceId) {
+      earlyPayFocus.current = null;
+      el.focus();
+    }
+  };
+
   // Typed payment details not yet saved: leaving the page (a link, Back, closing the tab) asks first.
   const hasUnsavedPayment = !lastResult
     && (checkAmountInput.trim() !== '' || hasAllocations || referenceNumber.trim() !== '' || notes.trim() !== ''
@@ -583,6 +670,10 @@ export default function PaymentAllocation() {
       allocatePaymentIdem.resetKey();
       saveUnresolvedRef.current = false;
       setLastResult(result);
+      void readDiscountsTaken(payment.allocations.map((a) => a.invoice_id), new Map(earlyPayRows.flatMap((r) => {
+        const line = earlyPayLines.get(r.id);
+        return line?.kind === 'filled' ? [[r.id, line.offerCents] as const] : [];
+      })));
 
       const parts = [`Applied ${fmt(result.total_allocated_cents)} to ${result.invoices_paid} invoice(s)`];
       if (result.prepay_created_cents > 0) {
@@ -613,6 +704,30 @@ export default function PaymentAllocation() {
       else toast('error', rpcAuthErrorMessage(err) ?? sanitizeError(err));
     }
     setSubmitting(false);
+  };
+
+  // M5: which of the paid invoices took their early-pay discount (the database decides; a failed read only drops
+  // the phrase from the success card).
+  // Only the invoices this check was filled to take a discount on (Sol r1: not a discount an earlier check earned).
+  const readDiscountsTaken = async (invoiceIds: string[], filled: Map<string, number>) => {
+    const seq = ++discountReadSeq.current;
+    setDiscountsTaken([]);
+    setDiscountsMissed([]);
+    const offered = invoices.filter((inv) => invoiceIds.includes(inv.invoice_id) && filled.has(inv.invoice_id)).slice(0, 500);
+    if (offered.length === 0) return;
+    const { data, error } = await supabase.rpc('get_invoice_early_pay', { p_invoice_ids: offered.map((inv) => inv.invoice_id) });
+    if (error || !mountedRef.current || seq !== discountReadSeq.current) return;
+    let rows: Array<{ invoice_id: string; offer_cents: number; taken_cents: number; blocked: string | null; discount_date: string | null }>;
+    try { rows = assertRpcResult(data, 'get_invoice_early_pay'); } catch { return; }
+    if (!Array.isArray(rows)) return;
+    const numberOf = (id: string) => offered.find((inv) => inv.invoice_id === id)?.invoice_number ?? '';
+    setDiscountsMissed(rows.flatMap((d) => {
+      const text = earlyPayMissedText(d, filled.get(d.invoice_id) ?? 0);
+      return text ? [{ number: numberOf(d.invoice_id), text }] : [];
+    }));
+    setDiscountsTaken(rows
+      .filter((d) => d.taken_cents > 0)
+      .map((d) => ({ number: offered.find((inv) => inv.invoice_id === d.invoice_id)?.invoice_number ?? '', cents: d.taken_cents })));
   };
 
   /* ── Post-success actions ──────────────────────────────────────────── */
@@ -674,7 +789,13 @@ export default function PaymentAllocation() {
                 {lastResult.prepay_created_cents > 0 && (
                   <> &middot; {fmt(lastResult.prepay_created_cents)} added as prepay credit</>
                 )}
+                {discountsTaken.map((d) => (
+                  <span key={d.number} className="font-semibold text-emerald-800"> &middot; early-pay discount {fmt(d.cents)} taken on {d.number}</span>
+                ))}
               </p>
+              {discountsMissed.map((d) => (
+                <p key={d.number} role="status" className="text-sm font-medium text-amber-800 mt-1">{d.number}: {d.text}</p>
+              ))}
               <div className="flex gap-2 mt-3">
                 <Button size="sm" variant="primary" onClick={handleNextCheck} icon={<ChevronRight className="w-3 h-3" />}>
                   Next Check (Same Customer)
@@ -907,6 +1028,22 @@ export default function PaymentAllocation() {
                   </div>
                 </div>
 
+                {earlyPayCheckMatch && !loadingInvoices && (
+                  <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-5 text-secondary">
+                    <span className="flex min-w-0 flex-[1_1_16rem] items-start gap-1.5">
+                      <Tag aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-crx-green" />
+                      <span>
+                        This check matches <span className="font-semibold text-nav-dark">{earlyPayCheckMatch.number}</span> with its early-pay discount.
+                        {invoices.some((inv) => inv.invoice_id !== earlyPayCheckMatch.id && inv.allocated_cents > 0) && ' It is allocated to other invoices now.'}
+                      </span>
+                    </span>
+                    <Button variant="secondary" size="sm" showChevron={false} className="min-h-11 shrink-0 md:min-h-0" disabled={submitting}
+                      onClick={() => fillEarlyPay(earlyPayCheckMatch.id, earlyPayCheckMatch.fillCents, true)}>
+                      Fill {earlyPayCheckMatch.number}
+                    </Button>
+                  </div>
+                )}
+                <p className="sr-only" role="status">{earlyPayStatus}</p>
                 {loadingInvoices ? (
                   <div className="flex items-center justify-center py-12">
                     <div className="w-6 h-6 border-3 border-crx-green border-t-transparent rounded-full animate-spin" />
@@ -923,7 +1060,8 @@ export default function PaymentAllocation() {
                     No open invoices for this customer
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
+                  // A size container: the early-pay line stays in view at the card's width while the table scrolls.
+                  <div className="@container overflow-x-auto">
                     <table className="w-full text-sm">
                       <thead>
                         <tr className="border-b border-gray-100">
@@ -939,9 +1077,15 @@ export default function PaymentAllocation() {
                       <tbody>
                         {invoices.map((inv) => {
                           const overAllocated = inv.allocated_cents > inv.balance_cents;
+                          const earlyPay = earlyPayLines.get(inv.invoice_id) ?? { kind: 'none' as const };
+                          const lineId = `early-pay-${inv.invoice_id}`;
                           return (
-                            <tr key={inv.invoice_id} className="border-b border-gray-50 hover:bg-gray-25">
-                              <td className="py-2.5 px-3 font-medium text-nav-dark">{inv.invoice_number}</td>
+                            <Fragment key={inv.invoice_id}>
+                            <tr className={`${earlyPay.kind === 'none' ? 'border-b border-gray-50' : ''} hover:bg-gray-25`}>
+                              <td className="py-2.5 px-3 font-medium text-nav-dark">
+                                {inv.invoice_number}
+                                {inv.invoice_type === 'opening_balance' && <span className="block text-xs font-normal text-secondary">Opening balance</span>}
+                              </td>
                               <td className="py-2.5 px-3 text-secondary">{new Date(inv.invoice_date + 'T00:00:00').toLocaleDateString()}</td>
                               <td className="py-2.5 px-3 text-secondary">
                                 {inv.due_date ? new Date(inv.due_date + 'T00:00:00').toLocaleDateString() : '—'}
@@ -957,6 +1101,8 @@ export default function PaymentAllocation() {
                                 <div className="relative inline-block">
                                   <span className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400 text-xs">$</span>
                                   <input
+                                    aria-label={`Allocate to ${inv.invoice_number}`}
+                                    aria-describedby={earlyPay.kind === 'none' ? undefined : lineId}
                                     type="text"
                                     value={inv.allocated_cents > 0 ? toDollarDisplay(inv.allocated_cents) : ''}
                                     placeholder="0.00"
@@ -982,6 +1128,24 @@ export default function PaymentAllocation() {
                                 )}
                               </td>
                             </tr>
+                            {earlyPay.kind !== 'none' && (
+                              <tr className="border-b border-gray-50">
+                                <td colSpan={7} className="px-3 pb-3 pt-0">
+                                  <div className="sticky left-3 w-[calc(100cqw-24px)]">
+                                    <EarlyPayLine
+                                      ref={focusEarlyPayButton(inv.invoice_id)}
+                                      id={lineId}
+                                      state={earlyPay}
+                                      invoiceNumber={inv.invoice_number}
+                                      disabled={submitting}
+                                      onFill={(cents) => fillEarlyPay(inv.invoice_id, cents)}
+                                      onUndo={() => undoEarlyPay(inv.invoice_id)}
+                                    />
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                            </Fragment>
                           );
                         })}
                       </tbody>
@@ -1004,7 +1168,7 @@ export default function PaymentAllocation() {
               className="sticky bottom-[calc(3.5rem+env(safe-area-inset-bottom))] md:bottom-0 z-20 shadow-lg"
             >
               <div className="flex items-center justify-between flex-wrap gap-4">
-                <div className="flex gap-6 text-sm">
+                <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
                   <div>
                     <span className="text-secondary">Check Total:</span>{' '}
                     <span className="font-semibold text-nav-dark">{fmt(checkCents)}</span>
@@ -1029,6 +1193,12 @@ export default function PaymentAllocation() {
                       {remaining < 0 && ' over-allocated!'}
                     </span>
                   </div>
+                  {earlyPayDiscountCents > 0 && (
+                    <div className="text-emerald-800">
+                      <span className="hidden sm:inline">Early-pay discount</span><span className="sm:hidden">Discount</span>:{' '}
+                      <span className="font-semibold">{fmt(earlyPayDiscountCents)}</span>
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   {remaining > 0 && (

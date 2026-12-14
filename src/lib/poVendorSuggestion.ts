@@ -1,7 +1,6 @@
+import type { CostSuggestion } from '../types';
 import { listProductVendors } from './productVendors';
 import { Sentry } from './sentry';
-
-export interface CostSuggestion { vendor: string; cents: number }
 
 /** The preferred vendor's newest cost per inventory unit (WP-PM-15b); null when none is known or the read failed (reported). */
 export async function fetchPreferredVendorCost(productId: string): Promise<CostSuggestion | null> {

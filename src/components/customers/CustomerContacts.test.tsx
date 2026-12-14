@@ -249,7 +249,7 @@ describe('CustomerContacts Add retry protection', () => {
     expect(within(screen.getByRole('dialog')).getByRole('textbox', { name: 'Role' })).toHaveValue('Manager');
     expect(mocks.update).not.toHaveBeenCalled();
     expect(mocks.rpc).not.toHaveBeenCalled();
-    expect(mocks.logActivity).not.toHaveBeenCalled();
+    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'contact_added', entityId: pendingId }));
     await waitForSaveEnabled();
     saveContact();
 
@@ -257,9 +257,7 @@ describe('CustomerContacts Add retry protection', () => {
     expect(mocks.insert).toHaveBeenCalledTimes(2);
     expect(mocks.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ role: 'Manager' }));
     expect(mocks.updateFilters).toEqual([[['id', pendingId], ['customer_id', CUSTOMER_ID], ['is_primary', false]]]);
-    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      event: 'contact_updated', entityId: pendingId,
-    }));
+    expect(mocks.logActivity.mock.calls.map(([entry]) => entry.event)).toEqual(['contact_added', 'contact_updated']);
   });
 
   it.each([
@@ -288,7 +286,7 @@ describe('CustomerContacts Add retry protection', () => {
     if (field.startsWith('phone_')) expect(recoveryMessage.match(/Phone/g)).toHaveLength(1);
     expect(mocks.update).not.toHaveBeenCalled();
     expect(mocks.rpc).not.toHaveBeenCalled();
-    expect(mocks.logActivity).not.toHaveBeenCalled();
+    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'contact_added', entityId: pendingId }));
   });
 
   it('uses the already-saved heading when the recovered row differs only by Primary', async () => {
@@ -309,7 +307,7 @@ describe('CustomerContacts Add retry protection', () => {
     expect(message).toContain('They are the primary contact: keep Primary checked to save other details');
     expect(mocks.update).not.toHaveBeenCalled();
     expect(mocks.rpc).not.toHaveBeenCalled();
-    expect(mocks.logActivity).not.toHaveBeenCalled();
+    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'contact_added', entityId: pendingId }));
   });
 
   it('does not reactivate a row that became inactive before retry recovery', async () => {
@@ -353,7 +351,7 @@ describe('CustomerContacts Add retry protection', () => {
     saveContact();
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('promote another contact')));
     expect(mocks.update).not.toHaveBeenCalled();
-    expect(mocks.logActivity).not.toHaveBeenCalled();
+    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'contact_added', entityId: pendingId }));
   });
 
   it('treats a matching recovered row that is already primary as added without calling promotion', async () => {
@@ -382,7 +380,7 @@ describe('CustomerContacts Add retry protection', () => {
     await waitForSaveEnabled();
     const pendingId = mocks.insert.mock.calls[0][0].id;
     saveContact();
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('info', 'Contact saved as a regular contact. Press Save to make them primary, or Cancel to keep them as a regular contact.'));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('info', 'This contact is already saved as a regular contact, but making them primary has not gone through yet. Press Save to try again, or Cancel to keep them as a regular contact.'));
     await waitForSaveEnabled();
     expect(mocks.rpc).not.toHaveBeenCalled();
     expect(mocks.update).not.toHaveBeenCalled();
@@ -411,6 +409,26 @@ describe('CustomerContacts Add retry protection', () => {
     expect(mocks.rpc).toHaveBeenCalledTimes(2);
     expect(mocks.update).not.toHaveBeenCalled();
     expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'contact_added', entityId: pendingId }));
+  });
+
+  it('logs the Add even when promotion fails and the rep cancels', async () => {
+    mocks.rpc.mockRejectedValueOnce(new Error('Response lost'));
+    await openAddContact({ primary: true });
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('Contact saved, but making them primary failed')));
+    await waitForSaveEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'contact_added', entityId: mocks.rows[0].id }));
+  });
+
+  it('promotes a new primary contact even when the contact_added log write never finishes', async () => {
+    mocks.logActivity.mockImplementationOnce(() => new Promise(() => {}));
+    mocks.rpc.mockResolvedValueOnce({ data: { success: true, contact_id: 'x' }, error: null });
+    await openAddContact({ primary: true });
+    saveContact();
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('success', 'Contact added'));
+    expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith('set_primary_customer_contact', { p_customer_id: CUSTOMER_ID, p_contact_id: mocks.rows[0].id });
+    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'contact_added' }));
   });
 
   it('preserves #2973 promotion retry on a returned insert row without another insert or update', async () => {
@@ -702,6 +720,6 @@ describe('CustomerContacts Add retry protection', () => {
       ['set_primary_customer_contact', { p_customer_id: CUSTOMER_ID, p_contact_id: savedContact.id }],
       ['set_primary_customer_contact', { p_customer_id: CUSTOMER_ID, p_contact_id: savedContact.id }],
     ]);
-    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'contact_added', entityId: savedContact.id }));
+    expect(mocks.logActivity.mock.calls.map(([entry]) => [entry.event, entry.entityId])).toEqual([['contact_added', savedContact.id], ['contact_updated', savedContact.id]]);
   });
 });

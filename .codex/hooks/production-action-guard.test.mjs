@@ -116,23 +116,43 @@ const isMergeBase = (args) => args?.[0] === "api" && /\/compare\/[0-9a-f]{40}\.\
 const isRootTree = (args) => args?.[0] === "api" && /\/git\/trees\/[0-9a-f]{40}$/.test(String(args?.[1] ?? ""));
 // The PR's own file list answers "" (no files) unless a test passes `prFiles` (Taha lane block, #2303).
 const withMainCompareDefault = (runGh, answer = MAIN_INSIDE_STAGING, prFiles = "") => runGh && ((args, ...rest) => (isMainCompare(args) ? answer : isReleasePrList(args) ? "" : isPrFileList(args) ? prFiles : isMergeBase(args) ? "c".repeat(40) : isRootTree(args) ? "t".repeat(40) : runGh(args, ...rest)));
-// Production never sets codexMayMerge (Codex never merges); the suite turns it on to keep testing the gates under it.
+// The merge gate refuses a PR with no title (owner hold) or no app-repository URL (fail closed). Fixtures written
+// before those were read get plain ones, unless a test passes `rawTitle` to see GitHub's answer as is.
+const APP_PR_URL = (n) => `https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/${n ?? 1}`;
+// The owner-hold title history (issue events) answers "never renamed" unless a test passes `renames`.
+const isRenameHistory = (args) => args?.[0] === "api" && args?.[1] === "--paginate" && /\/issues\/\d+\/events\?per_page=100$/.test(String(args?.[2] ?? ""));
+const withTitleDefault = (runGh, renames = "") => runGh && ((args, ...rest) => {
+  if (isRenameHistory(args)) {
+    if (renames instanceof Error) throw renames;
+    return renames;
+  }
+  const out = runGh(args, ...rest);
+  if (args?.[0] !== "pr" || args?.[1] !== "view") return out;
+  try {
+    const data = JSON.parse(out);
+    if (!data || typeof data !== "object") return out;
+    return JSON.stringify({ ...data, title: "title" in data ? data.title : "feat: test change", url: "url" in data ? data.url : APP_PR_URL(data.number),
+      author: "author" in data ? data.author : { login: "masonwells1" } });
+  } catch { return out; }
+});
 const evaluateProductionAction = (options) => evaluateProductionActionRaw(
-  { codexMayMerge: true, ...options, runGh: ((inner) => (options?.rawMainCompare ? inner : withMainCompareDefault(inner, options?.mainCompare, options?.prFiles)))(
-    options?.rawThreads ? options?.runGh : withThreadDefault(options?.runGh)) },
+  { ...options, runGh: ((inner) => (options?.rawMainCompare ? inner : withMainCompareDefault(inner, options?.mainCompare, options?.prFiles)))(
+    ((threaded) => (options?.rawTitle ? threaded : withTitleDefault(threaded, options?.renames)))(options?.rawThreads ? options?.runGh : withThreadDefault(options?.runGh))) },
 );
 
-// Codex never merges: every merge route is refused before the PR is read (known issue 2026-11-24).
+// Codex lands staging PRs through the merge gate (Mason, 2026-12-10). A gh or connector merge now reads the PR
+// first (here GitHub answers nothing, so it fails closed); routes the gate cannot verify are refused unread.
 const gqlMutation = (name) => `gh api graphql -f query='mutation{${name}(input:{pullRequestId:"X"}){clientMutationId}}'`;
-for (const [toolName, toolInput, reason = /Codex never merges/] of [
-  ["Bash", { command: "gh pr merge 123 --squash --match-head-commit " + "a".repeat(40) }],
-  ["Bash", { command: 'bash -c "gh pr merge 123 --squash"' }],
-  ["Bash", { command: "gh pr merge 123 --auto --squash" }],
-  ["Bash", { command: "gh api -X PUT repos/croprxsolutions/CRX_Manager_V1.0/pulls/123/merge -f merge_method=squash" }],
-  ["Bash", { command: "curl -X PUT https://api.github.com/repos/o/r/pulls/123/merge" }, /raw GitHub REST merge/],
-  ["Bash", { command: gqlMutation("merge" + "PullRequest") }, /mergePullRequest mutations are denied/],
-  ["Bash", { command: gqlMutation("enable" + "PullRequestAutoMerge") }, /unrecognized mutating `gh api`/],
-  ["mcp__github__merge_pull_request", { owner: "croprxsolutions", repo: "CRX_Manager_V1.0", pullNumber: 123 }],
+for (const [toolName, toolInput, reason, readsPr] of [
+  ["Bash", { command: "gh pr merge 123 --squash --match-head-commit " + "a".repeat(40) }, /could not determine the pull request/, true],
+  ["Bash", { command: 'bash -c "gh pr merge 123 --squash"' }, /could not determine the pull request/, true],
+  ["Bash", { command: "gh pr merge 123 --auto --squash" }, /could not determine the pull request/, true],
+  ["Bash", { command: "gh api -X PUT repos/croprxsolutions/CRX_Manager_V1.0/pulls/123/merge -f merge_method=squash" }, /could not determine the pull request/, true],
+  ["mcp__github__merge_pull_request", { owner: "croprxsolutions", repo: "CRX_Manager_V1.0", pullNumber: 123 }, /could not determine the pull request/, true],
+  ["Bash", { command: "gh pr merge 123 --admin --squash" }, /--admin/, false],
+  ["Bash", { command: "curl -X PUT https://api.github.com/repos/o/r/pulls/123/merge" }, /raw GitHub REST merge/, false],
+  ["Bash", { command: gqlMutation("merge" + "PullRequest") }, /mergePullRequest mutations are denied/, false],
+  ["Bash", { command: gqlMutation("enable" + "PullRequestAutoMerge") }, /unrecognized mutating `gh api`/, false],
 ]) {
   const ghCalls = [];
   const verdict = evaluateProductionActionRaw({
@@ -140,7 +160,7 @@ for (const [toolName, toolInput, reason = /Codex never merges/] of [
   });
   assert.equal(verdict.blocked, true, `${toolName} ${toolInput.command || ""} must be denied`);
   assert.match(verdict.reason, reason);
-  assert.equal(ghCalls.length, 0, "the refusal needs no GitHub lookup");
+  assert.equal(ghCalls.length > 0, readsPr, readsPr ? "the gate reads the PR before deciding" : "the refusal needs no GitHub lookup");
 }
 
 const projectRoot = process.cwd();
@@ -177,6 +197,8 @@ function makeRepo(changePath, changeContent) {
   writeFileSync(target, changeContent, "utf8");
   git(repo, ["add", changePath]);
   git(repo, ["commit", "-m", "test change"]);
+  // Luna reviewed the test commit, so the pre-push review gate passes and the other gates are what is tested.
+  recordReviewReceipt({ dir: receiptDirFor(path.join(repo, ".git")), kind: "luna", head: git(repo, ["rev-parse", "HEAD"]), verdict: "clean" });
   return {
     repo,
     sha: git(repo, ["rev-parse", "HEAD"]),
@@ -209,7 +231,10 @@ for (const command of ["gh pr $'\\x6derge' 999999", "v=merge; gh pr $v 999999", 
 }
 assert.equal(evaluateProductionAction({ toolName: "Bash", toolInput: { command: "gh pr view $N --json state" } }).blocked, false);
 
+// Every Codex push needs a Luna review on record (Mason, 2026-12-09); these tests are about the other
+// gates, so the pushed HEAD gets one. The refusal itself is tested near the end of this file.
 function evaluatePush(repo, nowMs = Date.now(), command = "git push origin HEAD:main") {
+  recordReviewReceipt({ dir: receiptDirFor(path.join(repo, ".git")), kind: "luna", head: git(repo, ["rev-parse", "HEAD"]), verdict: "clean" });
   return evaluateProductionAction({
     toolName: "PowerShell",
     toolInput: { command },
@@ -226,18 +251,17 @@ function evaluatePush(repo, nowMs = Date.now(), command = "git push origin HEAD:
 // merely slow machine never trips it; finite so a hang fails fast and loudly.
 const GUARD_SPAWN_TIMEOUT_MS = 60_000;
 
-// The live hook (stdin entrypoint) refuses a merge end to end. main() never passes the test-only
-// switch, so this proves the live path, not the runningAsLiveHook() backstop on its own.
+// The live hook (stdin entrypoint) refuses an administrator merge end to end, before any GitHub lookup.
 {
   const liveMerge = spawnSync(process.execPath, [guardPath], {
-    input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "gh pr merge 123 --squash --match-head-commit " + "a".repeat(40) } }),
+    input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "gh pr merge 123 --admin --squash" } }),
     encoding: "utf8",
     timeout: GUARD_SPAWN_TIMEOUT_MS,
   });
   assert.equal(liveMerge.status, 0, "live hook exits cleanly after a merge denial");
   const liveDecision = JSON.parse(liveMerge.stdout);
-  assert.equal(liveDecision.hookSpecificOutput?.permissionDecision, "deny", "the live hook denies a Codex merge");
-  assert.match(String(liveDecision.hookSpecificOutput?.permissionDecisionReason || ""), /Codex never merges/);
+  assert.equal(liveDecision.hookSpecificOutput?.permissionDecision, "deny", "the live hook denies an --admin merge");
+  assert.match(String(liveDecision.hookSpecificOutput?.permissionDecisionReason || ""), /--admin/);
 }
 
 function runClaudePushGuard(command, projectDir, payloadCwd = "") {
@@ -852,7 +876,8 @@ try {
     assert.equal(verdict.blocked, expectBlocked, label);
     // Refused at the earlier-commit search itself, not later when the found proof is checked.
     if (reviewRef) assert.match(verdict.reason, /Missing required Sol high-effort proof/, `${label}: never picked as the earlier proof`);
-    if (!reviewRef) assert.ok(compared.includes(`repos/{owner}/{repo}/compare/${branch.sha}...${head}`), `the later commits were compared (${later})`);
+    // The PR's own repository, read from its URL (Sol round 3), not the checkout's `{owner}/{repo}`.
+    if (!reviewRef) assert.ok(compared.includes(`repos/croprxsolutions/CRX_Manager_V1.0/compare/${branch.sha}...${head}`), `the later commits were compared (${later})`);
   }
   // Money PRs need a completed CodeRabbit review of the head (Mason, 2026-10-21).
   // Same merge-ready, Sol-proven PR; only the requirement answer changes.
@@ -1368,7 +1393,7 @@ try {
       `every listed protected file is protected by the regex too: ${file}`,
     );
   }
-  assert.equal(PROTECTED_HARNESS_FILES.length, 27, "the protected file list has one entry per alternative in PROTECTED_HARNESS_SOURCE");
+  assert.equal(PROTECTED_HARNESS_FILES.length, 29,"the protected file list has one entry per alternative in PROTECTED_HARNESS_SOURCE");
   // session-context-reminder writes the rules every later Codex session starts from,
   // so Codex may not edit it either.
   for (const file of [".claude/hooks/session-context-reminder.mjs", ".claude\\hooks\\session-context-reminder.mjs", ".claude/hooks/../hooks/session-context-reminder.mjs"]) {
@@ -1986,12 +2011,20 @@ try {
     nowMs: now,
     runGh: () => mainPrJson,
   }).blocked, false, "full Windows GitHub CLI paths are gated too");
-  assert.equal(evaluateProductionAction({
-    toolName: "PowerShell",
-    toolInput: { command: `gh pr merge 123 --squash${PIN}` },
-    repoDir: risky.repo,
-    runGh: () => featurePrJson,
-  }).blocked, false, "gh PR merge to a non-production base is allowed");
+  // Codex lands into staging only (Mason, 2026-12-10): a stacked PR into a feature branch is refused before any claim.
+  {
+    const claims = [];
+    const intoFeature = evaluateProductionAction({
+      toolName: "PowerShell",
+      toolInput: { command: `gh pr merge 123 --squash${PIN}` },
+      repoDir: risky.repo,
+      runGh: () => featurePrJson,
+      claim: (branch, action, record) => { claims.push({ branch, action, record }); return ""; },
+    });
+    assert.equal(intoFeature.blocked, true, "Codex never merges into a branch other than staging");
+    assert.match(intoFeature.reason, /Codex merges only into `staging`/);
+    assert.equal(claims.length, 0, "a refused merge takes no landing claim");
+  }
 
   // staging gets every main gate (Mason on #1363, 2026-11-04); staging-first: a migration
   // lands through staging too, and an agent never merges into main or the back-merge.
@@ -2053,6 +2086,81 @@ try {
     });
     assert.equal(failClosed.blocked, true, "an unreadable main-versus-staging answer refuses (fail closed)");
     assert.equal(merge(() => { throw new Error("offline"); }).blocked, true, "an unreadable staging PR is denied (fail closed)");
+
+    // Codex as a second staging lander (Mason, 2026-12-10; docs/plans/2026-12-10-codex-staging-lander-CONTRACT.md).
+    const withPr = (fields, extra = {}) => evaluateProductionAction({
+      toolName: "PowerShell", toolInput: { command: `gh pr merge 123 --squash${PIN}` }, repoDir: risky.repo, nowMs: now, ...extra,
+      runGh: (args) => (args[0] === "api" ? JSON.stringify({ status: "ahead", ahead_by: 1, head: risky.sha, files: appFile })
+        : JSON.stringify({ ...mainPr, ...fields })),
+    });
+    assert.equal(withPr({ title: "feat: ordinary" }).blocked, false, "an ordinary green, Sol-proven staging PR lands");
+    const held = withPr({ title: "[HOLD FOR MASON] feat: x" });
+    assert.equal(held.blocked, true, "a [HOLD FOR MASON] title refuses the merge");
+    assert.match(held.reason, /HOLD FOR MASON/);
+    assert.match(withPr({}, { rawTitle: true }).reason, /title/, "GitHub not returning a title refuses (fail closed)");
+    for (const url of ["https://github.com/someone/CRX_Manager_V1.0/pull/123", "https://github.com/croprxsolutions/other/pull/123", ""]) {
+      const r = withPr({ url });
+      assert.equal(r.blocked, true, `a PR outside the app repository is refused: ${url || "(none)"}`);
+      assert.match(r.reason, /CRX app repository/);
+    }
+    for (const baseRefName of ["Staging", "staging ", "main", "master", "production", "release/next"]) {
+      const r = withPr({ baseRefName });
+      assert.equal(r.blocked, true, `only the exact staging base is allowed: ${JSON.stringify(baseRefName)}`);
+      assert.match(r.reason, /Codex merges only into `staging`/);
+    }
+    assert.match(withPr({ baseRefName: "main" }).reason, /Taha or Mason merges them/, "a main merge still says who does");
+    for (const login of ["TahaKhanAbdalli", "tahakhanabdalli"]) {
+      const r = withPr({ author: { login } });
+      assert.equal(r.blocked, true, `Taha's own PR is comment-only for agents: ${login}`);
+      assert.match(r.reason, /Taha's own pull request/);
+    }
+    assert.match(withPr({ author: null }).reason, /author/, "GitHub not returning the author refuses (fail closed)");
+    // A hold cleared by a title edit goes to Claude; an unreadable title history refuses (Sol round 2).
+    const cleared = withPr({ title: "feat: x" }, { renames: "[HOLD FOR MASON] feat: x\n" });
+    assert.equal(cleared.blocked, true, "a PR whose title once carried the hold is not Codex's to land");
+    assert.match(cleared.reason, /once carried \[HOLD FOR MASON\]/);
+    assert.equal(withPr({ title: "feat: x" }, { renames: "fix typo in title\n" }).blocked, false, "an ordinary rename does not block");
+    assert.match(withPr({}, { renames: new Error("offline") }).reason, /title history could not be read/, "unreadable history refuses (fail closed)");
+    // A merge must be the only thing in its command: any other step (a retarget by gh or by raw REST, a title
+    // change, a second merge) would act after the check (Sol rounds 2-3).
+    for (const command of [
+      `gh pr edit 123 --base feature/x && gh pr merge 123 --squash${PIN}`,
+      `gh pr edit 123 --title "feat: x"; gh pr merge 123 --squash${PIN}`,
+      `curl -X PATCH -d "{\\"base\\":\\"feature/x\\"}" https://api.github.com/repos/croprxsolutions/CRX_Manager_V1.0/pulls/123; gh pr merge 123 --squash${PIN}`,
+      `Invoke-RestMethod -Method Patch -Uri https://api.github.com/repos/croprxsolutions/CRX_Manager_V1.0/pulls/123 -Body x; gh pr merge 123 --squash${PIN}`,
+      `gh pr merge 123 --squash${PIN}; gh pr merge 124 --squash${PIN}`,
+      `echo ready && gh pr merge 123 --squash${PIN}`,
+    ]) {
+      const calls = [];
+      const r = evaluateProductionAction({ toolName: "PowerShell", toolInput: { command }, repoDir: risky.repo, nowMs: now, runGh: (args) => { calls.push(args); return JSON.stringify(mainPr); } });
+      assert.equal(r.blocked, true, `a merge beside anything else is refused: ${command}`);
+      assert.match(r.reason, /a merge must be the only thing in its command/, command);
+      assert.equal(calls.length, 0, "refused before any GitHub lookup");
+    }
+    // A merge inside a nested shell beside an outer step is refused too.
+    assert.match(evaluateProductionAction({ toolName: "PowerShell", toolInput: { command: `gh pr edit 123 -B feature/x; bash -c "gh pr merge 123 --squash${PIN}"` }, repoDir: risky.repo, nowMs: now, runGh: () => JSON.stringify(mainPr) }).reason || "", /a merge must be the only thing in its command/, "outer edit beside a nested merge refused");
+    // Nested: the inner command is judged by the same rule.
+    assert.equal(evaluateProductionAction({ toolName: "PowerShell", toolInput: { command: `bash -c "gh pr edit 123 -B feature/x && gh pr merge 123 --squash${PIN}"` }, repoDir: risky.repo, nowMs: now, runGh: () => JSON.stringify(mainPr) }).blocked, true, "nested merge plus edit refused");
+    assert.equal(evaluateProductionAction({ toolName: "PowerShell", toolInput: { command: "gh pr edit 123 --base staging" } }).blocked, false, "an edit on its own is allowed");
+  }
+
+  // Production stays off for Codex (Mason, 2026-12-10): live applies (dry runs too) and deploys are refused;
+  // re-running the staging Database job stays allowed, as for Claude.
+  for (const [toolName, toolInput] of [
+    ["mcp__supabase__apply_migration", { project_id: "rhyzpcqhnizqbxphqdkr", name: "x", query: "select 1" }],
+    ["mcp__supabase__deploy_edge_function", { project_id: "rhyzpcqhnizqbxphqdkr", name: "send-email" }],
+    ["PowerShell", { command: "node scripts/apply-migration-file.mjs supabase/migrations/20270101000000_x.sql" }],
+    ["PowerShell", { command: "node scripts/apply-migration-file.mjs --dry-run supabase/migrations/20270101000000_x.sql" }],
+    ["PowerShell", { command: ["npx", "supabase", "db", "push"].join(" ") }],
+    ["PowerShell", { command: ["supabase", "migration", "up", "--linked"].join(" ") }],
+    ["PowerShell", { command: ["supabase", "functions", "deploy", "send-email"].join(" ") }],
+    ["PowerShell", { command: "vercel deploy --prod" }],
+    ["PowerShell", { command: "npm run deploy" }],
+  ]) {
+    assert.equal(evaluateProductionAction({ toolName, toolInput }).blocked, true, `production stays off for Codex: ${toolName} ${toolInput.command || ""}`);
+  }
+  for (const command of ["gh run rerun 123456", "gh workflow run db-apply.yml --ref staging"]) {
+    assert.equal(evaluateProductionAction({ toolName: "PowerShell", toolInput: { command } }).blocked, false, `staging Database re-run stays allowed: ${command}`);
   }
 
   // ── Sol covers the listed files only (Mason, 2026-10-30) ───────────────────
@@ -2093,7 +2201,7 @@ try {
     const calls = [];
     assert.equal(mergeDocs({ calls }).blocked, false, "a notes PR merges without a Sol proof once checks are green");
     assert.ok(
-      calls.some((args) => args[0] === "api" && args[1] === `repos/{owner}/{repo}/compare/${docs.base}...${docs.sha}`),
+      calls.some((args) => args[0] === "api" && args[1] === `repos/croprxsolutions/CRX_Manager_V1.0/compare/${docs.base}...${docs.sha}`),
       "the list asked GitHub to compare the real base with the exact head",
     );
     for (const file of [
@@ -2655,8 +2763,10 @@ try {
     nowMs: now,
     runGh: chainedGh,
   });
-  assert.equal(chainedVerdict.blocked, true, "the second merge's objection denies the whole command");
-  assert.match(String(chainedVerdict.reason), /CHANGES_REQUESTED/, "the denial is the objection, not an advisory or a fail-open notice");
+  // Since 2026-12-10 (Sol round 3) two merges in one command are refused before
+  // either PR is read: a merge must be the only thing in its command.
+  assert.equal(chainedVerdict.blocked, true, "a chained second merge denies the whole command");
+  assert.match(String(chainedVerdict.reason), /a merge must be the only thing in its command/, "the denial is the single-merge rule, not an advisory or a fail-open notice");
   assert.equal(
     chainedAttempts,
     0,
@@ -2686,9 +2796,8 @@ try {
     nowMs: now,
     runGh: chainedControlGh,
   });
-  assert.equal(chainedControlVerdict.blocked, false, "CONTROL: two clean merges are allowed");
-  // Two reads per merge: the review threads, then the teammate comments.
-  assert.equal(chainedControlAttempts, 4, "CONTROL: the advisory runs once per merge AFTER both cleared their hard gates — deferred, not dropped");
+  assert.equal(chainedControlVerdict.blocked, true, "even two clean merges are refused together: one merge per command (2026-12-10)");
+  assert.equal(chainedControlAttempts, 0, "no PR or advisory is read for a refused two-merge command");
 
   // ── round 6: ONE request, gated once, however many readings name it ────────
   // splitCommandSegments returns a UNION of readings, so any command carrying a
@@ -2722,7 +2831,19 @@ try {
     nowMs: now,
     runGh: dedupeGh,
   });
-  assert.equal(dedupeVerdict.blocked, false, "a clean quoted-body merge is allowed");
+  // Since 2026-12-10 a separator inside the body is refused outright (fail closed:
+  // one reading splits there, so the command is not provably a lone merge).
+  assert.match(dedupeVerdict.reason || "", /a merge must be the only thing in its command/, "a body carrying `&` is refused");
+  assert.equal(dedupePrViews + dedupeAdvisoryAttempts, 0, "nothing is read for a refused command");
+  // A quoted body with no separator still resolves to ONE request, gated once.
+  const plainBodyVerdict = evaluateProductionAction({
+    toolName: "PowerShell",
+    toolInput: { command: `gh pr merge 123 --squash${PIN} --body 'note more'` },
+    repoDir: risky.repo,
+    nowMs: now,
+    runGh: dedupeGh,
+  });
+  assert.equal(plainBodyVerdict.blocked, false, "a clean quoted-body merge is allowed");
   assert.equal(dedupeAdvisoryAttempts, 1, "the advisory runs ONCE for one merge request, not once per reading of it");
   assert.equal(dedupePrViews, 1, "the PR is resolved ONCE for one merge request, not once per reading of it");
 
@@ -2749,7 +2870,10 @@ try {
   // still to come into an allow. A virtual clock stands in for the slow GitHub:
   // a real sleep would make this suite as slow as the attack it models.
   const threeMerges = `gh pr merge 123 --squash${PIN} && gh pr merge 456 --squash${PIN} && gh pr merge 789 --squash${PIN}`;
-  const budgetRun = (msPerGhCall) => {
+  // Since 2026-12-10 a chain of merges is refused outright (one merge per
+  // command), so the budget is now proven on ONE merge whose calls are slow.
+  assert.match(evaluateProductionAction({ toolName: "PowerShell", toolInput: { command: threeMerges }, repoDir: risky.repo, nowMs: now, runGh: () => mainPrJson }).reason || "", /a merge must be the only thing in its command/, "a merge chain is refused before any read");
+  const budgetRun = (msPerGhCall, command = `gh pr merge 123 --squash${PIN}`) => {
     let virtualNow = 1_000_000;
     const resolved = [];
     const slowGh = (args) => {
@@ -2761,7 +2885,7 @@ try {
     };
     const verdict = evaluateProductionAction({
       toolName: "PowerShell",
-      toolInput: { command: threeMerges },
+      toolInput: { command },
       repoDir: risky.repo,
       nowMs: now,
       runGh: slowGh,
@@ -2771,16 +2895,16 @@ try {
     return { verdict, resolved: resolved.filter(Boolean) };
   };
 
-  const slow = budgetRun(120_000);
+  const slow = budgetRun(250_000);
   assert.equal(slow.verdict.blocked, true, "merges whose calls would outrun the hook are DENIED, not left for the hook to be killed mid-call");
   assert.match(String(slow.verdict.reason), /time limit/, "the denial is the budget's — not a fail-open notice or an unrelated gate");
-  assert.equal(slow.resolved.includes("789"), false, "the budget refuses BEFORE a call that could not finish, so the last merge is never started");
+  assert.ok(slow.resolved.length <= 1, "the budget refuses BEFORE a call that could not finish");
 
   // CONTROL: the same three merges on a responsive GitHub are allowed, and each
   // is resolved. The budget bounds the series; it does not forbid a chain.
   const fast = budgetRun(10);
-  assert.equal(fast.verdict.blocked, false, "CONTROL: three clean merges on a fast GitHub are allowed");
-  assert.deepEqual([...new Set(fast.resolved)].sort(), ["123", "456", "789"], "CONTROL: every merge in the chain is resolved and gated");
+  assert.equal(fast.verdict.blocked, false, "CONTROL: a clean merge on a fast GitHub is allowed");
+  assert.deepEqual([...new Set(fast.resolved)], ["123"], "CONTROL: the merge is resolved and gated");
 
   // ── push segments share the same budget (CodeRabbit on PR #630, 2026-09-21) ──
   // The push loop called the RAW runGit for its branch lookup and for every git
@@ -2854,7 +2978,10 @@ try {
   // CONTROL: a nested PLAIN merge reaches the normal gate and is allowed, so the
   // refusals above are the --admin, not the nesting.
   // Carries the head pin every agent merge needs since #804.
-  assert.equal(evaluateReady(`bash -c "gh pr merge 123 --squash${PIN}"`).blocked, false, "CONTROL: a nested ordinary merge is gated, not refused");
+  // Since 2026-12-10 a nested plain merge is refused too (one merge, alone, never nested),
+  // with the single-merge reason rather than the --admin one.
+  assert.match(evaluateReady(`bash -c "gh pr merge 123 --squash${PIN}"`).reason || "", /a merge must be the only thing in its command/, "a nested ordinary merge is refused by the single-merge rule");
+  assert.equal(evaluateReady(`gh pr merge 123 --squash${PIN}`).blocked, false, "CONTROL: the same merge, run plainly, is gated and allowed");
   assert.equal(evaluateReady('pwsh -NoProfile -Command "Get-ChildItem"').blocked, false, "CONTROL: an unrelated nested command passes");
 
   for (const command of ["gh alias list", "gh pr checkout 123", "gh pr view 123", "gh --version", "echo gh mm"]) {
@@ -4069,6 +4196,46 @@ try {
       `githubBase=${githubBase.slice(0, 12)} -> behind head with an earlier-base proof blocked=${staleAttempt.blocked}`
     );
 
+    // Final Opus review warning (Mason, 2026-12-13 pilot) on Codex's real staging merge route: printed on stderr at
+    // the allow point from the PR read and file list the gate already made, never changing the verdict.
+    {
+      const record = (verdict, findings) => `Final Opus review: head: ${stale.sha} | model: claude-opus-5-5 | effort: high | scope: whole PR diff vs origin/staging | verdict: ${verdict} | findings: ${findings} | unresolved: none`;
+      const withBody = (body) => JSON.stringify({ ...JSON.parse(prAt(githubBase)), number: 123, body });
+      const prFiles = "modified\tsrc/components/Label.tsx\t";
+      const merge = (body, files = prFiles) => {
+        const written = [];
+        const real = process.stderr.write;
+        process.stderr.write = (chunk, ...rest) => { written.push(String(chunk)); return true; };
+        let verdict;
+        try {
+          verdict = evaluateProductionAction({ toolName: "PowerShell", toolInput: { command: `gh pr merge 123 --squash${PIN}` },
+            repoDir: stale.repo, nowMs: now, prFiles: files, runGh: () => withBody(body) });
+        } finally { process.stderr.write = real; }
+        return { verdict, notice: written.filter((s) => /FINAL OPUS REVIEW/.test(s)).join("") };
+      };
+      const missing = merge("## Proof\nBuilder: Codex Terra\n");
+      assert.equal(missing.verdict.blocked, false, `the warning never refuses a merge the gates allow: ${missing.verdict.reason || ""}`);
+      assert.match(missing.notice, /^CODEX PRODUCTION GATE: FINAL OPUS REVIEW WARNING for #123 .*a later check may still refuse the merge.*no column-one `Final Opus review:` line.*not permission to land/);
+      const settled = merge(`## Proof\nBuilder: Codex Terra\n${record("SETTLED", "1 LOW follow-up #1")}\n`);
+      assert.equal(settled.verdict.blocked, false);
+      assert.match(settled.notice, /FINAL OPUS REVIEW CHECK BY HAND for #123 .*real output/, "a SETTLED record is always a check-by-hand notice");
+      // In memory only, pinned at source: the notice closure makes no Git or GitHub call and reads no receipt.
+      const allowedBody = /const allowed = \(\) => \{([\s\S]*?)\n  \};/.exec(readFileSync(new URL("./production-action-guard.mjs", import.meta.url), "utf8"))?.[1] ?? "";
+      assert.ok(allowedBody.includes("finalOpusReviewCheck") && !/runGh|runGit|execFileSync|spawnSync|cleanReceipt|commits/.test(allowedBody),
+        "the notice adds no Git or GitHub call and reads no receipt or commit messages");
+      // The gate reads only what it holds in memory: no receipt (readiness alone checks that), no commit messages.
+      assert.equal(merge(`## Proof\nBuilder: Codex Terra\n${record("CLEAN", "none")}\n`).notice, "", "a complete CLEAN record prints nothing; the gate reads no receipt");
+      assert.match(merge(`## Proof\nBuilder: Codex Terra\n${record("CLEAN", "1 HIGH pending")}\n`).notice, /says CLEAN but `findings` is not `none`/, "a contradictory CLEAN warns");
+      assert.match(merge(`## Proof\nBuilder: Codex Terra\n${record("CLEAN", "none")}\n`, "").notice, /file list was not read/, "an unread file list warns");
+      assert.equal(merge("## Proof\nBuilder: Claude only\n").notice, "", "Claude-only code needs no final Opus review");
+      assert.match(merge("## Proof\nBuilder: Claude only\n\n## Proof\nBuilder: Codex Terra\n").notice, /more than one Proof heading/, "two Proof sections warn");
+      // An existing refusal is unchanged: a rewritten base still denies, warning or not.
+      const rewritten = git(stale.repo, ["commit-tree", `${githubBase}^{tree}`, "-m", "main rewritten"]);
+      const denied = evaluateProductionAction({ toolName: "PowerShell", toolInput: { command: `gh pr merge 123 --squash${PIN}` },
+        repoDir: stale.repo, nowMs: now, prFiles, runGh: () => JSON.stringify({ ...JSON.parse(prAt(rewritten)), body: "## Proof\nBuilder: Codex\n" }) });
+      assert.equal(denied.blocked, true, "a merge the gate refused before is still refused");
+    }
+
     // A main with no shared history (rewritten) voids it. The ancestry rule itself
     // is proven case by case on proofValidForMerge in pr-merge-guard.test.mjs.
     const rewrittenBase = git(stale.repo, ["commit-tree", `${githubBase}^{tree}`, "-m", "main rewritten"]);
@@ -4166,6 +4333,7 @@ try {
       assert.equal(mergeUpdated({ claim: realClaim("codex-A") }).blocked, false, "#1948: the holder keeps merging");
       // Ordinary pushes take no claim (Mason, 2026-11-23): a push to a claimed branch is
       // allowed and records nothing.
+      recordReviewReceipt({ dir: receiptDirFor(path.join(stale.repo, ".git")), kind: "luna", head: git(stale.repo, ["rev-parse", "HEAD"]), verdict: "clean" });
       const pushAs = (sessionId, command) => evaluateProductionAction({
         toolName: "PowerShell", toolInput: { command }, repoDir: stale.repo, nowMs: now, claim: realClaim(sessionId),
       });
@@ -4183,7 +4351,7 @@ try {
     assert.equal(missing.blocked, true, "unfetched GitHub base fails closed");
     assert.match(
       String(missing.reason || missing.message || JSON.stringify(missing)),
-      /git fetch origin main/,
+      /git fetch origin staging/,
       "unfetched-base denial tells the caller to fetch"
     );
     console.log(`TRANSCRIPT BASEOID: unfetched GitHub base -> blocked=${missing.blocked} (fetch guidance present)`);
@@ -4258,7 +4426,7 @@ try {
     // bound to the stale base and the gate rejects it every time.
     assert.match(
       guidance,
-      /git fetch origin main/,
+      /git fetch origin staging/,
       "proof guidance requires fetching origin/main before running the review wrapper"
     );
     assert.doesNotMatch(
@@ -4323,7 +4491,7 @@ try {
       `gh api -X POST ${replyEndpoint} -f body='Fixed in abc123.'`,
       `gh api --method POST ${replyEndpoint} --raw-field body='Fixed.'`,
       `gh api ${replyEndpoint} -f body="Fixed in abc123."`,
-      `gh api ${replyEndpoint} -f body='Fixed; see a & b | c. No git push happened.'`,
+      `gh api ${replyEndpoint} -f body='Fixed; see a & b | c. Nothing was pushed.'`,
     ]) {
       const verdict = evaluateProductionAction({ toolName, toolInput: { command } });
       assert.equal(verdict.blocked, false, `a plain reply is allowed: ${command} -> ${verdict.reason}`);
@@ -4347,7 +4515,8 @@ try {
 
   console.log(`TRANSCRIPT DENY (no proof): exit=${deniedProcess.status} stdout=${deniedProcess.stdout}`);
   console.log(`TRANSCRIPT ALLOW (valid wrapper-shaped proof): exit=${allowedProcess.status} stdout=${JSON.stringify(allowedProcess.stdout)}`);
-  // Codex pre-push reviews: receipts per head; a missing one only WARNS (Mason, 2026-12-03 "A warn").
+  // Codex pre-push review: receipts per head. A push with no Luna (or clean Sol) review on record is
+  // REFUSED (Mason, 2026-12-09: "Luna required, hard block"); it only warned before.
   {
     const commonDir = tempDir("review-receipts-");
     tempRoots.push(commonDir);
@@ -4355,53 +4524,112 @@ try {
     const head = "a".repeat(40);
     const other = "b".repeat(40);
     const refs = { "HEAD^{commit}": head, "feature^{commit}": head, "other-branch^{commit}": other };
-    const fakeGit = (args) => (args.includes("--git-common-dir") ? `${commonDir}\n` : `${refs[args.at(-1)]}\n`);
+    const fakeGit = (args) => {
+      if (args.includes("--git-common-dir")) return `${commonDir}\n`;
+      // Like real git: `git config` with no match exits non-zero.
+      if (args[0] === "config" && refs[args.at(-1)] === undefined) throw new Error("exit 1");
+      return `${refs[args.at(-1)]}\n`;
+    };
     const notice = (segment) => prePushReviewNotice({ segment, repoDir: commonDir, runGit: fakeGit });
-    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Luna xhigh", "Opus 5.5 (clean)"], "no receipts: both missing");
-    assert.match(notice("git push origin feature"), /^CODEX PUSH WARNING: no record that Luna xhigh or Opus 5\.5 \(clean\) reviewed aaaaaaaaaaaa .*The push goes through/s);
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Luna xhigh"], "no receipts: Luna missing");
+    assert.match(notice("git push origin feature"), /^CODEX PUSH GATE: no record that Luna xhigh reviewed aaaaaaaaaaaa .*The push is refused/s);
+    // The pre-push Opus review was dropped (Mason, 2026-12-09): no Opus receipt is asked for or counted.
+    assert.doesNotMatch(notice("git push origin feature"), /Opus|run-claude-review/);
+    recordReviewReceipt({ dir, kind: "opus", head, verdict: "clean" });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Luna xhigh"], "an Opus receipt does not count");
+    recordReviewReceipt({ dir, kind: "luna", head: "c".repeat(40), verdict: "clean" });
+    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Luna xhigh"], "a Luna on another head does not count");
+    recordReviewReceipt({ dir, kind: "sol", head: other, verdict: "findings" });
+    assert.deepEqual(missingPrePushReviews({ dir, head: other }), ["Luna xhigh"], "a Sol that was not clean does not count");
+    recordReviewReceipt({ dir, kind: "sol", head: other, verdict: "clean" });
+    assert.deepEqual(missingPrePushReviews({ dir, head: other }), [], "a clean Sol stands in for Luna");
     recordReviewReceipt({ dir, kind: "luna", head, verdict: "findings" });
-    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Opus 5.5 (clean)"], "Luna with findings still counts as run");
-    recordReviewReceipt({ dir, kind: "opus", head: other, verdict: "clean" });
-    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Opus 5.5 (clean)"], "a clean Opus on another head does not count");
-    recordReviewReceipt({ dir, kind: "opus", head: head.toUpperCase(), verdict: "findings" });
-    assert.deepEqual(missingPrePushReviews({ dir, head }), ["Opus 5.5 (clean)"], "a non-clean Opus does not count");
-    recordReviewReceipt({ dir, kind: "opus", head: head.toUpperCase(), verdict: "clean" });
-    assert.deepEqual(missingPrePushReviews({ dir, head }), [], "both receipts on the head");
-    assert.equal(notice("git push origin feature"), "", "both reviews: no warning");
+    assert.deepEqual(missingPrePushReviews({ dir, head }), [], "Luna with findings still counts as run");
+    assert.equal(notice("git push origin feature"), "", "Luna ran: allowed");
     assert.equal(notice("git push"), "", "no refspec pushes HEAD");
-    // The pushed ref is checked, not HEAD (Luna MED on this change).
-    assert.match(notice("git push origin other-branch:feature"), /Luna xhigh reviewed bbbbbbbbbbbb/, "an unreviewed pushed ref warns even when HEAD is reviewed");
-    assert.match(notice("git push origin feature +other-branch:x"), /^CODEX PUSH WARNING: [^\n]*bbbbbbbbbbbb[^\n]*\n$/, "only the unreviewed ref of two warns");
+    // The pushed ref is checked, not HEAD (Luna MED on #3063).
+    const unreviewedHead = "d".repeat(40);
+    refs["fresh^{commit}"] = unreviewedHead;
+    assert.match(notice("git push origin fresh:feature"), /Luna xhigh reviewed dddddddddddd/, "an unreviewed pushed ref is refused even when HEAD is reviewed");
+    assert.match(notice("git push origin feature +fresh:x"), /^CODEX PUSH GATE: [^\n]*dddddddddddd[^\n]*\n$/, "one unreviewed ref of two is refused");
     assert.equal(notice("git push origin :old-branch"), "", "a deletion sends no commit");
-    // Luna round 2: a --delete push sends no commit; pushes that send unnamed refs say so.
     for (const deletion of ["git push origin --delete old-branch", "git push -d origin old-branch", "git push --del origin x"]) {
       assert.equal(notice(deletion), "", `a deletion sends no commit: ${deletion}`);
     }
     assert.deepEqual(pushSourceRefs("git push -o ci.skip origin feature"), ["feature"], "-o's value is not a delete flag");
-    const unnamed = /this push can send branches or tags it does not name/;
-    for (const wide of ["git push --tags origin", "git push --all origin", "git push --mirror origin", "git push origin 'refs/heads/*:refs/heads/*'"]) {
-      assert.match(notice(wide), unnamed, `unnamed refs warn: ${wide}`);
+    const unnamed = /this push can send branches or tags it does not name.*the push is refused/;
+    for (const wide of [
+      "git push --tags origin", "git push --all origin", "git push --mirror origin", "git push origin 'refs/heads/*:refs/heads/*'",
+      // Codex App P2 on #3342: a bare `:` pushes every matching branch.
+      "git push origin :", "git push origin +:", "git push origin feature :",
+    ]) {
+      assert.match(notice(wide), unnamed, `unnamed refs are refused: ${wide}`);
     }
     assert.doesNotMatch(notice("git push --follow-tags origin feature"), unnamed, "--follow-tags is not --tags");
     refs["push.default"] = "matching";
-    assert.match(notice("git push"), unnamed, "no refspec under push.default=matching warns");
+    assert.match(notice("git push"), unnamed, "no refspec under push.default=matching is refused");
     assert.doesNotMatch(notice("git push origin feature"), unnamed, "a named refspec ignores push.default");
     delete refs["push.default"];
+    // Codex App P2 on #3342: with no refspec, a remote.<name>.push mapping picks what is sent, not HEAD.
+    const remoteKey = "^remote\\..*\\.(push|mirror)$";
+    refs[remoteKey] = "remote.origin.push refs/heads/unreviewed:refs/heads/x";
+    assert.match(notice("git push"), unnamed, "no refspec under a remote push mapping is refused");
+    assert.match(notice("git push origin"), unnamed, "a remote name alone still uses the mapping");
+    assert.doesNotMatch(notice("git push origin feature"), unnamed, "a named refspec overrides the mapping");
+    // Codex App P2 on #3342: a remote set to mirror sends every ref, named branch or not.
+    refs[remoteKey] = "remote.origin.mirror true";
+    assert.match(notice("git push"), unnamed, "a mirror remote is refused");
+    assert.match(notice("git push origin feature"), unnamed, "a mirror remote is refused even with a named branch");
+    refs[remoteKey] = "remote.origin.mirror false";
+    assert.equal(notice("git push origin feature"), "", "mirror=false is a normal remote");
+    delete refs[remoteKey];
+    // Codex App P2 on #3342: command-line config can change what a push sends.
+    const cliConfig = /sets git config on the command line/;
+    for (const viaCli of [
+      "git -c push.default=matching push", "git -C . -c remote.origin.mirror=true push origin feature",
+      "git --config-env=remote.origin.push=V push", "GIT_CONFIG_PARAMETERS=x git push origin feature",
+    ]) {
+      assert.match(notice(viaCli), cliConfig, `command-line config is refused: ${viaCli}`);
+    }
+    assert.match(prePushReviewNotice({ segment: "git push origin feature", repoDir: commonDir, runGit: fakeGit,
+      command: "export GIT_CONFIG_COUNT=1; git push origin feature" }), cliConfig, "GIT_CONFIG set earlier in the command");
+    assert.equal(notice("git -C ../x push origin feature"), "", "-C is not -c");
+    assert.equal(notice("git push -o ci.skip origin feature"), "", "a push option is not config");
     assert.deepEqual(pushSourceRefs("git push -u origin HEAD:feature"), ["HEAD"]);
     assert.deepEqual(pushSourceRefs("git -C ../x push --force-with-lease=a:b origin refs/heads/a:b c"), ["refs/heads/a", "c"]);
-    assert.throws(() => recordReviewReceipt({ dir, kind: "sol", head, verdict: "clean" }), /unknown review kind/);
+    assert.throws(() => recordReviewReceipt({ dir, kind: "terra", head, verdict: "clean" }), /unknown review kind/);
     assert.throws(() => recordReviewReceipt({ dir, kind: "luna", head: "abc", verdict: "clean" }), /40-character head/);
-    for (let i = 0; i < 405; i += 1) recordReviewReceipt({ dir, kind: "luna", head: i.toString(16).padStart(40, "0"), verdict: "clean" });
-    assert.equal(readdirSync(dir).length, 400, "only the newest 400 receipts are kept");
-    // PR #3063 Codex App P2: slow git cannot run past the notice deadline.
+    // Slow git cannot run past the deadline (PR #3063 Codex App P2), and running out of time refuses.
     let fakeNow = 0;
     const slowGit = (args) => { fakeNow += 4_000; return fakeGit(args); };
-    const timed = prePushReviewNotice({ segment: "git push origin other-branch:a other-branch:b other-branch:c", repoDir: commonDir, runGit: slowGit, clock: () => fakeNow, deadlineMs: 10_000 });
-    assert.equal((timed.match(/bbbbbbbbbbbb/g) || []).length, 2, "two refs checked before the deadline");
-    assert.match(timed, /ran out of time .*The push goes through\.\n$/, "the rest are skipped with a warning");
-    assert.match(prePushReviewNotice({ segment: "git push", repoDir: commonDir, runGit: fakeGit, clock: () => 5, deadlineMs: 5 }), /^CODEX PUSH WARNING: ran out of time/);
+    const timed = prePushReviewNotice({ segment: "git push origin feature:a feature:b feature:c", repoDir: commonDir, runGit: slowGit, clock: () => fakeNow, deadlineMs: 10_000 });
+    assert.match(timed, /^CODEX PUSH GATE: ran out of time .*the push is refused/, "out of time is refused, not waved through");
+    assert.match(prePushReviewNotice({ segment: "git push", repoDir: commonDir, runGit: fakeGit, clock: () => 5, deadlineMs: 5 }), /^CODEX PUSH GATE: ran out of time/);
     const broken = prePushReviewNotice({ segment: "git push", repoDir: commonDir, runGit: () => { throw new Error("git missing"); } });
-    assert.match(broken, /^CODEX PUSH WARNING: could not check .*git missing.*The push goes through\.\n$/s, "a failure only warns");
+    assert.match(broken, /^CODEX PUSH GATE: could not check .*git missing.*the push is refused\.\n$/s, "a failure refuses (fails closed)");
+    for (let i = 0; i < 405; i += 1) recordReviewReceipt({ dir, kind: "luna", head: i.toString(16).padStart(40, "0"), verdict: "clean" });
+    assert.equal(readdirSync(dir).length, 400, "only the newest 400 receipts are kept");
+
+    // End to end through the guard: a real repo whose new commit has no review is refused, plain or nested.
+    const fresh = makeRepo("src/components/Fresh.tsx", "export const fresh = 1;\n");
+    writeFileSync(path.join(fresh.repo, "src", "components", "Fresh.tsx"), "export const fresh = 2;\n", "utf8");
+    git(fresh.repo, ["commit", "-am", "unreviewed change"]);
+    const unreviewed = git(fresh.repo, ["rev-parse", "HEAD"]);
+    for (const command of [
+      "git push origin HEAD:feature/test", "bash -c 'git push origin HEAD:feature/test'", "git status; git push origin feature/test",
+      // Luna HIGH: a quoted git path with spaces is still git.
+      "& 'C:\\Program Files\\Git\\cmd\\git.exe' push origin HEAD:feature/test", "\"C:/Program Files/Git/bin/git.exe\" push origin HEAD:feature/test",
+      "GIT_TRACE=0 git push origin HEAD:feature/test",
+      // Accepted trade-off: text that only mentions a push is treated as one; Codex rewords it.
+      "gh api repos/o/r/pulls/5/comments/9/replies -f body='x | No git push happened.'",
+    ]) {
+      const verdict = evaluateProductionAction({ toolName: "Bash", toolInput: { command }, repoDir: fresh.repo });
+      assert.equal(verdict.blocked, true, `an unreviewed commit is refused: ${command}`);
+      assert.match(verdict.reason, /CODEX PUSH GATE: no record that Luna xhigh reviewed/, command);
+    }
+    assert.equal(evaluateProductionAction({ toolName: "Bash", toolInput: { command: "git push origin --delete old-branch" }, repoDir: fresh.repo }).blocked, false, "deleting a branch needs no review");
+    recordReviewReceipt({ dir: receiptDirFor(path.join(fresh.repo, ".git")), kind: "luna", head: unreviewed, verdict: "findings" });
+    assert.equal(evaluateProductionAction({ toolName: "Bash", toolInput: { command: "git push origin HEAD:feature/test" }, repoDir: fresh.repo }).blocked, false, "after Luna runs on the commit, the push goes");
   }
   console.log("OK - production action guard checks passed.");
 } finally {

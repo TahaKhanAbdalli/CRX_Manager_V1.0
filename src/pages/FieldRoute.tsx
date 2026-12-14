@@ -8,7 +8,7 @@
  * (drivers can't see unassigned stops under RLS; owner decision 2026-06-14).
  *
  * Additive surface — never edits DeliveryDetail.tsx. Tapping a stop opens the
- * per-stop runner (/my-route/:id). See docs/roadmap/field-mode-build-plan.md.
+ * per-stop runner (/my-route/:id).
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';

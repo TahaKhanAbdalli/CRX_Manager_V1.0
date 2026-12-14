@@ -10,7 +10,8 @@
  * throws (e.g. a billed customer or product label could not be resolved — the #11
  * compliance ABORT) or returns null (deleted) is recorded as EXCLUDED with a plain
  * reason, so the caller can list it on the report and in a toast. The grand total is
- * therefore never quietly wrong.
+ * therefore never quietly wrong. For a finished batch, a payer verification gap is
+ * shown beside the job and does not remove its filed quantities from the total.
  *
  * Job numbers for the excluded list are pre-fetched once (a single jobs query over
  * the selected ids) so an excluded job still shows a human-readable label even when
@@ -57,7 +58,7 @@ export async function fetchChemicalSummaryData(jobIds: string[]): Promise<Chemic
   for (const jobId of uniqueIds) {
     const jobNumber = numberById.get(jobId) ?? null;
     try {
-      const data = await fetchChemicalApplicationReportData(jobId, { keptEpa: false });
+      const data = await fetchChemicalApplicationReportData(jobId, { keptEpa: 'filed-only', allowUnverifiedBatchPayers: true });
       if (!data) {
         excluded.push({ job_id: jobId, job_number: jobNumber, reason: 'Job no longer exists' });
         continue;

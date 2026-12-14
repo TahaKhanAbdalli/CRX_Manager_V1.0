@@ -296,7 +296,7 @@ export default function LogbookReport() {
     { key: 'applicator_name', header: 'Applicator', sortable: true, render: (r) => r.applicator_name || '-' },
     { key: 'field_name', header: 'Field', sortable: true, render: (r) => r.field_name || '-' },
     { key: 'total_acres', header: 'Acres', sortable: true, render: (r) => r.total_acres?.toLocaleString() || '-' },
-    { key: 'total_volume', header: 'Volume', render: (r) => r.total_volume ? `${r.total_volume} ${r.total_volume_unit || ''}` : '-' },
+    { key: 'total_volume', header: 'Volume', render: (r) => r.total_volume != null ? `${r.total_volume} ${r.total_volume_unit || ''}` : '-' },
     { key: 'vehicle_name', header: 'Vehicle', render: (r) => r.vehicle_name || '-' },
     { key: 'product_data', header: 'Products', render: (r) => {
       const prods = r.product_data as ApplicationProduct[];

@@ -1,0 +1,12 @@
+## 2026-12-10 — The opening invoice keeps its recorded rep; the summary bar's AR balance follows "own customers"
+
+**Decision (Taha, 10 Dec: "keep recorded rep + AR in this PR"):** an opening-balance invoice keeps the rep it was recorded with when its customer is later reassigned, as every invoice keeps its sale's rep; and the Customer page summary bar's AR balance is shown to a sales rep only for an own customer (commission split).
+**Why:** answers Sol r1's HIGH on the M14 follow-up (reassignment leaves collection with the former rep) with the rule every other invoice already follows; the summary bar was the last place a rep still saw another rep's customer's amount owed (Mason, #51 Q9).
+**Option A (Taha, 10 Dec):** the rep on record is named on the opening invoice only while the customer's commission split also names them; a rep on record off the split gets none, so the invoice never shows an amount owed to a rep the split doesn't name (for example in the balance listing).
+**What this forbids/implies:** no trigger moves `salesman_id` on reassignment, and there is no manual transfer of a posted opening invoice to another rep. An opening invoice with no rep is collected by admin or Office; one whose customer moved to another rep is collected by its recorded rep (while still an active sales rep) or by admin or Office. `get_customer_summary` returns `ar_balance_cents` null for a sales rep off the split (as `get_customer_prep_card`'s `open_ar_cents`); its other figures stay open. Migration `20270424020000_m14_rep_scope_followup.sql`.
+
+## 2026-12-10 — Accepted (pre-existing, M8): the credit-limit warning shows a rep any customer's open AR
+
+**Decision (Taha, 10 Dec: "all your picks"):** accepted for the M14 follow-up (#3426), not fixed there. `check_customer_credit_limit` and `customer_credit_exposure` (M8, `20270405130000`) return a customer's full open AR to any active rep, and the job screen's over-limit warning shows that amount, including on a customer whose commission split doesn't name the rep.
+**Why:** pre-existing since M8 and outside the two asks; Sol r3 raised it as a pre-existing HIGH. Whether an off-split rep should still see "over credit limit", without the amount, is a business rule for Mason (Q9).
+**What this forbids/implies:** until Mason answers, a rep can still see an off-split customer's amount owed in that warning; any change goes in its own reviewed PR.

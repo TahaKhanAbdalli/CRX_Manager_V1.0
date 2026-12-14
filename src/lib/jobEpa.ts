@@ -4,7 +4,7 @@
  */
 import { supabase } from './db';
 
-const EPA_NOT_RECORDED = 'Not recorded';
+export const EPA_NOT_RECORDED = 'Not recorded';
 // Mason 2026-11-24: a product kept with no number (most adjuvants/fertilizers) prints a dash, as before the spray.
 const EPA_NONE = '—';
 

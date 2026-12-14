@@ -5,6 +5,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 // with the same posted/overdue + past-due + open-balance rule as before.
 const OVERDUE_ROWS = [
   { id: 'chem-1', invoice_number: 'INV-C1', invoice_type: 'chemical_sale', due_date: '2026-10-01', balance_cents: 12500, customer: { farm_name: 'Chem Farm' } },
+  { id: 'open-1', invoice_number: 'INV-O1', invoice_type: 'opening_balance', due_date: '2026-10-01', balance_cents: 80000, customer: { farm_name: 'Carried Farm' } },
   ...Array.from({ length: 6 }, (_, i) => ({
     id: `field-${i}`,
     invoice_number: `FA-${i}`,
@@ -96,12 +97,15 @@ describe('OfficeCockpit overdue AR tile', () => {
   it('reads chemical-sale invoices with the same overdue rule and counts them', async () => {
     render(<OfficeCockpit />);
     expect(await screen.findByText('Overdue AR', {}, { timeout: 5000 })).toBeTruthy();
-    expect(overdueFilters.invoiceTypes).toEqual(['field_application', 'chemical_sale', 'misc_charge']);
+    expect(overdueFilters.invoiceTypes).toEqual(['field_application', 'chemical_sale', 'misc_charge', 'opening_balance']);
     expect(overdueFilters.statuses).toEqual(['posted', 'overdue']);
     // 12 matching invoices, 6 listed.
     expect(screen.getByText('+6 more')).toBeTruthy();
     expect(screen.getByText('Chem Farm')).toBeTruthy();
     expect(screen.getByText('Chemical')).toBeTruthy();
+    // M14 (Mason's #3146 review, LOW): a Chem Man opening balance is named as one, not "Misc charge".
+    expect(screen.getByText('Opening balance')).toBeTruthy();
+    expect(screen.queryByText('Misc charge')).toBeNull();
   });
 
   it('opens a chemical invoice in Invoices and a field-app invoice in Field Invoices', async () => {

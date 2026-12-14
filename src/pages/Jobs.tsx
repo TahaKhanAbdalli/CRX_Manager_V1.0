@@ -283,14 +283,11 @@ export default function Jobs() {
   const [projectedExporting, setProjectedExporting] = useState(false);
   // Field-app parity #14: bulk Master Mix Summary (combined tank mix + per-capacity loads).
   const [masterMixExporting, setMasterMixExporting] = useState(false);
-  // Original applicator-sheet print state for the row and selection actions.
+  // Original applicator-sheet print state for the selection action.
   const [sheetExporting, setSheetExporting] = useState(false);
-  const [rowSheetId, setRowSheetId] = useState<string | null>(null);
   const [printOptionsOpen, setPrintOptionsOpen] = useState(false);
-  // #10: per-row Loader Worksheet print in progress (the job id being generated).
-  const [rowLoaderId, setRowLoaderId] = useState<string | null>(null);
-  // #11: per-row Chemical Application Report print in progress (job id being generated).
-  const [rowChemReportId, setRowChemReportId] = useState<string | null>(null);
+  const rowPrintsInFlight = useRef(new Set<string>());
+  const [pendingRowPrints, setPendingRowPrints] = useState<ReadonlySet<string>>(() => new Set());
   // Per-row expander state, keyed "<jobId>:<field>" (customers | locations).
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   // Field-app parity #15: the DataTable's in-table search box + column sort are
@@ -1134,17 +1131,29 @@ export default function Jobs() {
     setLoaderExporting(false);
   };
 
+  const runRowPrint = async (key: string, print: () => Promise<void>) => {
+    // Claim synchronously so a repeat activation cannot get through before React renders.
+    const inFlight = rowPrintsInFlight.current;
+    if (inFlight.has(key)) return;
+    inFlight.add(key);
+    setPendingRowPrints(new Set(inFlight));
+    try {
+      await print();
+    } finally {
+      inFlight.delete(key);
+      setPendingRowPrints(new Set(inFlight));
+    }
+  };
+
   // Field-app parity #10: print ONE job's Loader Worksheet straight from its list
   // row (no bulk selection needed — works for any viewer, incl. applicators). Uses
   // the same fetch + single-job generator as the rest of the loader feature, then
   // best-effort stamps the print audit and refreshes the row.
-  const handleRowLoaderWorksheet = async (jobId: string) => {
-    setRowLoaderId(jobId);
+  const handleRowLoaderWorksheet = (jobId: string) => runRowPrint(`loader:${jobId}`, async () => {
     try {
       const data = await fetchLoaderWorksheetData([jobId], office);
       if (data.length === 0) {
         toast('error', 'No loader-worksheet data for that job.');
-        setRowLoaderId(null);
         return;
       }
       await generateLoaderWorksheetPdf(data[0]);
@@ -1157,30 +1166,26 @@ export default function Jobs() {
       Sentry.captureException(toSentryError(err), { extra: { context: 'jobs_row_loader_worksheet' } });
       toast('error', sanitizeError(err));
     }
-    setRowLoaderId(null);
-  };
+  });
 
   // Field-app parity #11: print ONE job's Chemical Application Report straight from
   // its list row (no bulk selection needed — works for any viewer). Re-fetches the
   // job's full mix/fields/product-label data via the SHARED applicator-sheet gatherer
   // (so the figures match the Applicator Sheet), generates the chemical-centric PDF,
   // then best-effort stamps the print audit and refreshes the row.
-  const handleRowChemicalReport = async (jobId: string) => {
-    setRowChemReportId(jobId);
+  const handleRowChemicalReport = (jobId: string) => runRowPrint(`chemical-report:${jobId}`, async () => {
     try {
       const data = await fetchChemicalApplicationReportData(jobId, { office });
       if (!data) {
         toast('error', 'No chemical-report data for that job.');
-        setRowChemReportId(null);
         return;
       }
       // Gate a blank report: the row icon shows on EVERY job, but a job with no
       // chemicals or no fields would produce an official-looking empty PDF (and stamp
       // printed_at). JobDetail only shows its print buttons when the job has both, so
       // mirror that here before generating/stamping (Codex P2).
-      if (data.products.length === 0 || data.fields.length === 0) {
+      if (!data.filedPasses && (data.products.length === 0 || data.fields.length === 0)) {
         toast('error', 'This job has no chemicals/fields to report — add them before printing.');
-        setRowChemReportId(null);
         return;
       }
       await generateChemicalApplicationReportPdf(data);
@@ -1196,17 +1201,15 @@ export default function Jobs() {
       Sentry.captureException(toSentryError(err), { extra: { context: 'jobs_row_chemical_report' } });
       toast('error', sanitizeError(err));
     }
-    setRowChemReportId(null);
-  };
+  });
 
   // Print one Original applicator sheet from the list. The shared fetcher produces
   // the same route-ordered fields/products as the JobDetail sheet, while maps are
   // deliberately best-effort so a missing token never blocks the crew packet.
-  const handleRowApplicatorSheet = async (jobId: string) => {
-    setRowSheetId(jobId);
+  const handleRowApplicatorSheet = (jobId: string) => runRowPrint(`applicator-sheet:${jobId}`, async () => {
     try {
       const data = await fetchApplicatorSheetData(jobId, office);
-      if (!data || data.products.length === 0 || data.fields.length === 0) {
+      if (!data || (!data.filedPasses && (data.products.length === 0 || data.fields.length === 0))) {
         toast('error', 'This job needs fields and chemicals before printing an applicator sheet.');
         return;
       }
@@ -1232,10 +1235,8 @@ export default function Jobs() {
         Sentry.captureException(toSentryError(err), { extra: { context: 'jobs_row_applicator_sheet' } });
       }
       toast('error', failure.message);
-    } finally {
-      setRowSheetId(null);
     }
-  };
+  });
 
   // Generate individual applicator-sheet packets in selection order. This stays
   // intentionally sequential: a large selection must not fire dozens of Mapbox
@@ -1259,7 +1260,7 @@ export default function Jobs() {
       for (const job of selectedRows) {
         try {
           const data = await fetchApplicatorSheetData(job.id);
-          if (!data || data.products.length === 0 || data.fields.length === 0) {
+          if (!data || (!data.filedPasses && (data.products.length === 0 || data.fields.length === 0))) {
             skippedJobNumbers.push(job.job_number);
             continue;
           }
@@ -1629,7 +1630,8 @@ export default function Jobs() {
           <button
             type="button"
             onClick={(e) => { e.stopPropagation(); handleRowLoaderWorksheet(r.id); }}
-            disabled={rowLoaderId === r.id}
+            disabled={pendingRowPrints.has(`loader:${r.id}`)}
+            aria-busy={pendingRowPrints.has(`loader:${r.id}`)}
             title="Print Loader Worksheet"
             aria-label={`Print loader worksheet for job ${r.job_number}`}
             className="text-secondary hover:text-crx-green disabled:opacity-40 transition-colors"
@@ -1639,7 +1641,8 @@ export default function Jobs() {
           <button
             type="button"
             onClick={(e) => { e.stopPropagation(); handleRowApplicatorSheet(r.id); }}
-            disabled={rowSheetId === r.id}
+            disabled={pendingRowPrints.has(`applicator-sheet:${r.id}`)}
+            aria-busy={pendingRowPrints.has(`applicator-sheet:${r.id}`)}
             title="Print Applicator Sheet"
             aria-label={`Print applicator sheet for job ${r.job_number}`}
             className="text-secondary hover:text-crx-green disabled:opacity-40 transition-colors"
@@ -1652,7 +1655,8 @@ export default function Jobs() {
           <button
             type="button"
             onClick={(e) => { e.stopPropagation(); handleRowChemicalReport(r.id); }}
-            disabled={rowChemReportId === r.id}
+            disabled={pendingRowPrints.has(`chemical-report:${r.id}`)}
+            aria-busy={pendingRowPrints.has(`chemical-report:${r.id}`)}
             title="Print Chemical Application Report"
             aria-label={`Print chemical application report for job ${r.job_number}`}
             className="text-secondary hover:text-crx-green disabled:opacity-40 transition-colors"

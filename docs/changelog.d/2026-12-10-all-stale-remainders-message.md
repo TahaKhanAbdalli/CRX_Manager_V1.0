@@ -1,0 +1,3 @@
+## 2026-12-10 - Delivery Remainders: scheduling when nothing is left shows a clear message
+
+When every pending remainder on a delivery is stale (the order no longer owes it, or the order is cancelled or voided), scheduling a follow-up now says "Nothing was scheduled. None of these remainders can be scheduled right now..." instead of the raw code `NO_PENDING_REMAINDERS`. Message only; the database behaviour is unchanged (the refusal still rolls back, so the stale rows stay listed). The other items in the known-issues file stay logged there (dismiss action, Fix Delivery preview, maintenance restore, Sol round 5 items); the file is kept for them.

@@ -14,6 +14,17 @@ The map's own "Verification Note (2026-05-20)" documents that a previous grep-he
 
 Lead with **recommendations**, not just lists — for every real issue, say what you'd do about it and why.
 
+## Target — staging or production (required)
+
+The workflow needs `args: { target: "staging" }` or `{ target: "production" }`; with neither it runs nothing and returns BLOCKED. Reviewing a change headed for staging, or whenever production must not be queried, use **staging**:
+
+```bash
+node scripts/staging-db-readonly.mjs lock     # Supabase MCP tools denied in this checkout (they reach production)
+node scripts/staging-db-readonly.mjs ref      # confirm fsnjredpmakbmhwowjjt
+```
+
+Run the workflow with `{ target: "staging" }`, then **always** `node scripts/staging-db-readonly.mjs unlock`, even if it failed (a forgotten lock expires after 6 hours). Agents read staging only through `scripts/staging-db-readonly.mjs sql|advisors`; a layer whose evidence does not show the staging ref counts as BLOCKED. In the report, write the target in **Scope** and say "staging" wherever the template below says "live". Production runs keep the Supabase MCP path below.
+
 ## Step 0 — Refresh ground truth (do these in parallel)
 
 ```bash
@@ -28,7 +39,7 @@ Then, for grounding (not as truth), make sure the regenerated `docs/app-workflow
 
 ## Step 1 — Run the review-workflow Workflow
 
-Invoke the `review-workflow` Workflow (no args needed). It runs four layers concurrently, each reading actual code + querying the live DB via Supabase MCP, then verifies BLOCKER/HIGH findings adversarially. The four layers it encodes (full prompts live in the script):
+Invoke the `review-workflow` Workflow with the chosen `target` (see above). It runs four layers concurrently, each reading actual code + querying the target database (Supabase MCP for production, `scripts/staging-db-readonly.mjs` for staging), then verifies BLOCKER/HIGH findings adversarially. The four layers it encodes (full prompts live in the script):
 
 - **Layer A — Graph & connection integrity** (orphan pages, broken navigation, dead RPCs, page→RPC wiring, role gating). Knows the false-positive traps: `/customers/new`→`:id`, TopBar bell panels, FinancialDashboard array-config menu, `INTERNAL_RPCS`, `/payments` is intentionally admin+sales, `get_field_geojson` is live.
 - **Layer B — Lifecycle / state-machine integrity** (4-way reconciliation per entity: live CHECK vs documented lifecycle (`docs/manual/ARCHITECTURE.md`) vs map SVG vs actual RPC transitions; ghost states, orphan states, status-string drift like `'void'` vs `'voided'`).

@@ -95,7 +95,8 @@ export default function CustomerTransactionReview() {
       toast('error', `Failed to load transactions: ${failure}`);
     } else {
       setLoadFailed(false);
-      setData(loaded);
+      // M14: the server names an opening balance by its raw type; the row reads "Opening balance" everywhere.
+      setData(loaded.map((r) => (r.transaction_type === 'Invoice' && r.description === 'opening_balance' ? { ...r, transaction_type: 'Opening balance', description: 'Opening balance' } : r)));
     }
     setLoadedKey(`${customerId}|${startDate}|${endDate}`);
     setLoading(false);

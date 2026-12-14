@@ -34,6 +34,8 @@ interface DraftEnvelope<T> {
 export function useFormDraft<T extends object>(
   key: string,
   currentState?: T,
+  /** How long a kept draft lasts; defaults to 4 hours. */
+  ttlMs = DRAFT_TTL_MS,
 ): {
   draft: T | null;
   saveDraft: (state: T) => void;
@@ -64,7 +66,7 @@ export function useFormDraft<T extends object>(
       const raw = localStorage.getItem(storageKey);
       if (!raw) return null;
       const envelope = JSON.parse(raw) as DraftEnvelope<T>;
-      if (Date.now() - envelope.savedAt > DRAFT_TTL_MS) {
+      if (Date.now() - envelope.savedAt > ttlMs) {
         localStorage.removeItem(storageKey);
         return null;
       }

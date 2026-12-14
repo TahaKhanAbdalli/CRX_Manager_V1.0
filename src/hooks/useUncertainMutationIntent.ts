@@ -489,6 +489,7 @@ async function coordinateDurableRecord<T>(
   localMirror: DurableMutationIntentRecord<T> | null = null,
   ownAttemptRequestVersion: string | null = null,
   expectedIdempotencyKey?: string,
+  requireFreshAfter?: string | null,
 ): Promise<{ record: DurableMutationIntentRecord<T>; conflict: boolean }> {
   const db = await openDurableIntentDb();
   try {
@@ -511,6 +512,13 @@ async function coordinateDurableRecord<T>(
           : stored
             ? blockedDurableRecord(options)
             : localMirror ?? proposed;
+        // A peer can start and finish a receipt while the caller rechecks balances.
+        // Compare inside the same transaction that would create the new request.
+        if (requireFreshAfter !== undefined && existing !== proposed
+          && (existing.status !== 'resolved' || existing.requestVersion !== requireFreshAfter)) {
+          result = { record: existing, conflict: true };
+          return;
+        }
         if (
           expectedIdempotencyKey !== undefined
           && (existing.status !== 'pending' || existing.idempotencyKey !== expectedIdempotencyKey)
@@ -875,6 +883,11 @@ export function useUncertainMutationIntent<T>(options?: DurableMutationIntentOpt
   const [isIntentResolved, setIsIntentResolved] = useState(initialRecord?.status === 'resolved'
     && (!savedAttempt || initialRecord.requestVersion === savedAttempt.requestVersion));
   const [isForeignIntentLocked, setIsForeignIntentLocked] = useState(Boolean(initialPending && !initialOwned));
+  // Read-only: the saved request another scope or surface owns (same user, this browser), so a screen can say where to retry it.
+  const [foreignRequest, setForeignRequest] = useState<{ surface: string; scope: string; intent: T } | null>(
+    initialPending && !initialOwned
+      ? { surface: initialVisible.surface, scope: initialVisible.scope, intent: initialVisible.intent } : null,
+  );
   const [retryNotAfterMs, setRetryNotAfterMs] = useState<number | null>(
     initialPending ? initialVisible.retryNotAfterMs : null,
   );
@@ -904,6 +917,7 @@ export function useUncertainMutationIntent<T>(options?: DurableMutationIntentOpt
     setUnresolvedIntent(owned ? visible.intent : null);
     setHasUnresolvedRecord(pending);
     setIsForeignIntentLocked(Boolean(pending && !owned));
+    setForeignRequest(pending && !owned ? { surface: visible.surface, scope: visible.scope, intent: visible.intent } : null);
     setRetryNotAfterMs(pending ? visible.retryNotAfterMs : null);
     setLockedRequest(owned ? visible : null);
   }, [scope, surface]);
@@ -995,7 +1009,7 @@ export function useUncertainMutationIntent<T>(options?: DurableMutationIntentOpt
   // new request would carry a new key and could apply the mutation twice.
   const beginIntentNow = useCallback(async (
     intent: T,
-    beginOptions?: { requireIdempotencyKey?: string },
+    beginOptions?: { requireIdempotencyKey?: string; requireFreshAfter?: string | null },
   ): Promise<T> => {
     activateCurrentIdentity(true);
     const requiredKey = beginOptions?.requireIdempotencyKey;
@@ -1057,6 +1071,7 @@ export function useUncertainMutationIntent<T>(options?: DurableMutationIntentOpt
           mirrorRecord,
           attemptRecordRef.current?.requestVersion ?? null,
           requiredKey,
+          beginOptions?.requireFreshAfter,
         );
         writeDurableRecord(storageKey, coordinated.record);
         if (coordinated.conflict) {
@@ -1084,7 +1099,7 @@ export function useUncertainMutationIntent<T>(options?: DurableMutationIntentOpt
   }, [acknowledgmentKey, activateCurrentIdentity, applyRecord, getIntentIdentityRef, options, scope, storageKey, surface]);
 
   const beginIntent = useCallback(
-    (intent: T, beginOptions?: { requireIdempotencyKey?: string }): Promise<T> =>
+    (intent: T, beginOptions?: Parameters<typeof beginIntentNow>[1]): Promise<T> =>
       inPrepareTurn(storageKey, () => beginIntentNow(intent, beginOptions)),
     [beginIntentNow, storageKey],
   );
@@ -1121,10 +1136,13 @@ export function useUncertainMutationIntent<T>(options?: DurableMutationIntentOpt
       return;
     }
     const attempt = attemptRecordRef.current;
+    // With no attempt of its own, a screen may settle the unanswered request it shows (another tab of this screen
+    // saved it after this one opened), and only that exact version.
+    const shown = intentRef.current !== null && recordRef.current?.status === 'pending' ? recordRef.current : null;
     const resolved = await resolveCoordinatedRecord(
       storageKey,
       options,
-      attempt?.requestVersion ?? null,
+      attempt?.requestVersion ?? shown?.requestVersion ?? null,
     );
     if (resolved) {
       if (storageKey) writeDurableRecord(storageKey, resolved);
@@ -1330,6 +1348,17 @@ export function useUncertainMutationIntent<T>(options?: DurableMutationIntentOpt
       ? idempotencyKeyRef.current : null),
     [],
   );
+  // This screen's own unanswered attempt's key, even after a peer tab resolved the shared record, else the key of the
+  // unanswered request it shows (another tab of this screen saved it after this one opened); for a read-only
+  // "was it recorded?" lookup, never for sending (getIdempotencyKey guards sends).
+  const getAttemptIdempotencyKey = useCallback(() => {
+    const attempt = attemptRecordRef.current;
+    if (attempt) {
+      return attempt.status === 'pending' && attempt.surface === surface && attempt.scope === scope
+        ? attempt.idempotencyKey : null;
+    }
+    return intentRef.current !== null && recordRef.current?.status === 'pending' ? idempotencyKeyRef.current : null;
+  }, [scope, surface]);
   const getIsIntentResolved = useCallback(() => {
     const record = recordRef.current;
     const attempt = attemptRecordRef.current;
@@ -1339,6 +1368,13 @@ export function useUncertainMutationIntent<T>(options?: DurableMutationIntentOpt
 
   return {
     beginIntent,
+    // Capture the render that staff confirmed. Own attempts already keep their
+    // original key on replay. Peer retries must still match the displayed key.
+    reviewedRequest: lockedRequest
+      ? savedAttempt?.requestVersion === lockedRequest.requestVersion
+        ? undefined
+        : { requireIdempotencyKey: lockedRequest.idempotencyKey }
+      : { requireFreshAfter: initialRecord?.status === 'resolved' ? initialRecord.requestVersion : null },
     getIdempotencyKey,
     resolveIntent,
     classifyFailure,
@@ -1346,10 +1382,12 @@ export function useUncertainMutationIntent<T>(options?: DurableMutationIntentOpt
     unresolvedIntent,
     getUnresolvedIntent,
     getPendingIdempotencyKey,
+    getAttemptIdempotencyKey,
     isIntentResolved,
     getIsIntentResolved,
     isIntentLocked: hasUnresolvedRecord,
     isForeignIntentLocked,
+    foreignRequest,
     // eslint-disable-next-line react-hooks/purity -- the retryNotAfterMs effect above re-renders exactly when the window expires, so this clock read cannot go stale
     isRetryExpired: retryNotAfterMs !== null && Date.now() >= retryNotAfterMs,
     // Set only when the signed-in staff member may clear the locked request: its known deadline has passed.

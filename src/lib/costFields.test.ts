@@ -31,13 +31,10 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = join(HERE, '..');
 const COST_TABLES = Object.keys(COST_COLUMNS) as CostTable[];
 
-// Keep the production registry authoritative while this feature branch includes its pending
-// staging migration. Remove this exact overlay after 20261231120000_sales_tax_checkbox applies live.
-const PENDING_STAGING_COLUMNS: Partial<Record<CostTable, readonly string[]>> = {
-  orders: ['sales_tax'],
-  // 20270303130000 (local candidate): REI/PHI not-applicable flags. Prune once the registry is regenerated.
-  products: ['rei_not_applicable', 'phi_not_applicable'],
-};
+// The production registry only lists applied columns. Remove this overlay after #3330 is applied
+// and the registry is regenerated. Keep the live column list authoritative for all other columns.
+const PENDING_JOB_COST_COLUMNS = ['catalog_cost_stock_cents', 'catalog_cost_factor'] as const;
+
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
@@ -180,18 +177,22 @@ describe('cost columns are never read by the screens', () => {
 describe('column lists match the schema registry', () => {
   const registry = JSON.parse(
     readFileSync(join(HERE, '..', '..', '.claude', 'schema-registry.json'), 'utf8'),
-  ) as { columns: Record<string, string[]> };
+  ) as { columns: Record<string, string[]>; _meta: { applied_migration_names: string[] } };
+  const jobCostPending = !registry._meta.applied_migration_names
+    .some((name) => name.replace(/\.sql$/, '').endsWith('_job_catalog_cost_basis'));
 
   for (const table of COST_TABLES) {
     it(`${table}: SAFE_COLUMNS + COST_COLUMNS is exactly the table`, () => {
-      const live = registry.columns[table];
-      expect(live, `${table} missing from the registry`).toBeDefined();
+      const registered = registry.columns[table];
+      expect(registered, `${table} missing from the registry`).toBeDefined();
+      const live = table === 'job_chemicals' && jobCostPending
+        ? [...new Set([...registered, ...PENDING_JOB_COST_COLUMNS])]
+        : registered;
       const cost: string[] = [...COST_COLUMNS[table]];
       for (const column of cost) expect(live).toContain(column);
       const safe = SAFE_COLUMNS[table].split(',').map((c) => c.trim());
       expect(new Set(safe).size).toBe(safe.length);
-      const expectedColumns = [...new Set([...live, ...(PENDING_STAGING_COLUMNS[table] ?? [])])];
-      expect([...safe].sort()).toEqual(expectedColumns.filter((c) => !cost.includes(c)).sort());
+      expect([...safe].sort()).toEqual(live.filter((c) => !cost.includes(c)).sort());
     });
   }
 });

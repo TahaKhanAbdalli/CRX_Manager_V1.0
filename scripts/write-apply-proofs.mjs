@@ -36,6 +36,7 @@ import {
   codexReviewerEnvironment,
   codexReviewPermissionConfig,
   codexReviewProofVerdict,
+  cleanReportRefusal,
   runCodexWithSandboxFallback,
   safeReviewCaptureText,
 } from './write-codex-push-proof.mjs';
@@ -216,7 +217,11 @@ function runCodexCharter(codexBin, reviewerName, migRelPath, migrationSql, query
   const capturePath = path.join(stateDir, `codex-review-mig-${safe}-${reviewerName}-capture.txt`);
   writeFileSync(capturePath, `binary=${ranBin}${fallbackUsed ? ` (sandbox-startup fallback; primary ${codexBin} failed to start)` : ''}\nexit=${result.status}\n\nSTDOUT\n${safeReviewCaptureText(result.stdout, 'STDOUT')}\n\nSTDERR\n${safeReviewCaptureText(result.stderr, 'STDERR')}\n`, 'utf8');
   console.log(`  → captured to ${capturePath}`);
-  return { verdict: codexReviewProofVerdict({ status: result.status, stdout: result.stdout }), error: null };
+  return {
+    verdict: codexReviewProofVerdict({ status: result.status, stdout: result.stdout }),
+    refusal: cleanReportRefusal({ status: result.status, stdout: result.stdout }),
+    error: null,
+  };
 }
 
 for (const name of names) {
@@ -265,7 +270,7 @@ for (const name of names) {
       queryHash,
     });
     for (const reviewerName of REQUIRED_REVIEWERS) {
-      const { verdict, error } = runCodexCharter(
+      const { verdict, refusal, error } = runCodexCharter(
         codexBin,
         reviewerName,
         migRelPath,
@@ -280,7 +285,7 @@ for (const name of names) {
         break;
       }
       if (verdict !== 'clean') {
-        console.error(`"${reviewerName}" did NOT return a terminal CLEAN token for ${name} — NO proofs minted. Fix the findings in its capture, or PARK the migration for Mason. Never self-certify.`);
+        console.error(`"${reviewerName}" did NOT return a valid CLEAN report for ${name} — NO proofs minted. Fix the findings in its capture, or PARK the migration for Mason. Never self-certify.${refusal}`);
         allClean = false;
         break;
       }

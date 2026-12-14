@@ -5,6 +5,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { assertRpcResult, supabase } from '../../lib/db';
 import { exactDecimalSum, type ExactDecimal } from '../../lib/chemCalculator';
 import { useLoad } from '../../hooks/useLoad';
+import { hasPageAccess } from '../../lib/pagePermissions';
 import { validateInventoryPositionShape } from '../../lib/inventoryPositionValidator';
 import type { InventoryPositionRow } from '../../types';
 
@@ -36,6 +37,17 @@ export default function ProductStockCard({ productId, isActive }: ProductStockCa
   return <ProductStockCardContent productId={productId} isActive={isActive} />;
 }
 
+// Office can open Product Detail but not the Inventory page (appPages: admin and sales_rep).
+function OpenInInventoryLink({ productId }: { productId: string }) {
+  const { role, deniedPages } = useAuth();
+  if (!hasPageAccess(role, deniedPages ?? [], 'inventory')) return null;
+  return (
+    <Link to={`/inventory?product=${productId}`} className="inline-flex min-h-11 items-center text-sm font-medium text-crx-green underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-crx-green">
+      Open in Inventory
+    </Link>
+  );
+}
+
 async function readProductStock(productId: string) {
   const { data, error } = await supabase.rpc('get_inventory_position');
   const asOf = new Date();
@@ -60,7 +72,6 @@ function ProductStockCardContent({ productId }: ProductStockCardProps) {
   const rows = shown?.rows ?? [];
   const asOf = shown?.asOf ?? null;
 
-  const inventoryLink = `/inventory?product=${productId}`;
   const canShowTotal = rows.length >= 2 && rows.every((row) =>
     (row.inventory_unit || row.unit_size) === (rows[0].inventory_unit || rows[0].unit_size)
     && row.unit_size === rows[0].unit_size,
@@ -125,9 +136,7 @@ function ProductStockCardContent({ productId }: ProductStockCardProps) {
               As of {new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(asOf)}
             </p>
           )}
-          <Link to={inventoryLink} className="inline-flex min-h-11 items-center text-sm font-medium text-crx-green underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-crx-green">
-            Open in Inventory
-          </Link>
+          <OpenInInventoryLink productId={productId} />
         </div>
       )}
     </Card>

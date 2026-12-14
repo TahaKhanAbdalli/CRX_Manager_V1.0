@@ -1,16 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
+import { forgetBatchSwitch, rememberBatchSwitch, removeApplicatorPhoneTestRows, restoreLocalAdmin } from './applicator-phone-cleanup';
 import { localSql } from './local-db';
 
 // #2620: an applicator saves a field pass from the phone on a batch job with a confirmed tank load, answers the
 // field's restricted-use question (#3145's reader), records the gauge, and marks the job ready for review.
-// Invented data only; the local admin login plays the applicator and is put back afterwards.
+// Invented data only, removed afterwards (#3296); the local admin login plays the applicator and is put back afterwards.
+// After a killed run: node scripts/local-app/walkthrough.mjs test applicator-phone-restore.spec.ts
 test('applicator phone saves a pass, keeps it after reload, and marks the job ready', async ({ page }) => {
   test.setTimeout(180_000);
   const email = process.env.LOCAL_TEST_EMAIL!;
   const login = email.replaceAll("'", "''");
-  localSql(`BEGIN; SET LOCAL session_replication_role = replica;
-    UPDATE public.profiles SET role = 'admin' WHERE email = '${login}' AND role = 'applicator'; COMMIT;`);
+  restoreLocalAdmin(email);
   const actor = localSql(`SELECT id FROM public.profiles WHERE email = '${login}' AND role = 'admin';`);
   expect(actor).toMatch(/^[0-9a-f-]{36}$/);
 
@@ -21,6 +22,7 @@ test('applicator phone saves a pass, keeps it after reload, and marks the job re
   const fieldName = `Phone Test Field ${tag}`;
   const answer = `IA-${tag}`;
   const batchSwitch = localSql(`SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';`);
+  rememberBatchSwitch(batchSwitch);
   try {
     localSql(`BEGIN; SET LOCAL session_replication_role = replica;
       INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${id.customer}','Phone Test Farm ${tag} (invented)',true,1);
@@ -108,5 +110,8 @@ test('applicator phone saves a pass, keeps it after reload, and marks the job re
   } finally {
     localSql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE public.profiles SET role = 'admin' WHERE id = '${actor}'; COMMIT;
       UPDATE public.app_settings SET setting_value='${batchSwitch.replaceAll("'", "''")}' WHERE setting_key='field_batch_stock_enabled';`);
+    removeApplicatorPhoneTestRows();
+    forgetBatchSwitch();
+    expect(localSql(`SELECT count(*) FROM public.jobs WHERE id='${id.job}';`)).toBe('0');
   }
 });

@@ -9,6 +9,7 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   [/^REBATE_CLAIM_PROGRAM_PRODUCT_MISMATCH\b/, 'The selected product does not match this rebate program. Choose the product named in the program'],
   [/^REBATE_CLAIM_ORDER_DELETED\b/, 'The selected order was deleted. Choose another order'],
   [/^REBATE_CLAIM_LINKS_CHANGED_RETRY\b/, 'Nothing was saved. Refresh Rebates and select the claim details again'],
+  [/^REBATE_PROGRAM_NOT_FOUND\b/, 'This rebate program was already deleted. The list has been refreshed'],
   [/^CLAIM_AMOUNT_INVALID\b/, 'Claim amount must be more than $0.00'],
   [/^PAGE_ACCESS_DENIED: customers$/, 'You do not have access to Customers. Ask an administrator if you need access'],
   // _require_page_access raises 'PAGE_ACCESS_DENIED: <page>' (one or more page keys).
@@ -17,7 +18,12 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   // M9 (20270301180000): a Prepayment Manager check's amount is locked; a check with an application is not deleted.
   [/^PREPAY_CHECK_AMOUNT_LOCKED\b/, "Nothing was saved. A prepayment check's amount cannot be edited. To correct a mistyped check, delete the whole check and enter it again"],
   [/^PREPAY_OVERPAYMENT_LOCKED\b/, "Nothing was saved. An overpayment's amount comes from its payment, so it cannot be edited or deleted here. To undo it, void the payment"],
+  // #3629: statements show prepayment, so a customer whose stored balance disagrees with its credits cannot be printed.
+  [/^PREPAY_BALANCE_DRIFT\b/, "A customer's stored prepayment balance doesn't match their prepayment credits, so statements can't be produced. Ask an admin to check prepayments"],
+  [/^HISTORICAL_BALANCE_RECONSTRUCTION_UNAVAILABLE\b/, 'This statement date is in the past and either a payment, prepayment or write-off was entered after it, or the customer has no invoice posted before it, so the statement would be wrong. Use today\'s date or a later date'],
   [/^PREPAY_CHECK_APPLIED\b/, 'Nothing was deleted. Part of this check was applied to an invoice, so the check cannot be deleted'],
+  [/^RECEIVING_SHORT_FILLS_LINE\b/, 'Nothing was received. Check the current PO balance and review again. Choose Good if the delivery fills the line.'],
+  [/^RECEIVING_CONDITION_NOT_USABLE\b/, 'Nothing was received. Enter only the usable quantity. Set aside any exceptions and report them using Create Task on the purchase order.'],
   // KI-85: stock may be placed only at Main Warehouse until transfers exist; nothing was received or added.
   [/^UNKNOWN_STORAGE_LOCATION\b/, 'Nothing was saved. Stock can go only into Main Warehouse until transfers between warehouses exist. Choose Main Warehouse and try again'],
   // #2000 (20270201120000): an inactive customer gets no new orders, deliveries, holds or spray jobs.
@@ -285,6 +291,9 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
    'Nothing was changed. Something on this delivery now blocks a fix. The reasons are shown on the Fix Delivery screen'],
   [/^FIX_DELIVERY_PREVIEW_STALE\b/,
    'Nothing was changed. This delivery, its invoices or the order\'s drafts changed while you were looking. Check the updated plan and try again'],
+  // create_followup_delivery (20270419200200): every pending remainder is stale, or the order is cancelled/voided.
+  [/^NO_PENDING_REMAINDERS\b/,
+   'Nothing was scheduled. None of these remainders can be scheduled right now: the order no longer owes them, another open delivery already carries them, or the order is cancelled or voided. Refresh Delivery Remainders and check the order\'s other deliveries'],
   [/^DELIVERY_ORDER_BUSY_RETRY\b/,
    'Nothing was changed. This order is being updated elsewhere. Wait a moment and retry'],
   // void_delivery (20261107120000, KI-102): voiding the order already put this delivery's stock back.
@@ -509,6 +518,13 @@ export function sanitizeError(error: unknown): string {
       || (jobLine === 'JOB_LINE_BELOW_COST'
         ? 'A chemical on this job is priced below its cost. Nothing was invoiced; its price must be corrected before this job can be invoiced.'
         : "A chemical on this job can't be invoiced as recorded. Nothing was invoiced; check its quantity, unit and cost.");
+  }
+  // B7 (20270420170000): the Send check and the rollover close name the product, section or open work and what to do.
+  const rollover = /^(ROLLOVER_(?:ALREADY_ROLLED|SOURCE_CHANGED|FIRM_NEEDS_DATE|SOURCE_HAS_OPEN_WORK|CLOSE_NOT_SENT|SOURCE_NOT_OPEN|CLOSE_NOT_ROLLED|SOURCE_NOT_SENT|RESTORE_REFUSED|SEASON_REQUIRED)):\s*(.+)$/s.exec(message)?.[2];
+  if (rollover) {
+    // Product and section names are typed by users: fold line breaks and drop direction and invisible characters.
+    const text = rollover.replace(/\p{Cc}+/gu, ' ').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+    return text.charAt(0).toUpperCase() + text.slice(1);
   }
   // #2063 (20270224130000): the server names only invoices the caller may read and what to do; keep it whole.
   if (/^BLEND_TICKET_ALREADY_BILLED:/.test(message)) {

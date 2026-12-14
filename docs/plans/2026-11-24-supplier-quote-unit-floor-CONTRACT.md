@@ -1,6 +1,6 @@
 # Behavior contract: supplier quote conversion floor and cost ceiling
 
-Known issue: `docs/manual/known-issues.d/2026-11-24-supplier-quote-tiny-conversion-factor.md` (since closed and removed; see git history) (Sol round 1 MED on #2486).
+Known issue fixed in [PR #2524](https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/2524) (Sol round 1 MED on #2486).
 Read at `origin/staging` 3d73f5033 (2026-11-24).
 
 ## Outcome

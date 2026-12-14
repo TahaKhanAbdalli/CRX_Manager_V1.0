@@ -9,8 +9,7 @@ import { formatCents } from '../../supabase/functions/_shared/pdf/theme.ts';
  *   - formatUSD(dollars)   → no division      (1234.56 -> "$1,234.56")
  *
  * All three formatters render en-US USD; formatExactCents takes bigint cents. These replace ~35 byte-identical local copies that
- * had drifted into TWO different semantics under the same name `fmt` — see
- * docs/audits/2026-06-03-cleanup-money-touch-log.md.
+ * had drifted into TWO different semantics under the same name `fmt`.
  *
  * ⚠️ formatCents divides by 100; formatUSD does NOT. Passing a cents value to
  * formatUSD (or a dollars value to formatCents) renders the WRONG amount.

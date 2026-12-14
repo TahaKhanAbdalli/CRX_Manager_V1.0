@@ -22,6 +22,8 @@ export function postToolModulesFor(payload, surface = process.env.CRX_AGENT_SURF
   if (isGitPush(command)) modules.push("./post-push-dirty-warning.mjs");
   // After a push or PR open/ready, label a Sol-clean lane PR for Taha (ship.md › Taha's PRs). Not imported: a cached module would not rerun.
   if (isGitPush(command) || /\bgh\s+pr\s+(?:create|ready)\b/.test(String(command || ""))) modules.push("./taha-ready-after-sol.mjs");
+  // After an agent merge into staging, the staging proof is due (ship.md Step 8.7).
+  if (/\bgh(?:\.exe)?\s+pr\s+merge\b/i.test(String(command || ""))) modules.push("./staging-proof-reminder.mjs");
   if (surface !== "codex") modules.push("./session-heartbeat.mjs");
   return modules;
 }

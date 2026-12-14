@@ -70,6 +70,7 @@ function query(data: unknown, error: { message: string } | null = null) {
 vi.mock('../lib/db', () => ({
   supabase: { from: mocks.from, rpc: mocks.rpc },
   checkMutationResult: vi.fn(),
+  sanitizeError: (error: { message?: string }) => error.message ?? 'error',
   assertRpcResult: (value: unknown) => value,
   hasRpcCode: () => false,
   RpcErrorCodes: {},
@@ -84,7 +85,7 @@ vi.mock('../components/ui/Toast', () => ({
 }));
 
 vi.mock('../hooks/useIdempotencyKey', () => ({
-  useIdempotencyKey: () => ({ getKey: () => 'idem-1', resetKey: vi.fn() }),
+  useIdempotencyKey: () => ({ getKey: () => 'idem-1', resetKey: vi.fn(), getKeyFor: (scope: string) => `idem-${scope}`, resetKeyFor: vi.fn() }),
 }));
 
 vi.mock('../lib/criticalAction', () => ({
@@ -181,25 +182,45 @@ describe('Rebates Product identity writers', () => {
     expect(screen.queryByText('No rebate claims', { exact: true })).toBeNull();
   });
 
-  it('refreshes the pending total after an admin deletes a program', async () => {
+  it('deletes a program and its claims with one database call, then refreshes the pending total', async () => {
     const defaultFrom = mocks.from.getMockImplementation()!;
+    const defaultRpc = mocks.rpc.getMockImplementation()!;
     let claims = [{ id: 'pending-claim', status: 'pending', claim_amount_cents: 7200 }];
+    const deletes = vi.fn();
     mocks.from.mockImplementation((table: string) => {
       if (table !== 'rebate_claims') return defaultFrom(table);
       const builder = query(claims);
-      builder.delete = vi.fn(() => {
-        claims = [];
-        return builder;
-      });
+      builder.delete = deletes;
       return builder;
+    });
+    mocks.rpc.mockImplementation(async (name: string, args: unknown) => {
+      if (name !== 'delete_rebate_program') return defaultRpc(name, args);
+      claims = [];
+      return { data: { program_id: 'program-1', claims_deleted: 1 }, error: null };
     });
     render(<Rebates />);
     expect(await screen.findByText('$72.00', { exact: true })).toBeInTheDocument();
     fireEvent.click(screen.getByTitle('Delete program'));
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete Program' }));
-
     await waitFor(() => expect(screen.queryByText('$72.00', { exact: true })).toBeNull());
     expect(await screen.findAllByText('$0.00', { exact: true })).toHaveLength(2);
+    expect(mocks.rpc).toHaveBeenCalledWith('delete_rebate_program', {
+      p_program_id: 'program-1',
+      p_idempotency_key: 'idem-program-1',
+    });
+    expect(deletes).not.toHaveBeenCalled();
+  });
+
+  it('keeps the claims and tells the admin when the program delete fails', async () => {
+    const defaultRpc = mocks.rpc.getMockImplementation()!;
+    mocks.rpc.mockImplementation(async (name: string, args: unknown) => name === 'delete_rebate_program'
+      ? { data: null, error: { message: 'connection lost' } }
+      : defaultRpc(name, args));
+    render(<Rebates />);
+    fireEvent.click(await screen.findByTitle('Delete program'));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete Program' }));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.any(String)));
+    expect(mocks.toast).not.toHaveBeenCalledWith('success', expect.any(String));
   });
 
   it('keeps claim totals exact when their sum exceeds the safe number range', async () => {

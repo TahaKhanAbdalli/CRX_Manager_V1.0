@@ -316,6 +316,26 @@ BEGIN
   IF (v_res->>'follow_up_assigned_to')::uuid IS DISTINCT FROM v_rep THEN
     RAISE EXCEPTION 'SMOKE_FAIL: Office creator-only save returned %', v_res;
   END IF;
+  -- An Office assignee who lost Customers access does not keep the follow-up.
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  INSERT INTO team_notes (title, note_type, priority, created_by, assigned_to, due_date, linked_entity_type, linked_entity_id)
+  VALUES ('[SMOKE] office callback ' || v_suffix, 'todo', 'high', v_admin, v_office, v_today, 'customer', v_customer)
+  RETURNING id INTO v_note_d;
+  UPDATE profiles SET denied_pages = ARRAY['customers'] WHERE id = v_office;
+  v_res := record_team_callback_outcome(v_note_d, v_snap2, 'no_answer', NULL, v_today + 1, NULL);
+  IF v_res->>'follow_up_note_id' IS NULL OR v_res->>'follow_up_assigned_to' IS NOT NULL THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: denied Office assignee kept the follow-up: %', v_res;
+  END IF;
+  -- The same for an inactive Office assignee.
+  UPDATE profiles SET denied_pages = '{}' WHERE id = v_office;
+  INSERT INTO team_notes (title, note_type, priority, created_by, assigned_to, due_date, linked_entity_type, linked_entity_id)
+  VALUES ('[SMOKE] office callback ' || v_suffix, 'todo', 'high', v_admin, v_office, v_today, 'customer', v_customer)
+  RETURNING id INTO v_note_d;
+  UPDATE profiles SET is_active = false WHERE id = v_office;
+  v_res := record_team_callback_outcome(v_note_d, v_snap2, 'no_answer', NULL, v_today + 1, NULL);
+  IF v_res->>'follow_up_note_id' IS NULL OR v_res->>'follow_up_assigned_to' IS NOT NULL THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: inactive Office assignee kept the follow-up: %', v_res;
+  END IF;
 
   -- Grants
   IF has_function_privilege('anon', 'public.record_team_callback_outcome(uuid,jsonb,text,text,date,text)', 'EXECUTE') THEN

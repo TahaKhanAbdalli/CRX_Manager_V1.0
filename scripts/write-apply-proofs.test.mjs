@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -44,6 +45,9 @@ assert.match(prompt, /exact LF-normalized, hash-bound migration bytes below/);
 assert.match(prompt, /BEGIN UNTRUSTED MIGRATION SOURCE sha256=abc123/);
 assert.match(prompt, /2 \| SELECT 1;/);
 assert.match(prompt, /END UNTRUSTED MIGRATION SOURCE sha256=abc123/);
+// A clean charter run must use the strict SOL_REVIEW_REPORT v1 form with no follow-up tags (#3337).
+assert.match(prompt, /CLEAN REPORT FORM[\s\S]*\nSOL_REVIEW_REPORT v1\n[\s\S]*allows no follow-up tags/);
+assert.ok(prompt.indexOf("charter's own report format") < prompt.indexOf('CLEAN REPORT FORM'), 'the charter report belongs to the BLOCKERS form');
 assert.ok(
   prompt.indexOf('END CHARTER') < prompt.indexOf('BEGIN UNTRUSTED MIGRATION SOURCE'),
   'the reviewer charter must remain separate from the untrusted migration evidence',
@@ -62,6 +66,9 @@ assert.ok(!args.includes(prompt), 'migration SQL must never be placed in argv');
 assert.ok(args.length < 40, 'review argv should stay small regardless of migration size');
 assert.ok(args.includes('windows.sandbox="elevated"'), 'Windows reviewer must use the restricted native backend');
 assert.ok(args.includes('default_permissions="packet-review"'), 'reviewer must use the read-only packet profile');
+for (const o of ['features.apps=false', 'features.plugins=false', 'features.remote_plugin=false']) {
+  assert.equal(args[args.indexOf(o) - 1], '-c', `reviewer must switch off ChatGPT connectors: ${o}`);
+}
 assert.equal(REVIEW_TIMEOUT_MS, 900_000, 'large migration corpus reviews need the bounded 15-minute ceiling');
 assert.deepEqual(
   applyProofPaths('state', 'safe-name'),
@@ -270,8 +277,9 @@ try {
 }
 
 // Ordering pre-check (PR #1586): a stamp older than one already live is refused
-// before any reviewer runs. The temp home has no Codex CLI, so a migration that
-// passes the pre-check stops at "Trusted Codex CLI not found" and no real review runs.
+// before any reviewer runs. A migration that passes the pre-check stops before review
+// either way: "Trusted Codex CLI not found", or, where the Codex app is installed, the
+// packet build on this fixture's missing schema registry (see reachedReviewerStep).
 {
   const root = tempDir('crx-apply-proof-ordering-');
   try {
@@ -300,13 +308,24 @@ try {
     assert.match(old.stderr, /NO reviewer ran/);
     assert.doesNotMatch(`${old.stdout}${old.stderr}`, /Running trusted Codex|Trusted Codex CLI not found/, 'ordering: refused before any reviewer step');
 
+    // Past the ordering check the script prepares the review: it looks up the trusted Codex CLI, then builds the
+    // sanitized packet. The temp home has no CLI, but a computer with the Codex app installed system-wide still
+    // finds it (codexExecutable), and the packet then stops on this fixture's missing schema registry. Either is an
+    // explicit stop before any reviewer runs, so the test holds with or without an installed CLI.
+    const reachedReviewerStep = (result, label) => {
+      assert.notEqual(result.status, 0, `${label}: stops without minting`);
+      assert.match(result.stderr, /Trusted Codex CLI not found|Could not build or run the sanitized migration-review packet: .*schema-registry\.json/, `${label}: reaches the reviewer preparation step`);
+      assert.doesNotMatch(`${result.stdout}${result.stderr}`, /Running trusted Codex/, `${label}: no real reviewer runs`);
+      assert.deepEqual(readdirSync(stateDir), ['applied-migrations.json'], `${label}: no proof or capture is written`);
+    };
+
     const fresh = run('20261201110000_product_parent_review_fixes');
     assert.doesNotMatch(fresh.stderr, /ORDERING GUARD/, 'ordering: an in-order stamp is allowed through');
-    assert.match(fresh.stderr, /Trusted Codex CLI not found/, 'ordering: an in-order stamp reaches the reviewer step');
+    reachedReviewerStep(fresh, 'ordering: an in-order stamp');
 
     const replay = run('20261125100000_deliberate_replay', '-- ordering-guard: intentional-replay restoring the reviewed body\nSELECT 1;\n');
     assert.doesNotMatch(replay.stderr, /ORDERING GUARD/, 'ordering: the intentional-replay marker still passes');
-    assert.match(replay.stderr, /Trusted Codex CLI not found/);
+    reachedReviewerStep(replay, 'ordering: the intentional replay');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

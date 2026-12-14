@@ -1,7 +1,7 @@
 # Crew customer columns: behavior contract
 
 Status: settled after one cold challenge (Astra gpt-6.2-astra high, 40 findings, 2026-12-06; settlement in §4). Read at `origin/staging` 77d8785ea; local Docker copy rebuilt from the same commit
-(483 migrations). Closes `docs/manual/known-issues.d/2026-11-30-crew-customer-columns-database.md` (Taha's #2802 MED 1).
+(483 migrations). Addresses Taha's MED 1 from #2802, fixed in [PR #3142](https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/3142).
 
 ## 1. Outcome and authority
 

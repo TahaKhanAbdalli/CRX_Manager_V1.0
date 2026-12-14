@@ -46,17 +46,86 @@ describe('EpaLookupPanel', () => {
     await waitFor(() => expect(mocks.recorded).toHaveBeenCalledTimes(1));
   });
 
+  it('shows a missing registration on its own row without exposing the server code', async () => {
+    mocks.start.mockRejectedValueOnce({ code: 'P0001', message: 'EPA_REGISTRATION_MISSING: server detail' });
+    panel();
+    const [lookup] = await screen.findAllByRole('button', { name: 'Run lookup' });
+    fireEvent.click(lookup);
+    const failure = await screen.findByRole('alert');
+    expect(failure.closest('li')).toHaveTextContent('EPA 100-1');
+    expect(failure.closest('li')).not.toHaveTextContent('EPA 100-1-200');
+    expect(failure).toHaveTextContent('This EPA registration has not been added. Add it on the registration screen, then try again.');
+    expect(failure).not.toHaveTextContent(/EPA_REGISTRATION_MISSING|server detail/);
+    expect(mocks.record).not.toHaveBeenCalled();
+  });
+
   it('retries a start whose reply was lost with the same key', async () => {
     mocks.start.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce({ lookup_id: 'l1' });
     mocks.record.mockResolvedValueOnce({ lookup_id: 'l1', outcome: 'failure', reason: 'not_found' });
     panel();
     fireEvent.click((await screen.findAllByRole('button', { name: 'Run lookup' }))[0]);
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('100-1')));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The EPA lookup failed. Try again.');
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Run lookup' })[0]).not.toBeDisabled());
     fireEvent.click(screen.getAllByRole('button', { name: 'Run lookup' })[0]);
     await waitFor(() => expect(mocks.start).toHaveBeenCalledTimes(2));
     expect(mocks.start.mock.calls[1][2]).toBe(mocks.start.mock.calls[0][2]);
     await waitFor(() => expect(mocks.toast).toHaveBeenLastCalledWith('warning', expect.stringContaining('100-1:')));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('trusts the saved proposal when only the lookup reply was lost', async () => {
+    mocks.start.mockResolvedValueOnce({ lookup_id: 'l1' });
+    mocks.record.mockImplementationOnce(async () => {
+      mocks.fetchState.mockResolvedValue({
+        ...empty,
+        lookups: [{ id: 'l1', epa_registration: '100-1', status: 'recorded' }],
+        proposals: [{
+          id: 'p1', lookup_id: 'l1', epa_registration: '100-1', status: 'proposed',
+          created_at: '2026-01-01T12:00:00Z', items: [],
+        }],
+      });
+      throw new TypeError('Lost lookup reply');
+    });
+    panel();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Run lookup' }))[0]);
+
+    expect(await screen.findByText(/Proposal waiting/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Review proposal' })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('keeps the refusal beside the EPA number after a newer read removes it', async () => {
+    mocks.start.mockImplementationOnce(async () => {
+      mocks.fetchState.mockResolvedValue({ ...empty, numbers: ['100-1-200'] });
+      throw { code: 'P0001', message: 'EPA_NUMBER_NOT_ON_PARENT: server detail' };
+    });
+    panel();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Run lookup' }))[0]);
+
+    const unlinked = await screen.findByText('No longer on this product');
+    expect(unlinked.closest('li')).toHaveTextContent('EPA 100-1');
+    expect(screen.getByRole('alert')).toHaveTextContent('This product or its EPA number changed.');
+    expect(screen.getAllByRole('button', { name: 'Run lookup' })).toHaveLength(1);
+  });
+
+  it('shows the saved failure after a lookup reply and its number are both gone', async () => {
+    mocks.start.mockResolvedValueOnce({ lookup_id: 'l1' });
+    mocks.record.mockImplementationOnce(async () => {
+      mocks.fetchState.mockResolvedValue({
+        ...empty,
+        numbers: ['100-1-200'],
+        lookups: [{ id: 'l1', epa_registration: '100-1', status: 'recorded' }],
+        failures: [{ id: 'f1', lookup_id: 'l1', reason: 'not_found', created_at: '2026-01-01T12:00:00Z' }],
+      });
+      throw new TypeError('Lost lookup reply');
+    });
+    panel();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Run lookup' }))[0]);
+
+    const outcome = await screen.findByText(/EPA has no record of this number/);
+    expect(outcome.closest('li')).toHaveTextContent('EPA 100-1');
+    expect(outcome.closest('li')).toHaveTextContent('No longer on this product');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('keeps a held proposal for a number taken off the product reachable, with Reject but no new lookup', async () => {

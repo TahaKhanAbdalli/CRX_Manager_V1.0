@@ -219,7 +219,9 @@ export async function generateYearEndSummaryPdf(
   doc.setFontSize(8);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(...GRAY);
-  doc.text(`${fin.invoice_count} invoice(s) this season`, margin, y + 8);
+  // M14: Total Invoiced is sales; an opening balance carried over from Chem Man is its own figure, so the boxes add up.
+  const opening = fin.opening_balance_cents ?? 0;
+  doc.text(`${fin.invoice_count} invoice(s) this season${opening > 0 ? ` · Opening balance carried over: ${fmt(opening)}` : ''}`, margin, y + 8);
   y += 20;
 
   // ── 4. Year-over-Year Comparison ───────────────────────────────────
@@ -237,6 +239,9 @@ export async function generateYearEndSummaryPdf(
     const calcPct = (curr: number, prev: number) =>
       prev > 0 ? ((curr - prev) / prev) * 100 : null;
 
+    // M14: Paid includes payments on an opening balance, so a season with one shows it beside Invoiced (Sol r8 MED).
+    const openNow = fin.opening_balance_cents ?? 0;
+    const openPrior = prior.opening_balance_cents ?? 0;
     const yoyRows = [
       [
         'Total Invoiced',
@@ -244,6 +249,7 @@ export async function generateYearEndSummaryPdf(
         fmt(prior.total_invoiced_cents),
         calcPct(fin.total_invoiced_cents, prior.total_invoiced_cents),
       ],
+      ...(openNow > 0 || openPrior > 0 ? [['Opening balance', fmt(openNow), fmt(openPrior), null]] : []),
       [
         'Total Paid',
         fmt(fin.total_paid_cents),
@@ -468,6 +474,7 @@ export async function generateYearEndSummaryPdf(
       if (t === 'field_application') return 'Application';
       if (t === 'chemical_sale') return 'Chem Sale';
       if (t === 'misc_charge') return 'Misc';
+      if (t === 'opening_balance') return 'Opening balance';
       return t;
     };
 
@@ -518,6 +525,11 @@ export async function generateYearEndSummaryPdf(
     doc.setFontSize(9);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(...CHARCOAL);
+    if (opening > 0) {
+      doc.text('Opening Balance:', pageW - margin - 200, y);
+      doc.text(fmt(opening), pageW - margin - 70, y, { align: 'right' });
+      y += 14;
+    }
     doc.text('Total Invoiced:', pageW - margin - 200, y);
     doc.text(fmt(fin.total_invoiced_cents), pageW - margin - 70, y, { align: 'right' });
     doc.text('Balance:', pageW - margin - 55, y);
@@ -630,4 +642,15 @@ export async function downloadBatchYearEndSummaries(
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
   }
+}
+
+/**
+ * M14 (Mason, #51 Q9): get_customer_year_end_summary refuses a sales rep a customer whose commission split does not
+ * name them. That refusal is expected (no Sentry report); its text names the rule. Null for any other error.
+ */
+export function yearEndScopeRefusal(error: unknown): string | null {
+  const message = (error as { message?: unknown } | null)?.message;
+  return typeof message === 'string' && /^CUSTOMER_SCOPE_DENIED\b/.test(message)
+    ? "Year-end summaries are shown to the reps on this customer's commission split and to admins."
+    : null;
 }

@@ -58,6 +58,10 @@ const isPrepaymentCheck = (credit: PrepayCredit) => credit.source_type === 'chec
 const CHECK_AMOUNT_LOCKED_HINT = 'Check amounts are locked. To correct a mistyped check, delete the whole check and enter it again.';
 /** A payment's overpayment: its payment records its amount, so it is never edited or deleted here; the payment is voided. */
 const isOverpayment = (credit: PrepayCredit) => credit.source_type === 'overpayment';
+/** M14: a Chem Man opening balance. Its amount is fixed; an unused one may be deleted (it goes to $0). */
+const isOpeningCredit = (credit: PrepayCredit) => credit.source_type === 'opening_balance';
+const OPENING_LOCKED_HINT = "An opening balance's amount can't be edited. Too high and unused? Delete it and enter it again. Too low? Add the missing part as another opening balance on the customer's Financials.";
+const sourceLabel = (credit: PrepayCredit) => (isOpeningCredit(credit) ? 'Opening balance' : credit.source_type || credit.payment_method || '—');
 const OVERPAYMENT_LOCKED_HINT = 'Overpayment amounts come from their payment. To undo one, void the payment.';
 const CREDIT_COLUMNS = 'id, customer_id, original_amount_cents, balance_cents, reference_number, bucket_label, notes, payment_method, source_type, source_reference, allocation_set_id, created_at';
 /** The parts of one Prepayment Manager check: its buckets share the check's reference and entry time. */
@@ -275,7 +279,7 @@ export default function PrepaymentManagerPanel() {
     if (!editCredit) return;
     // A Prepayment Manager check's or an overpayment's amount is locked: send no balance (null keeps it), so notes and
     // reference still save even if the balance moved since the modal opened (Sol r14 MED 19).
-    const locked = isPrepaymentCheck(editCredit) || isOverpayment(editCredit);
+    const locked = isPrepaymentCheck(editCredit) || isOverpayment(editCredit) || isOpeningCredit(editCredit);
     const newBalanceCents = locked ? 0 : parseDollarsToCents(editForm.balance);
     // null = refused for excess precision. Never let it through as 0: the RPC
     // would wipe this live prepay bucket's balance to $0.
@@ -900,7 +904,7 @@ export default function PrepaymentManagerPanel() {
                           <td className={`py-2 px-3 text-right font-medium ${cr.balance_cents > 0 ? 'text-crx-green' : 'text-secondary'}`}>
                             {fmt(cr.balance_cents)}
                           </td>
-                          <td className="py-2 px-3 text-secondary">{cr.source_type || cr.payment_method || '—'}</td>
+                          <td className="py-2 px-3 text-secondary">{sourceLabel(cr)}</td>
                           <td className="py-2 px-3 text-secondary max-w-[200px] truncate" title={cr.notes || ''}>{cr.notes || '—'}</td>
                           <td className="py-2 px-3 text-right">
                             {profile?.role === 'admin' && (
@@ -912,7 +916,7 @@ export default function PrepaymentManagerPanel() {
                                 >
                                   <Pencil className="w-3.5 h-3.5" />
                                 </button>
-                                {cr.balance_cents > 0 && !isOverpayment(cr) && (
+                                {cr.balance_cents > 0 && !isOverpayment(cr) && (!isOpeningCredit(cr) || cr.balance_cents === cr.original_amount_cents) && (
                                   <button
                                     onClick={() => { void openDelete(cr); }}
                                     className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
@@ -951,11 +955,11 @@ export default function PrepaymentManagerPanel() {
                 <span className="font-medium text-crx-green">{fmt(editCredit.balance_cents)}</span>
               </div>
             </div>
-            {isPrepaymentCheck(editCredit) || isOverpayment(editCredit) ? (
+            {isPrepaymentCheck(editCredit) || isOverpayment(editCredit) || isOpeningCredit(editCredit) ? (
               <div>
                 <span className="text-sm font-medium text-nav-dark">Balance</span>
                 <p className="mt-1 text-sm font-medium" data-testid="locked-check-balance">{fmt(editCredit.balance_cents)}</p>
-                <p className="mt-1 text-xs text-secondary">{isOverpayment(editCredit) ? OVERPAYMENT_LOCKED_HINT : CHECK_AMOUNT_LOCKED_HINT}</p>
+                <p className="mt-1 text-xs text-secondary">{isOverpayment(editCredit) ? OVERPAYMENT_LOCKED_HINT : isOpeningCredit(editCredit) ? OPENING_LOCKED_HINT : CHECK_AMOUNT_LOCKED_HINT}</p>
               </div>
             ) : (
               <Input

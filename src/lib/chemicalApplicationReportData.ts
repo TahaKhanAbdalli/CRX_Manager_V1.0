@@ -19,7 +19,7 @@
  * layout lives in chemicalApplicationReportPdf.ts.
  */
 import type { ApplicatorSheetData, ApplicatorSheetField } from './applicatorSheetData';
-import { fmtNum } from './applicatorSheetData';
+import { fmtAppliedAmount } from './applicatorSheetData';
 
 /** One chemical line on the report — everything the regulator/customer needs per product. */
 export interface ChemicalApplicationReportRow {
@@ -62,6 +62,7 @@ export interface ChemicalApplicationReportData {
   pests_summary: string;
   fields: ChemicalApplicationReportField[];
   chemicals: ChemicalApplicationReportRow[];
+  filedPasses?: ApplicatorSheetData['filedPasses'];
 }
 
 /**
@@ -73,10 +74,11 @@ export interface ChemicalApplicationReportData {
  */
 export function formatRatePerAcre(rate: number, unit: string | null): string {
   const u = (unit || '').trim();
-  if (u === '') return `${fmtNum(rate)}/ac`;
+  const amount = fmtAppliedAmount(rate);
+  if (u === '') return `${amount}/ac`;
   // Already ends in /ac or /acre (case-insensitive) → don't double-suffix.
-  if (/\/\s*ac(re)?$/i.test(u)) return `${fmtNum(rate)} ${u}`.trim();
-  return `${fmtNum(rate)} ${u}/ac`.trim();
+  if (/\/\s*ac(re)?$/i.test(u)) return `${amount} ${u}`.trim();
+  return `${amount} ${u}/ac`.trim();
 }
 
 /** Join the distinct non-blank values of a field accessor, preserving first-seen order. */
@@ -109,7 +111,7 @@ export function buildChemicalApplicationReportData(data: ApplicatorSheetData): C
       ? formatRatePerAcre(p.rate_per_acre, p.rate_unit)
       : '—';
     const total = p.total_applied != null
-      ? `${fmtNum(p.total_applied)} ${p.total_unit || ''}`.trim()
+      ? `${fmtAppliedAmount(p.total_applied)} ${p.total_unit || ''}`.trim()
       : '—';
     return {
       product_name: p.product_name,
@@ -118,8 +120,8 @@ export function buildChemicalApplicationReportData(data: ApplicatorSheetData): C
       rate_per_acre_display: rate,
       total_applied_display: total,
       gl_lb_display: p.total_gl_lb || '—',
-      rei_display: p.rei_hours != null ? `${p.rei_hours} hr` : '—',
-      phi_display: p.phi_days != null ? `${p.phi_days} d` : '—',
+      rei_display: p.rei_hours != null ? `${p.rei_hours} hr` : data.filedPasses ? 'See label' : '—',
+      phi_display: p.phi_days != null ? `${p.phi_days} d` : data.filedPasses ? 'See label' : '—',
     };
   });
 
@@ -141,5 +143,6 @@ export function buildChemicalApplicationReportData(data: ApplicatorSheetData): C
       pest: f.pest,
     })),
     chemicals,
+    ...(data.filedPasses ? { filedPasses: data.filedPasses } : {}),
   };
 }

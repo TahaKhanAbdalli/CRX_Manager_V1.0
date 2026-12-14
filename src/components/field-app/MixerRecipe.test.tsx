@@ -16,8 +16,8 @@ const job = (patch: Partial<MixableJob> = {}): MixableJob => ({
   planned_acres: 80, acres_sprayed_to_date: 40, acres_left: 40, latest_mix: [], rig_last_load: null, carried_leftover_gallons: null, ...patch,
 });
 const line = (patch: Partial<RecipeLine> = {}): RecipeLine => ({
-  id: 'line-1', job_id: 'job-1', product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac',
-  warehouse: 'East Shed', source_label: null, customer_supplied: false, ...patch,
+  id: 'line-1', job_id: 'job-1', product_id: 'p-1', product_name: 'Herbicide', rate_per_acre: 32, rate_unit: 'fl oz/ac', unit: null,
+  warehouse: 'East Shed', source_label: null, customer_supplied: false, saved_at: null, ...patch,
 });
 
 describe('loadRecipe', () => {
@@ -70,7 +70,7 @@ describe('MixerRecipe', () => {
   it('says the rows follow the last tank when the job has one', () => {
     const last = { load_id: 'l', revisions: [] } as unknown as MixableJob['rig_last_load'];
     render(<MixerRecipe jobs={[job({ rig_last_load: last })]} recipe={[line()]} />);
-    expect(screen.getByText(/start from the last tank, which may use a substitute/)).toBeInTheDocument();
+    expect(screen.getByText(/the products below start from the last tank, which may use a substitute/)).toBeInTheDocument();
   });
 
   it('says so when a ticked job has no planned products', () => {

@@ -1,0 +1,4 @@
+## 2026-12-09 — The program owner notice can never block or undo a link (Sol round 2 on the #2819 follow-up)
+
+- `20270423234000_program_owner_link_notice.sql` (still a local candidate): the owner notice insert in `set_job_payer_program_link` now runs in its own block. If it fails (for example a later or concurrent change to `notifications` rejects the row), the link, its history row and the retry receipt still save, and the failure is written to `failed_notifications` (type `payer_program_link`, the job, the quote, plan, field and paying farm), the same rule as the delivery assignment notice. Proved in `prove-program-owner-link-notice-real-schema.mjs` with a CHECK added after the apply.
+- The apply turns `quote_all_identifiers` off for its own fingerprint and restores it, so a session with it on cannot make an unchanged definition look drifted. Postflight pin now `304927c0cae561bb696b607549f8fb2d`.

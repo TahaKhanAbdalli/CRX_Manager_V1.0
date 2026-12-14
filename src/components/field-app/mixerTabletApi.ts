@@ -75,9 +75,13 @@ export interface RecipeLine {
   product_name: string;
   rate_per_acre: number | null;
   rate_unit: string | null;
+  /** The line's own quantity unit; the tank row's unit when the line has no rate unit (mr-h). */
+  unit: string | null;
   warehouse: string | null;
   source_label: string | null;
   customer_supplied: boolean;
+  /** When the office last saved this line (20270422230000); missing before that change, which starts a fresh tank. */
+  saved_at: string | null;
 }
 
 export interface Choice { id: string; name: string }
@@ -131,7 +135,8 @@ export async function loadJobLoads(jobId: string): Promise<JobLoadSummary[]> {
 
 interface MixableRecipeRow {
   job_chemical_id: string; job_id: string; product_id: string; product_name: string | null; rate_per_acre: number | null;
-  rate_unit: string | null; warehouse: string | null; source_label: string | null; customer_supplied: boolean | null;
+  rate_unit: string | null; unit?: string | null; warehouse: string | null; source_label: string | null; customer_supplied: boolean | null;
+  saved_at?: string | null;
 }
 
 /**
@@ -151,9 +156,11 @@ export async function loadRecipe(jobIds: string[]): Promise<RecipeLine[]> {
     product_name: row.product_name ?? 'Product',
     rate_per_acre: row.rate_per_acre,
     rate_unit: row.rate_unit,
+    unit: row.unit ?? null,
     warehouse: row.warehouse,
     source_label: row.source_label,
     customer_supplied: row.customer_supplied === true,
+    saved_at: row.saved_at ?? null,
   }));
 }
 

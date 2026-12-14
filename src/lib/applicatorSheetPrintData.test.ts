@@ -188,6 +188,11 @@ describe('fetchApplicatorSheetBillingSplits', () => {
     await expect(fetchApplicatorSheetBillingSplits('job-1', 40)).resolves.toEqual([]);
     expect(mockFrom).not.toHaveBeenCalledWith('field_billing_defaults');
   });
+
+  it('omits planned billing splits when the report shows zero sprayed acres', async () => {
+    await expect(fetchApplicatorSheetBillingSplits('job-1', 0)).resolves.toEqual([]);
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
 });
 
 describe('prepareApplicatorSheetPrintData safety sheet', () => {

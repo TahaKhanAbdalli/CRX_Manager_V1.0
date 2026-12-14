@@ -31,6 +31,21 @@ const AuthContext = createContext<AuthContextValue>({
   reloadProfile: async () => false,
 });
 
+async function signOutFromSupabase() {
+  try {
+    const { error } = await supabase.auth.signOut();
+    if (error) throw error;
+  } catch {
+    try {
+      const { error } = await supabase.auth.signOut({ scope: 'local' });
+      if (error) throw error;
+    } catch (error) {
+      // The SDK can report a storage cleanup error or an unconfirmed server revocation.
+      Sentry.captureException(error, { tags: { action: 'sign_out_local_fallback' } });
+    }
+  }
+}
+
 function profilesMatch(left: Profile | null, right: Profile | null): boolean {
   if (left === right) return true;
   if (!left || !right) return false;
@@ -79,6 +94,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const activeUserIdRef = useRef<string | null>(null);
   const signedOutLocallyRef = useRef(false);
+  const signOutInFlightRef = useRef<Promise<void> | null>(null);
   const profileSequenceRef = useRef(0);
   const lastAppliedSequenceRef = useRef(0);
   const loaderSequenceRef = useRef<number | null>(null);
@@ -185,6 +201,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signIn = useCallback(async (email: string, password: string) => {
+    if (signOutInFlightRef.current) {
+      return { error: 'Sign-out is still finishing. Please try again.' };
+    }
     const wasSignedOutLocally = signedOutLocallyRef.current;
     signedOutLocallyRef.current = false;
     const { error } = await supabase.auth.signInWithPassword({ email, password });
@@ -196,6 +215,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
+    if (signOutInFlightRef.current) return signOutInFlightRef.current;
     endRecoveryAttempt();
     lastAppliedSequenceRef.current = ++profileSequenceRef.current;
     loaderSequenceRef.current = null;
@@ -208,17 +228,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     activeUserIdRef.current = null;
     setProfile(null);
     setSession(null);
+    const pendingSignOut = signOutFromSupabase();
+    signOutInFlightRef.current = pendingSignOut;
     try {
-      const { error } = await supabase.auth.signOut();
-      if (error) throw error;
-    } catch {
-      try {
-        const { error } = await supabase.auth.signOut({ scope: 'local' });
-        if (error) throw error;
-      } catch (error) {
-        // The stored session may survive; record it so a shared-device risk is visible.
-        Sentry.captureException(error, { tags: { action: 'sign_out_local_fallback' } });
-      }
+      await pendingSignOut;
+    } finally {
+      signOutInFlightRef.current = null;
     }
     if (!await pendingCleared) {
       Sentry.captureException(new Error('Pending marker storage cleanup deferred after sign-out'), { tags: { action: 'clear_pending_field_markers' } });

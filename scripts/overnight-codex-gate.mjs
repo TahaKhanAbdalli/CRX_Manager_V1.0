@@ -39,6 +39,7 @@ import { spawnSync, execSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { CODEX_REVIEW_EFFORT, CODEX_REVIEW_MODEL } from './write-codex-push-proof.mjs'
+import { NO_LIVE_TOOL_ARGS } from './lib/codex-computer-use.mjs'
 
 function fail(msg, code = 2) {
   console.error(`[overnight-codex-gate] ${msg}`)
@@ -101,7 +102,7 @@ function resolveCodex() {
 
 const codex = resolveCodex()
 const args = [
-  'exec', '--ephemeral', '--ignore-user-config',
+  'exec', '--ephemeral', '--ignore-user-config', ...NO_LIVE_TOOL_ARGS,
   '--model', reviewModel, '-c', `model_reasoning_effort="${reviewEffort}"`,
   '--sandbox', 'read-only', '-c', 'approval_policy=never', '-C', repoRoot,
 ]

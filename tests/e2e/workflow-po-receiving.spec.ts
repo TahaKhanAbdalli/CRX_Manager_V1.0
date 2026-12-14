@@ -3,7 +3,7 @@ import { login } from './utils/auth';
 
 /**
  * Phase 4.3: Purchase Order Receiving Workflow
- * Tests PO creation, receiving items (good + damaged), and inventory updates.
+ * Tests PO creation, receiving usable items, and inventory updates.
  */
 test.describe('PO Receiving Workflow', () => {
   test.beforeEach(async ({ page }) => {

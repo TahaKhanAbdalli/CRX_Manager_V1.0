@@ -1,0 +1,5 @@
+## 2026-12-09 — A program's owner is notified, not asked, when another rep's job counts acres toward it
+
+**Decision (Mason, 2026-12-03; Taha, 2026-12-09 "A A"):** linking a job field's acres to a paying farm's program needs no approval from the program's owner; the owner gets one bell notice instead (Mason: "no approval; notify the owner"). The owner is the program quote's creator (`quotes.created_by`), and only the owner is notified, not admins (Taha, answering both open questions with option A).
+**Why:** the owner should know when someone else's work counts toward their program, without a step that blocks the rep doing the job. The quote creator is already the person the link edit rule treats as the program's owner.
+**What this forbids/implies:** `set_job_payer_program_link` sends exactly one notice to the program quote's creator when someone else sets a new plan; none for the owner's own link, a cleared link, the same plan saved again, a retry, or a quote with no creator. Do not add an approval step or notify admins or the customer's assigned rep without a new decision.

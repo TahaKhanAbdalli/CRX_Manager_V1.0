@@ -75,17 +75,11 @@ const STRONG_LANE_WORDS = new Set(["quote", "quotes", "hold", "holds", "prepay",
 
 // The block's own wiring: a PR that edits or unhooks it is never merged by an agent (Taha's review of #2303; Mason, 2026-12-08).
 const BLOCK_FILES_RE = /^(?:\.claude\/hooks\/(?:taha-lane-[\w.-]+|pr-merge-guard|merge-guard-launcher|prompt-router|sol-risk-lib|migration-landing-gate-lib|migration-apply-lib|migration-apply-guard|teammate-comments-lib)\.mjs|scripts\/apply-migration-file\.mjs|\.codex\/hooks\/production-action-guard\.mjs|\.claude\/settings\.json|\.codex\/hooks\.json)$/i;
-/** The block's own wiring: no agent merge; its launchers and settings are not Taha-ready bot work (Mason, 2026-11-26). */
+/** The block's own wiring: no agent merge; as guard files they also need Taha's Approve (Mason, 2026-12-08). */
 export const isTahaGateWiring = (name) => BLOCK_FILES_RE.test(String(name ?? "").replace(/\\/g, "/"));
 // Guard files (Mason, 2026-12-08): #3196, #3200, #3228 and #3262 merged without Taha's Approve.
 const GUARD_FILES_RE = /^(?:\.claude\/hooks|\.codex\/hooks|\.husky|\.github)\/|^(?:\.claude\/settings\.json|\.codex\/hooks\.json)$/i;
 export const isGuardFile = (name) => GUARD_FILES_RE.test(String(name ?? "").replace(/\\/g, "/")) || isTahaGateWiring(name);
-// Only the lane block's launchers and settings are not his work (Taha's review of #2639, MED 2); its libraries define his
-// lane and his live-apply hold, so they still go to him (advisory Sol on #2639, MED 18). pr-merge-guard and the Codex
-// production-action-guard call his lane gate themselves, so they go to him too (Taha's delta at a9143eb27, MED 2).
-// Exported so the Taha ready bot and #2660's after-Sol labeller share one rule (Taha's delta at 979ddf01a).
-export const wiringOnly = (file) => isTahaGateWiring(file) &&
-  /(?:^|\/)(?:merge-guard-launcher|prompt-router|migration-apply-guard)\.mjs$|(?:^|\/)(?:settings|hooks)\.json$/.test(String(file ?? "").replace(/\\/g, "/"));
 
 // Mason, 2026-11-26 (#2451): a change to one of Taha's screens that only edits words people read (strings, JSX text,
 // comments) is not his work. True only when the changed lines, with those stripped, are the same code before and after.

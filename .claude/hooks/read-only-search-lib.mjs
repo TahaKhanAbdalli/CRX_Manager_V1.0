@@ -1,5 +1,6 @@
 // Recognises a shell command that only SEARCHES text: `rg`, `grep`, `git grep`,
-// `Select-String` or `findstr` (or a `Get-ChildItem` listing fed into one),
+// `Select-String` or `findstr` (or a `Get-ChildItem` listing or a `gh run view <id> --log`
+// run log fed into one),
 // optionally piped into another search or into
 // `head` / `wc` / `Select-Object` / `Measure-Object`. Shared by bash-safety.mjs
 // (Claude and Codex) and the Codex production-action-guard.mjs, which used to
@@ -165,6 +166,23 @@ function asArguments(word) {
   return [...spellings, ...spellings.map((text) => text.replace(/\\(.)/g, "$1"))];
 }
 
+// `gh run view <id> --log` only prints a workflow run's log, so it may feed a search the way a
+// listing does (2026-12-11: a search of a staging run's log for "supabase db push" was refused).
+// Exact words only: the run id, one log flag, and an optional repo, job or attempt.
+// A Map, so an inherited name such as `constructor` is not a flag.
+const GH_RUN_LOG_VALUE_FLAGS = new Map(Object.entries({ "-R": /^[\w.-]+\/[\w.-]+$/, "--repo": /^[\w.-]+\/[\w.-]+$/, "--job": /^\d+$/, "--attempt": /^\d+$/ }));
+function ghRunLogStage(words) {
+  const t = words.map((w) => (w.glob || w.pieces.length > 1 ? "\0" : w.text));
+  if (headName(t[0]) !== "gh" || t[1] !== "run" || t[2] !== "view" || !/^\d+$/.test(t[3] ?? "")) return false;
+  let logFlags = 0;
+  for (let i = 4; i < t.length; i += 1) {
+    if (t[i] === "--log" || t[i] === "--log-failed") logFlags += 1;
+    else if (GH_RUN_LOG_VALUE_FLAGS.get(t[i])?.test(t[i + 1] ?? "")) i += 1;
+    else return false;
+  }
+  return logFlags === 1;
+}
+
 function filterStageIsLiteral(words) {
   return FILTER_HEADS.has(headName(words[0].text)) && words.every((w) => !w.glob);
 }
@@ -175,7 +193,7 @@ export function literalReadOnlySearch(command) {
   const stages = literalPipeline(text);
   if (!stages) return false;
   // `Get-ChildItem -Recurse docs | Select-String 'x'`: a file listing may feed a search.
-  const listing = stages.length > 1 && LISTING_HEADS.has(headName(stages[0][0].text));
+  const listing = stages.length > 1 && (LISTING_HEADS.has(headName(stages[0][0].text)) || ghRunLogStage(stages[0]));
   if (!listing && !searchStageIsLiteral(stages[0])) return false;
   return stages.slice(1).every((stage) => searchStageIsLiteral(stage) || filterStageIsLiteral(stage));
 }

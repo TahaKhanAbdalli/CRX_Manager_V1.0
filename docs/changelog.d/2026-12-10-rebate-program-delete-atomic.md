@@ -1,0 +1,5 @@
+## 2026-12-10 - Deleting a rebate program is one all-or-nothing step
+
+The Rebates page used to delete a program's claims first and the program second, as two calls, so a failure in between left the claims gone and the program standing. A new database function `delete_rebate_program` (admin only, retry-safe key) does both in one transaction, and the page calls it. The rules are unchanged: only admins, and every claim of the program goes with it. A second delete of a program already gone says so and refreshes the list. This closes the known issue `2026-12-03-rebates-program-delete`, which is removed.
+
+Proof: the page test was rewritten for the function call and passes; the new smoke chain `smoke-delete-rebate-program.sql` ran against a local Postgres 17 copy of the schema (no sign-in, non-admin, missing key and unknown program refused with nothing deleted; admin delete removed the program and both claims and left the other program's claim; same-key retry replayed; same key for another program refused) and ended `SMOKE_PASS_ROLLBACK`. Not run: the live apply (a feature migration lands through staging).

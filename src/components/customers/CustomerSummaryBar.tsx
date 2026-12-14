@@ -78,9 +78,10 @@ export default function CustomerSummaryBar({ customerId, onCardClick }: Customer
   const cards: { label: string; value: string; icon: React.ReactNode; color: string; tab?: string }[] = [
     {
       label: 'AR Balance',
-      value: formatCents(summary.ar_balance_cents),
+      // null: a rep's view of another rep's customer (amount owed is shown on own customers only, Mason Q9).
+      value: summary.ar_balance_cents === null ? 'Not shown' : formatCents(summary.ar_balance_cents),
       icon: <DollarSign className="w-4 h-4" />,
-      color: summary.ar_balance_cents > 0 ? 'text-red-600' : 'text-crx-green',
+      color: summary.ar_balance_cents === null ? 'text-secondary' : summary.ar_balance_cents > 0 ? 'text-red-600' : 'text-crx-green',
       tab: 'financials',
     },
     {

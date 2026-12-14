@@ -1,6 +1,6 @@
 # Field lane A, database part: batch save keeps its lines (behavior contract addendum, 2026-12-07)
 
-Addendum to `2026-12-07-field-lane-a-job-save-CONTRACT.md` (screen branch `claude/field-lane-a-job-save`). Sol round 1 on the screen branch found three faults in the unreleased batch save from `20270413210000`; the orchestrator widened lane A to fix them in one new migration, shipped first as its own PR into `staging`.
+Addendum to the Lane A job save work in the [Field Application next steps](field-application/NEXT-STEPS-2026-12-07.md) (screen branch `claude/field-lane-a-job-save`). Sol round 1 on the screen branch found three faults in the unreleased batch save from `20270413210000`; the orchestrator widened lane A to fix them in one new migration, shipped first as its own PR into `staging`.
 
 ## 1. Outcome and authority
 

@@ -20,13 +20,15 @@ import { computeTotalDiluentGallons, formatGallons } from "./fieldAppDiluent.ts"
 import { dueDateFromTerms } from "../paymentTerms.ts";
 import { hasRepeatedBrandTrip, invoiceBrandNotes, invoiceLineEpaText } from "../brandNotes.ts";
 import type { CellDef, Styles } from "npm:jspdf-autotable@5.0.9";
-import { COMPANY_LEGAL_NAME, type CompanyInfo, DEFAULT_COMPANY_INFO, loadCompanyInfo } from "./companyInfo.ts";
+import { COMPANY_LEGAL_NAME, COMPANY_REMIT_ADDRESS, type CompanyInfo, DEFAULT_COMPANY_INFO, loadCompanyInfo } from "./companyInfo.ts";
 import { type InvoiceBreakdown, invoiceBreakdown } from "./invoiceBreakdown.ts";
+import { type InvoiceActivityEntry, invoiceActivityLog, loadInvoiceActivity } from "./invoiceActivity.ts";
 import {
   drawCompanyBlock, drawLogo, drawPageFooters, Q_CONTENT_BOTTOM, Q_CONTINUED_TOP, Q_LOGO_RATIO, Q_LOGO_WIDTH, Q_MARGIN_TOP,
   Q_MARGIN_X, Q_MUTED, Q_NOTE_BG, Q_TABLE, Q_TEXT, Q_TOTALS_RULE, Q_TOTALS_WIDTH,
 } from "./quoteStyle.ts";
 import { CRX_GREEN, formatCents as fmt, type JsPDFWithAutoTable, type PdfLib, RED } from "./theme.ts";
+import { chicagoToday, earlyPayPdfLines } from "./earlyPay.ts";
 
 type AutoTable = PdfLib["autoTable"];
 
@@ -43,6 +45,11 @@ export interface InvoicePrintOptions {
    * Total / Payments / Prepay / Balance Due reconcile regardless of format.
    */
   format?: 'current' | 'legacy';
+  /**
+   * M10: a Bill Split prints every payer's own invoice in one file, a page (or more) each, for mailing. Only the
+   * app's single-invoice Print reads it; email always sends the one payer's own invoice (Taha, M10 pick 5).
+   */
+  one_page_per_payer?: boolean;
 }
 
 /** The invoice_items columns the PDF reads (no cost columns: every role prints invoices). */
@@ -292,6 +299,24 @@ export async function loadBillSplitPayers(db: SupabaseClient, invoiceId: string)
 }
 
 /**
+ * M10 pick 3: the payers whose own invoice this reader may open, for one page per payer. The read runs with the
+ * reader's own access, so a rep gets pages only for the payers they can open, and a voided, cancelled or deleted
+ * invoice gets none. A failed read gives none, so Print falls back to this invoice alone.
+ */
+export async function readablePayerPages(db: SupabaseClient, payers: BillSplitPayer[]): Promise<BillSplitPayer[]> {
+  if (payers.length < 2) return [];
+  try {
+    const { data, error } = await db.from('invoices').select('id')
+      .in('id', payers.map((p) => p.invoice_id)).not('status', 'in', '(voided,cancelled)').is('deleted_at', null);
+    if (error || !Array.isArray(data)) return [];
+    const open = new Set((data as Array<{ id: string }>).map((r) => r.id));
+    return payers.filter((p) => open.has(p.invoice_id));
+  } catch {
+    return [];
+  }
+}
+
+/**
  * The sale's split from its order (Mason, 2026-11-12: the % column shows "the 50/50 split from the order, with freight
  * as its own line for that payer", not the share of billed totals that freight, discount and tax move): each payer's
  * card share in whole millionths of a percent, the main customer taking whatever the card leaves (as the split bills),
@@ -379,6 +404,12 @@ export interface InvoicePdfData {
   // printed as a labeled line but NEVER subtracted from total/balance (no double-count;
   // the real reduction flows through payments/write-off). Absent/0 = no line printed.
   discount_earned_cents?: number;
+  // M5 (chemical sales): the early-pay discount taken, as its own row above Balance due (part of write_off_cents),
+  // and the offer or "ended" note under it (get_invoice_early_pay; the same words for every role).
+  early_pay_row?: { label: string; cents: number } | null;
+  early_pay_note?: string | null;
+  /** M10: the day the activity log dates the discount taken (get_invoice_early_pay's paid_on, else taken_on). */
+  early_pay_on?: string | null;
 
   // Field application context
   crop_type?: string;
@@ -402,9 +433,8 @@ export interface InvoicePdfData {
    */
   takes_charge_lines?: boolean;
 
-  // Finance charges on this invoice. Informational: the charge's own invoice already holds it in its balance
-  // (20260803221244), so it is never added to balance_cents.
-  finance_charge_cents?: number;
+  /** M10: the ledger rows behind the stored payment totals, for the Invoice Activity Log (invoiceActivity.ts). */
+  activity?: InvoiceActivityEntry[];
 
   // Source reference
   job_number?: string;
@@ -528,6 +558,38 @@ export function assertInvoiceLinesLoaded<T>(
 }
 
 /**
+ * M5: a chemical sale's early-pay offer is a real discount now; read it only when there can be one (an offer, or a
+ * write-off that may be the discount taken). Before the migration is applied the read does not exist (missing): no
+ * line, and the offer prints the pre-M5 "Discount Earned" line. Any other failed read refuses the PDF. `on` is the day
+ * the activity log dates the discount: the last payment date counted ("paid 12/9", Sol r1), for every role (M10).
+ * Shared by the email/list builders (M10: the Invoices list print uses it too).
+ */
+export async function loadEarlyPayForPdf(
+  db: SupabaseClient,
+  inv: { id: string; invoice_type?: string | null; balance_cents?: number | null; write_off_cents?: number | null },
+  offerCents: number,
+): Promise<Pick<InvoicePdfData, 'discount_earned_cents' | 'early_pay_row' | 'early_pay_note' | 'early_pay_on'>> {
+  // #33: a field application's (or a pre-M5) offer is the printed-only "Discount Earned" line; never subtracted.
+  const none = { discount_earned_cents: offerCents || 0, early_pay_row: null, early_pay_note: null, early_pay_on: null };
+  if (inv.invoice_type !== 'chemical_sale') return none;
+  if (!(offerCents > 0 || (inv.write_off_cents ?? 0) > 0)) return { ...none, discount_earned_cents: 0 };
+  const { data: ep, error: epError } = await db.rpc('get_invoice_early_pay', { p_invoice_ids: [inv.id] })
+    .then((r) => r, () => ({ data: null, error: { code: 'fetch' } }));
+  const missing = (epError as { code?: string } | null)?.code === 'PGRST202';
+  if ((epError && !missing) || (!epError && !Array.isArray(ep))) throw new InvoiceDetailsUnavailableError();
+  const row = Array.isArray(ep) ? ep[0] as { offer_cents: number; discount_date: string | null; taken_cents: number; taken_on: string | null; paid_on?: string | null; blocked?: string | null } | undefined : undefined;
+  if (missing) return none;
+  if (!row) return { ...none, discount_earned_cents: 0 };
+  const on = row.paid_on ?? row.taken_on;
+  // The discount is part of write_off_cents: one taken after these totals were read is left out, so the rows still add
+  // up to the total due printed (a list print's cached totals, Sol r4 MED).
+  const taken = row.taken_cents <= (inv.write_off_cents ?? 0) ? row.taken_cents : 0;
+  const lines = earlyPayPdfLines({ offerCents: row.offer_cents, discountDate: row.discount_date, balanceCents: inv.balance_cents || 0,
+    takenCents: taken, takenOn: on, blocked: row.blocked ?? null }, chicagoToday());
+  return { discount_earned_cents: 0, early_pay_row: lines.row, early_pay_note: lines.note, early_pay_on: taken > 0 ? on : null };
+}
+
+/**
  * Build a complete InvoicePdfData from a list row by fetching the line items,
  * shares, and customer billing fields. The caller supplies the lightweight row
  * (already loaded in the list); this only touches the DB for the per-invoice
@@ -538,6 +600,8 @@ export async function buildInvoicePdfDataFromRow(
   inv: InvoiceRowForPdf,
   options?: InvoicePrintOptions
 ): Promise<InvoicePdfData> {
+  // Best-effort and never rejects: a kind it can't read prints as its stored total (invoiceActivity.ts).
+  const activityRead = loadInvoiceActivity(db, inv.id, inv.invoice_type);
   const [
     { data: cust, error: custError },
     { data: items, error: itemsError },
@@ -571,6 +635,7 @@ export async function buildInvoicePdfDataFromRow(
       .eq('id', inv.id)
       .maybeSingle(),
   ]).catch(() => { throw new InvoiceDetailsUnavailableError(); });
+  const activity = await activityRead;
   // Checked against the same total the PDF prints (total_amount_cents below).
   assertInvoiceLinesLoaded(itemsError, items, inv.total_amount_cents || 0);
   // The customer and the invoice itself must both exist (no row is a failed read here),
@@ -605,6 +670,7 @@ export async function buildInvoicePdfDataFromRow(
   const pickHeader = inv.header_notes !== undefined ? inv.header_notes : billingRow?.header_notes;
   const pickFooter = inv.footer_notes !== undefined ? inv.footer_notes : billingRow?.footer_notes;
   const pickDiscount = inv.discount_earned_cents !== undefined ? inv.discount_earned_cents : billingRow?.discount_earned_cents;
+  const earlyPay = await loadEarlyPayForPdf(db, inv, pickDiscount || 0);
   // #2: diluent rate. Caller-supplied (in-editor live form) wins; a list caller omits
   // it and we fall back to the persisted column.
   const pickDiluent = inv.diluent_gpa !== undefined ? inv.diluent_gpa : billingRow?.diluent_rate_gpa;
@@ -682,8 +748,9 @@ export async function buildInvoicePdfDataFromRow(
     takes_charge_lines: takesChargeLines(inv.invoice_type, billingRow),
     credit_applied_cents: (inv.credit_applied_cents !== undefined ? inv.credit_applied_cents : billingRow?.credit_applied_cents) || 0,
     balance_cents: inv.balance_cents || 0,
-    // #33: informational Discount Earned line (does NOT change total/balance).
-    discount_earned_cents: pickDiscount || 0,
+    // #33: informational Discount Earned line (does NOT change total/balance). A chemical sale prints M5's words.
+    ...earlyPay,
+    activity,
     options,
   };
 }
@@ -872,9 +939,15 @@ interface Page {
   y: number;
 }
 
-/** Draws the current ("Print") layout. The app's generateInvoicePdf routes "Old Print" itself. */
-export function drawInvoicePdf({ jsPDF, autoTable }: PdfLib, data: InvoicePdfData): JsPDFWithAutoTable {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'letter' }) as JsPDFWithAutoTable;
+/**
+ * Draws the current ("Print") layout. The app's generateInvoicePdf routes "Old Print" itself.
+ * `into`: a document that already holds other invoices (one page per payer, M10); this one starts on a new page
+ * and numbers its own pages.
+ */
+export function drawInvoicePdf({ jsPDF, autoTable }: PdfLib, data: InvoicePdfData, into?: JsPDFWithAutoTable): JsPDFWithAutoTable {
+  const doc = into ?? new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'letter' }) as JsPDFWithAutoTable;
+  if (into) into.addPage();
+  const firstPage = into ? into.getNumberOfPages() : 1;
   const company = data.company ?? DEFAULT_COMPANY_INFO;
   const breakdown = invoiceBreakdown(data.items, !!data.takes_charge_lines);
   const p: Page = {
@@ -893,12 +966,17 @@ export function drawInvoicePdf({ jsPDF, autoTable }: PdfLib, data: InvoicePdfDat
   else drawMiscChargeLayout(p);
   drawTotals(p);
   drawPayNote(p);
+  drawActivityLog(p);
   if (data.footer_notes) {
     p.y += 10;
     drawBoxedNote(p, data.footer_notes);
   }
+  if (owesNow(data)) {
+    if (p.y + 8 > p.bottom - STUB_HEIGHT) newPage(p);
+    drawRemittanceStub(doc, data, 'helvetica', Q_MARGIN_X, p.bottom - STUB_HEIGHT);
+  }
   // The legal name, as the old footer printed it: a paid invoice has no pay note to carry it.
-  drawPageFooters(doc, [COMPANY_LEGAL_NAME, company.email, company.phone && `Questions? Call ${company.phone}.`].filter(Boolean).join(' · '));
+  drawPageFooters(doc, [COMPANY_LEGAL_NAME, company.email, company.phone && `Questions? Call ${company.phone}.`].filter(Boolean).join(' · '), firstPage, `${data.invoice_number} · `);
   return doc;
 }
 
@@ -1140,10 +1218,11 @@ function drawProductsTitle(p: Page): void {
   drawSectionTitle(p, 'PRODUCTS AND CHARGES', payer ? "Quantities are this payer's part of each line" : '');
 }
 
+/** The sale's notes, labelled as Chem Man's Comment (M10). */
 function drawHeaderNotes(p: Page): void {
   if (!p.data.header_notes) return;
   p.y += 10;
-  drawBoxedNote(p, p.data.header_notes);
+  drawBoxedNote(p, p.data.header_notes, 'Comment:');
 }
 
 // ── Layout 1: Field Application ──────────────────────────────────────────
@@ -1214,7 +1293,6 @@ function drawFieldApplicationLayout(p: Page): void {
     p.y += 4;
   }
   drawSharesTable(p, true);
-  drawFinanceStrip(p);
 }
 
 // ── Layout 2: Chemical Sale ──────────────────────────────────────────────
@@ -1228,27 +1306,27 @@ function chemicalSaleRow(item: InvoicePdfItem, data: InvoicePdfData, showEpa: bo
 }
 
 function drawChemicalSaleLayout(p: Page): void {
-  drawHeaderNotes(p);
   drawProductsTitle(p);
   const showEpa = p.opts.show_epa_registration;
   const head = ['Product', ...(showEpa ? ['EPA reg. #'] : []), 'Quantity', 'Unit price', 'Amount'];
   drawTable(p, head, tableItems(p).map((item) => chemicalSaleRow(item, p.data, showEpa)), numberColumns(head.length, 3));
+  // Chem Man prints the Comment under the lines (M10).
+  drawHeaderNotes(p);
   drawSharesTable(p, false);
-  drawFinanceStrip(p);
 }
 
 // ── Layout 3: Misc Charge ────────────────────────────────────────────────
 
 function drawMiscChargeLayout(p: Page): void {
-  drawHeaderNotes(p);
   drawProductsTitle(p);
   const rows = tableItems(p).map((item) => [item.product_name || item.description, fmt(item.extended_cents)]);
   drawTable(p, ['Description', 'Amount'], rows, numberColumns(2, 1));
+  drawHeaderNotes(p);
   // Every Bill Split payer's invoice shows every payer (Mason, 9 Nov), a payer's misc charge draft too.
   drawSharesTable(p, false);
 }
 
-// ── Shares, finance charges ──────────────────────────────────────────────
+// ── Shares ───────────────────────────────────────────────────────────────
 
 /**
  * The split of this one invoice (invoice_shares): growers with acres on a field application, customers on a sale.
@@ -1270,31 +1348,6 @@ function drawSharesTable(p: Page, field: boolean): void {
   drawTable(p, head, body, numberColumns(head.length, head.length - 1), { left: Q_MARGIN_X + (perAcre ? 140 : 200), right: Q_MARGIN_X });
 }
 
-function drawFinanceStrip(p: Page): void {
-  const { doc, data } = p;
-  const finance = data.finance_charge_cents ?? 0;
-  if (finance <= 0) return;
-  const right = p.pageW - Q_MARGIN_X;
-  if (p.y + 40 > p.bottom) newPage(p);
-  p.y += 8;
-  doc.setDrawColor(...Q_TOTALS_RULE);
-  doc.setLineWidth(0.75);
-  doc.line(Q_MARGIN_X, p.y, right, p.y);
-  p.y += 12;
-  doc.setFontSize(8.25);
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(...Q_TEXT);
-  doc.text('FIN', Q_MARGIN_X, p.y);
-  doc.text('Finance Charges (included in the balance due)', Q_MARGIN_X + 60, p.y);
-  doc.text(fmt(finance), right, p.y, { align: 'right' });
-  p.y += 14;
-  doc.setFont('helvetica', 'bold');
-  // The balance already holds the charge (20260803221244 stopped the statement adding it twice), so Net Due is the
-  // balance due, the same amount the totals print.
-  doc.text(`Net Due (${data.invoice_number}):`, Q_MARGIN_X + 60, p.y);
-  doc.text(fmt(data.balance_cents), right, p.y, { align: 'right' });
-}
-
 // ── Totals and who pays ──────────────────────────────────────────────────
 
 /** Products, each charge type, the discount and the tax: rows that add up to the invoice total. */
@@ -1309,8 +1362,9 @@ function breakdownRows(p: Page): Array<[string, string]> {
 }
 
 /**
- * What came off the invoice total, so the rows add up to Balance due as invoices.balance_cents does:
+ * What came off the invoice total, so the rows add up to Total due as invoices.balance_cents does:
  * total - paid - prepay - write-off - credit applied (a credit memo's credit used brings its balance up toward 0).
+ * The part of the write-off that is an early-pay discount taken prints as that (M10 pick 6).
  */
 function paymentRows(data: InvoicePdfData): Array<[string, string]> {
   const credit = data.credit_applied_cents ?? 0;
@@ -1318,10 +1372,22 @@ function paymentRows(data: InvoicePdfData): Array<[string, string]> {
     ['Payments', `-${fmt(data.paid_amount_cents)}`, data.paid_amount_cents],
     ['Prepay applied', `-${fmt(data.prepay_applied_cents)}`, data.prepay_applied_cents],
     ['Credits applied', fmt(data.invoice_type === 'credit_memo' ? credit : -credit), credit],
-    ['Write-off', `-${fmt(data.write_off_cents ?? 0)}`, data.write_off_cents ?? 0],
+    // M5: the early-pay discount taken is part of write_off_cents; it prints as its own row.
+    [data.early_pay_row?.label ?? '', `-${fmt(data.early_pay_row?.cents ?? 0)}`, data.early_pay_row?.cents ?? 0],
+    ['Write-off', `-${fmt((data.write_off_cents ?? 0) - (data.early_pay_row?.cents ?? 0))}`, (data.write_off_cents ?? 0) - (data.early_pay_row?.cents ?? 0)],
   ];
   return rows.filter(([, , cents]) => cents > 0).map(([label, value]) => [label, value]);
 }
+
+/** Chem Man's "Total due" (M10); a credit memo's balance is the credit it has left. */
+export const dueLabel = (data: Pick<InvoicePdfData, 'invoice_type'>) => (data.invoice_type === 'credit_memo' ? 'Credit remaining' : 'Total due');
+
+/** A posted or overdue invoice with money owed: the pay-by note and the remittance stub print (not a draft, attack LOW-2). */
+export const owesNow = (data: Pick<InvoicePdfData, 'status' | 'balance_cents'>) =>
+  ['posted', 'overdue'].includes(data.status) && data.balance_cents > 0;
+
+/** The pre-M5 "Discount Earned" offer line: never once M5 records the discount taken (Taha, M10: "use M5 kind"). */
+export const discountOffered = (data: InvoicePdfData) => (data.discount_earned_cents ?? 0) > 0 && !(data.early_pay_row?.cents);
 
 function drawTotals(p: Page): void {
   const rows = breakdownRows(p);
@@ -1373,7 +1439,7 @@ function drawTotalLine(p: Page, label: string, value: string, x: number, valueSi
   p.y += 20;
 }
 
-/** The right-hand totals: rows, Invoice total, payments, Balance due (green), and the early-pay discount note. */
+/** The right-hand totals: rows, Invoice total, payments, Total due (green), and the early-pay discount note. */
 function drawTotalsBlock(p: Page, rows: Array<[string, string]>, after: Array<[string, string]>): void {
   const { doc, data } = p;
   const x = p.pageW - Q_MARGIN_X - Q_TOTALS_WIDTH;
@@ -1400,20 +1466,29 @@ function drawBalanceDue(p: Page, x: number): void {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.75);
   doc.setTextColor(...Q_TEXT);
-  doc.text('Balance due', x, p.y + 16);
+  doc.text(dueLabel(data), x, p.y + 16);
   doc.setFontSize(13.5);
   doc.setTextColor(...(isDeadStatus(data.status) ? Q_TEXT : CRX_GREEN));
   doc.text(fmt(data.balance_cents), p.pageW - Q_MARGIN_X, p.y + 16, { align: 'right' });
   p.y += 22;
-  // #33: the early-pay Discount Earned is shown but never taken off the balance, so Balance due still
+  // #33: the early-pay Discount Earned is shown but never taken off the balance, so Total due still
   // reconciles to total - payments - prepay - write-off.
-  if ((data.discount_earned_cents ?? 0) > 0) {
+  if (discountOffered(data)) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
     doc.setTextColor(...Q_MUTED);
     doc.text('Discount earned (if paid early)', x, p.y + 8);
     doc.text(fmt(data.discount_earned_cents ?? 0), p.pageW - Q_MARGIN_X, p.y + 8, { align: 'right' });
     p.y += 12;
+  }
+  // M5: the early-pay offer (or that it ended) under Balance due.
+  if (data.early_pay_note) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(...Q_MUTED);
+    const lines = doc.splitTextToSize(data.early_pay_note, p.pageW - Q_MARGIN_X - x) as string[];
+    lines.forEach((line, i) => doc.text(line, x, p.y + 8 + i * 9));
+    p.y += 4 + lines.length * 9;
   }
 }
 
@@ -1440,10 +1515,119 @@ function drawWhoPays(p: Page, payers: InvoicePdfShare[]): void {
 
 /** "Please pay by <due date>." and how to pay, while a posted or overdue invoice is owed (not on a draft, attack LOW-2). */
 function drawPayNote(p: Page): void {
-  if (!['posted', 'overdue'].includes(p.data.status) || p.data.balance_cents <= 0) return;
+  if (!owesNow(p.data)) return;
   const lead = p.data.due_date ? `Please pay by ${fmtDate(p.data.due_date)}.` : 'Payment is due on receipt.';
   p.y += 16;
   drawBoxedNote(p, `Make checks payable to ${COMPANY_LEGAL_NAME} and write the invoice number on the check.`, lead);
 }
 
-// ── Download ─────────────────────────────────────────────────────────────
+// ── Invoice Activity Log and remittance stub (M10, Chem Man) ─────────────
+
+/** Dated rows under the totals: the sale, each payment, prepay, credit and write-off, ending at Total due. */
+function drawActivityLog(p: Page): void {
+  const { data } = p;
+  const rows = invoiceActivityLog(data);
+  if (rows.length === 0) return;
+  const label = dueLabel(data);
+  p.y += 16;
+  if (p.y + 60 > p.bottom) newPage(p);
+  drawSectionTitle(p, 'INVOICE ACTIVITY LOG', `Ends at the ${label.toLowerCase()}`);
+  const body: Row[] = rows.map((r) => [r.date ? fmtDate(r.date) : '', r.transaction, r.description, fmt(r.amountCents), fmt(r.balanceCents)]);
+  // The label spans the empty cells, so "Credit remaining" never wraps in the narrow Date column.
+  body.push([{ content: label, colSpan: 4 }, { content: fmt(data.balance_cents) }].map((cell) => ({ ...cell, styles: { fontStyle: 'bold', lineWidth: 0 } })));
+  drawTable(p, ['Date', 'Transaction', 'Description', 'Amount', 'Balance'], body,
+    { 0: { cellWidth: 62 }, 1: { cellWidth: 84 }, 2: { cellWidth: 'auto' }, 3: { halign: 'right', cellWidth: 72 }, 4: { halign: 'right', cellWidth: 72, fontStyle: 'bold' } });
+  const paidOn = paidInFullOn(data);
+  if (paidOn) {
+    if (p.y + 18 > p.bottom) newPage(p);
+    p.y += 14;
+    p.doc.setFont('helvetica', 'normal');
+    p.doc.setFontSize(8.25);
+    p.doc.setTextColor(...Q_TEXT);
+    p.doc.text(`Paid in full on ${fmtDate(paidOn)}. Thank you.`, Q_MARGIN_X, p.y);
+  }
+}
+
+/**
+ * The day of the last payment, prepay or credit that brought the invoice to $0, for "Paid in full on <date>. Thank you."
+ * At least one payment or prepay: a balance a credit alone settled was not paid (Luna r2 LOW).
+ * A taken early-pay discount doesn't move the day, so a reader who sees it only as an undated stored total (a rep: no
+ * read on write_offs) prints the same day as the email (runtime MED). A balance a write-off closed was not paid (F1).
+ */
+export function paidInFullOn(data: InvoicePdfData): string | null {
+  if (data.balance_cents !== 0 || data.total_amount_cents <= 0 || isDeadStatus(data.status) || data.invoice_type === 'credit_memo') return null;
+  const rows = invoiceActivityLog(data).slice(1);
+  if (rows.some((r) => r.transaction === 'WRITE-OFF')) return null;
+  const paid = rows.filter((r) => r.transaction !== 'DISCOUNT');
+  // Money came in (a payment or prepay), not only a credit (Luna r2 LOW).
+  if (!paid.some((r) => r.transaction === 'PAY' || r.transaction === 'PREPAY')) return null;
+  return paid.every((r) => r.date) ? paid[paid.length - 1].date : null;
+}
+
+/** The tear-off stub's height, dashed rule to last line. */
+export const STUB_HEIGHT = 128;
+
+/**
+ * The tear-off remittance stub at the foot of the last page (M10): remit-to on the left, the customer, invoice and
+ * Total due on the right, and "Amount enclosed". Printed only while the invoice is owed (owesNow); both layouts draw it.
+ */
+export function drawRemittanceStub(
+  doc: JsPDFWithAutoTable, data: InvoicePdfData, font: 'helvetica' | 'courier', margin: number, top: number,
+): void {
+  const pageW = doc.internal.pageSize.getWidth();
+  const right = pageW - margin;
+  doc.setDrawColor(...Q_MUTED);
+  doc.setLineWidth(0.75);
+  doc.setLineDashPattern([3, 3], 0);
+  doc.line(margin, top, right, top);
+  doc.setLineDashPattern([], 0);
+  doc.setFont(font, 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(...Q_MUTED);
+  doc.text('Detach and return this part with your payment', pageW / 2, top + 11, { align: 'center' });
+
+  const colW = (right - margin) / 2 - 12;
+  let y = top + 30;
+  doc.setFont(font, 'bold');
+  doc.text('PLEASE MAIL WITH PAYMENT TO', margin, y);
+  doc.setTextColor(...Q_TEXT);
+  doc.setFontSize(8.25);
+  // The statement's remit-to (Mason confirmed it 2026-05-30), so an invoice and a statement never send checks to
+  // different places; Settings' Address may hold the letterhead or office town (gate F2, Sol MED).
+  const remit = COMPANY_REMIT_ADDRESS.split('\n').flatMap((text) => doc.splitTextToSize(text, colW) as string[]);
+  remit.forEach((line, i) => {
+    doc.setFont(font, i === 0 ? 'bold' : 'normal');
+    y += 12;
+    doc.text(line, margin, y);
+  });
+  y += 16;
+  doc.setFont(font, 'normal');
+  doc.text(`Write ${data.invoice_number} on your check.`, margin, y);
+
+  const labelX = margin + colW + 24;
+  const rows: Array<[string, string, boolean]> = [
+    ['Account name', data.customer_name.toUpperCase(), false],
+    ['Account #', data.account_number ?? '', false],
+    ['Invoice #', data.invoice_number, false],
+    ['Invoice date', fmtDate(data.invoice_date), false],
+    ['Due date', data.due_date ? fmtDate(data.due_date) : 'On receipt', false],
+    ['Invoice amount', fmt(data.total_amount_cents), false],
+    [dueLabel(data), fmt(data.balance_cents), true],
+  ];
+  y = top + 30;
+  for (const [label, value, bold] of rows) {
+    if (!value) continue;
+    doc.setFont(font, 'bold');
+    doc.text(label, labelX, y);
+    doc.setFont(font, bold ? 'bold' : 'normal');
+    doc.text(cappedLines(doc, value, right - labelX - 90, 1)[0], right, y, { align: 'right' });
+    y += 12;
+  }
+  y += 6;
+  doc.setFont(font, 'bold');
+  doc.text('Amount enclosed', labelX, y);
+  doc.setFont(font, 'normal');
+  doc.text('$', right - 90, y);
+  doc.setDrawColor(...Q_TEXT);
+  doc.line(right - 82, y + 1, right, y + 1);
+}

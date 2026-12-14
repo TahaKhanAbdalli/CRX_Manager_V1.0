@@ -1,6 +1,6 @@
 import { toSentryError } from '../lib/sentryError';
 import { billingM4Enabled } from '../lib/billingFeatures';
-import { useEffect, useState, useCallback, useRef, type ReactNode } from 'react';
+import { useEffect, useState, useRef, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Save, UserPlus, Pencil, Shield, Users, KeyRound, Receipt, Sprout, Building2, Minus, Plus } from 'lucide-react';
 import Card from '../components/ui/Card';
@@ -22,7 +22,7 @@ import { logActivity } from '../lib/activityLogger';
 import { supabase, checkMutationResult, sanitizeError, assertRpcResult } from '../lib/db';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
-import { getPagesForRole, getCategories } from '../lib/pagePermissions';
+import { getPagesForRole, getSwitchablePagesForRole, getCategories, hasPageAccess, isAlwaysAllowed, normalizeDeniedPages } from '../lib/pagePermissions';
 import { Sentry } from '../lib/sentry';
 import {
   DEFAULT_FUEL_SURCHARGE,
@@ -192,8 +192,8 @@ function initials(name: string) {
 
 function pageAccessLabel(user: Profile) {
   if (user.role === 'admin') return 'Full access';
-  const pages = getPagesForRole(user.role);
-  const allowed = pages.filter((p) => !(user.denied_pages || []).includes(p.key)).length;
+  const pages = getSwitchablePagesForRole(user.role);
+  const allowed = pages.filter((p) => hasPageAccess(user.role, user.denied_pages || [], p.key)).length;
   return allowed === pages.length ? 'All pages' : `${allowed} of ${pages.length} pages`;
 }
 
@@ -293,13 +293,14 @@ function UserPermissionsPanel({
   deniedPages: string[];
   onChange: (pages: string[]) => void;
 }) {
-  const rolePages = getPagesForRole(role);
+  const rolePages = getSwitchablePagesForRole(role);
+  const alwaysOn = getPagesForRole(role).filter((p) => isAlwaysAllowed(role, p.key));
   const categories = getCategories(rolePages);
 
   if (role === 'admin') return null;
   if (rolePages.length === 0) return null;
 
-  const allowedCount = rolePages.length - deniedPages.length;
+  const allowedCount = rolePages.filter((p) => hasPageAccess(role, deniedPages, p.key)).length;
 
   const togglePage = (key: string) => {
     if (deniedPages.includes(key)) {
@@ -309,8 +310,10 @@ function UserPermissionsPanel({
     }
   };
 
-  const enableAll = () => onChange([]);
-  const disableAll = () => onChange(rolePages.map((p) => p.key));
+  const switchableKeys = new Set(rolePages.map((p) => p.key));
+  const hiddenDenied = deniedPages.filter((key) => !switchableKeys.has(key));
+  const enableAll = () => onChange(hiddenDenied);
+  const disableAll = () => onChange([...hiddenDenied, ...rolePages.map((p) => p.key)]);
 
   return (
     <div className="border border-gray-200 rounded-lg overflow-hidden">
@@ -340,6 +343,11 @@ function UserPermissionsPanel({
         </div>
       </div>
       <div className="max-h-64 overflow-y-auto px-3 py-2 space-y-3">
+        {alwaysOn.length > 0 && (
+          <p className="text-xs text-gray-500">
+            Always on for this role: {alwaysOn.map((p) => p.label).join(', ')}.
+          </p>
+        )}
         {categories.map((cat) => {
           const catPages = rolePages.filter((p) => p.category === cat);
           return (
@@ -411,7 +419,7 @@ export default function SettingsPage() {
   const [preNoticeTemplate, setPreNoticeTemplate] = useState<PreNotificationTemplate>(DEFAULT_PRE_NOTIFICATION_TEMPLATE);
   const [postNoticeTemplate, setPostNoticeTemplate] = useState<PostNotificationTemplate>(DEFAULT_POST_NOTIFICATION_TEMPLATE);
   const [savingNotices, setSavingNotices] = useState(false);
-  const [users, setUsers] = useState<Profile[]>([]);
+  const [users, setUsers] = useState<Profile[] | null>(null);
   const [savingCompany, setSavingCompany] = useState(false);
   const [savingDefaults, setSavingDefaults] = useState(false);
   const [userModalOpen, setUserModalOpen] = useState(false);
@@ -526,6 +534,7 @@ export default function SettingsPage() {
 
   const fetchUsers = async () => {
     const seq = ++usersLoadSeqRef.current;
+    setUsers(null);
     // Codex P2 (PR #59, 2026-05-16): exclude entity_recipient service profiles
     // (CMCTW LLC, Crop Rx Solutions) from the user-management table — they
     // can't log in and showing them in the Edit/Set-Password UI risks an
@@ -896,32 +905,28 @@ export default function SettingsPage() {
     setEditRole(user.role);
     setEditPhone((user.phone || '').trim());
     setEditIsActive(user.is_active);
-    setEditDeniedPages(user.denied_pages || []);
+    setEditDeniedPages(normalizeDeniedPages(user.denied_pages ?? []));
     setEditModalOpen(true);
   };
 
-  // When role changes, prune denied pages that don't apply to the new role
-  const handleEditRoleChange = useCallback((newRoleValue: UserRole) => {
-    setEditRole(newRoleValue);
-    if (newRoleValue === 'admin') {
-      setEditDeniedPages([]);
-    } else {
-      const validKeys = getPagesForRole(newRoleValue).map((p) => p.key);
-      setEditDeniedPages((prev) => prev.filter((k) => validKeys.includes(k)));
-    }
-  }, []);
-
-  const originalDeniedPages = [...(editingUser?.denied_pages || [])].sort();
-  const changedDeniedPages = [...editDeniedPages].sort();
+  const originalDeniedPages = normalizeDeniedPages(editingUser?.denied_pages ?? []).sort();
+  const roleChanged = Boolean(editingUser && editRole !== editingUser.role);
+  const finalRoleKeys = new Set(getPagesForRole(editRole).map((page) => page.key));
+  // Keep stored off-role restrictions on a same-role save. Temporary off-role edits stay in the draft.
+  const storedHiddenDenials = roleChanged ? [] : originalDeniedPages.filter((key) => !finalRoleKeys.has(key));
+  const changedDeniedPages = [
+    ...storedHiddenDenials,
+    ...editDeniedPages.filter((key) => finalRoleKeys.has(key) && !isAlwaysAllowed(editRole, key)),
+  ].sort();
+  const pagesChanged = editRole !== 'admin' && JSON.stringify(changedDeniedPages) !== JSON.stringify(originalDeniedPages);
   const editChanges = editingUser ? {
-    ...(editRole !== editingUser.role && { new_role: editRole }),
+    ...(roleChanged && { new_role: editRole }),
     ...(editName !== editingUser.full_name && { new_full_name: editName }),
     // The form opens trimmed, so a stored phone of only spaces shows blank and Save clears it (#2980).
     ...((editPhone.trim() !== (editingUser.phone || '').trim() || (editPhone.trim() === '' && Boolean(editingUser.phone)))
       && { new_phone: editPhone.trim() }),
     ...(editIsActive !== editingUser.is_active && { new_is_active: editIsActive }),
-    ...((editRole !== editingUser.role || JSON.stringify(changedDeniedPages) !== JSON.stringify(originalDeniedPages))
-      && { new_denied_pages: editRole === 'admin' ? [] : changedDeniedPages }),
+    ...((roleChanged || pagesChanged) && { new_denied_pages: editRole === 'admin' ? [] : changedDeniedPages }),
   } : {};
   const editChanged = Object.keys(editChanges).length > 0;
   // A blank full name is refused before saving: the user list and every record that names them would show nothing (#3064).
@@ -930,17 +935,17 @@ export default function SettingsPage() {
 
   // Changes that take access away or hand it out are confirmed before they are saved.
   const pagesGranted = editingUser && editRole !== 'admin'
-    ? (editingUser.denied_pages || []).filter((key) => !editDeniedPages.includes(key)).length
+    ? originalDeniedPages.filter((key) => !changedDeniedPages.includes(key)).length
     : 0;
   const pagesRemoved = editingUser && editRole !== 'admin'
-    ? editDeniedPages.filter((key) => !(editingUser.denied_pages || []).includes(key)).length
+    ? changedDeniedPages.filter((key) => !originalDeniedPages.includes(key)).length
     : 0;
   const editWarnings = editingUser ? [
-    editRole !== editingUser.role
+    roleChanged
       && `Change ${editName}'s role from ${ROLE_LABELS[editingUser.role]} to ${ROLE_LABELS[editRole]}; the pages they can open change with it.`,
-    editRole === editingUser.role && pagesGranted > 0
+    !roleChanged && pagesGranted > 0
       && `Give ${editName} access to ${pagesGranted} more page${pagesGranted === 1 ? '' : 's'}.`,
-    editRole === editingUser.role && pagesRemoved > 0
+    !roleChanged && pagesRemoved > 0
       && `Remove ${editName}'s access to ${pagesRemoved} page${pagesRemoved === 1 ? '' : 's'}.`,
     editIsActive && !editingUser.is_active
       && `Reactivate ${editName}: they will be able to sign in again.`,
@@ -1111,7 +1116,7 @@ export default function SettingsPage() {
       {settingsReady && (
         <SectionJumpBar
           sections={[
-            { id: 'settings-users', label: 'Users', count: users.length },
+            { id: 'settings-users', label: 'Users', count: users?.length },
             { id: 'settings-billing', label: 'Billing' },
             { id: 'settings-field', label: 'Field jobs' },
             { id: 'settings-company', label: 'Company' },
@@ -1122,6 +1127,8 @@ export default function SettingsPage() {
       <SectionCard id="settings-users" icon={<Users className="w-5 h-5" />} title="Users" action={addUserButton}>
         {usersLoadError ? (
           <LoadFailedState title="Users could not be loaded" onRetry={() => void fetchUsers()} />
+        ) : users === null ? (
+          <p role="status" className="text-sm text-secondary">Refreshing users…</p>
         ) : users.length === 0 ? (
           <EmptyState
             icon={<Users className="w-6 h-6 text-gray-500" />}
@@ -1641,7 +1648,7 @@ export default function SettingsPage() {
         </div>
       </Modal>
 
-      <Modal open={editModalOpen} onClose={() => { if (!savingUser) setEditModalOpen(false); }} closeDisabled={savingUser} title="Edit" accent="User" size="large">
+      <Modal open={editModalOpen} onClose={() => setEditModalOpen(false)} closeDisabled={savingUser || editConfirmOpen} title="Edit" accent="User" size="large">
         <fieldset disabled={savingUser} className="m-0 min-w-0 space-y-4 border-0 p-0">
           {editingUser && (
             <p className="text-sm text-secondary">
@@ -1657,7 +1664,7 @@ export default function SettingsPage() {
             <select
               id="edit-user-role"
               value={editRole}
-              onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}
+              onChange={(e) => setEditRole(e.target.value as UserRole)}
               className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
             >
               <option value="admin">Admin</option>

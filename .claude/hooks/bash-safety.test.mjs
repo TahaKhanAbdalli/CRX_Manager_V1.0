@@ -811,6 +811,7 @@ for (const command of [
   "rg -n 'rm -rf' docs",
   "git grep -n 'git reset --hard' -- docs",
   "Get-ChildItem -Recurse docs | Select-String 'git push --force'",
+  'gh run view 48695224146 --log | grep -iE "20270423150000|supabase db push" | head',
 ]) {
   r = runHook({ tool_name: "Bash", tool_input: { command } });
   eq(r.status, 0, `bash-safety exits 0 on: ${command}`);
@@ -820,6 +821,7 @@ for (const command of [
   "rg -n x docs; git reset --hard",
   "rg -n 'x' docs && git push --force origin main",
   "rg --pre 'git reset --hard' x docs",
+  "gh run view 48695224146 --log | grep x; supabase db push",
 ]) {
   r = runHook({ tool_name: "Bash", tool_input: { command } });
   ok(r.stdout.includes('"permissionDecision":"deny"'), `bash-safety.mjs still denies a search chained to a dangerous command: ${command}`);

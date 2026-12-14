@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { IDBFactory } from 'fake-indexeddb';
 import NewOrder from './NewOrder';
 
 const H = vi.hoisted(() => {
@@ -80,6 +81,8 @@ describe('NewOrder', () => {
     H.role = 'admin';
     H.isPhone = false;
     localStorage.clear();
+    // Create now saves the request in the browser's durable store before sending (#2826).
+    globalThis.indexedDB = new IDBFactory();
     H.calls.length = 0;
     H.beforeFill = null;
   });
@@ -173,7 +176,8 @@ describe('NewOrder', () => {
     await waitFor(() => expect(H.beforeFill).toBeNull());
     expect(H.toast.toast).toHaveBeenCalledWith('error', 'The sales rep is still being filled from the customer. Try again in a moment.');
     expect(H.calls.filter((c) => c.name.startsWith('create_'))).toHaveLength(0);
-    // Once filled, Create sends the customer's rep.
+    // Once filled, Create sends the customer's rep. The refused press settles after an await now, so wait for the button.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create Order' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Create Order' }));
     await waitFor(() => expect(H.calls.filter((c) => c.name.startsWith('create_'))).toHaveLength(1));
     expect(H.calls.find((c) => c.name.startsWith('create_'))?.args).toMatchObject({ p_salesman_id: 'rep-1' });

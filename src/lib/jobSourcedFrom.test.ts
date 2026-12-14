@@ -10,6 +10,7 @@ vi.mock('./db', () => ({
 }));
 
 import {
+  legacyCustomerSuppliedLocked,
   BATCH_APP_RECORD_LOAD_UNKNOWN_WARNING,
   BATCH_APP_RECORD_NO_LOAD_WARNING,
   batchAppRecordLoadWarning,
@@ -42,8 +43,8 @@ function resultChain(result: { data: unknown; error: unknown }) {
 }
 
 describe('job sourced-from readiness', () => {
-  it('keeps the feature disabled until the database lane is ready', () => {
-    expect(FIELD_SOURCED_FROM_DB_READY).toBe(false);
+  it('is on now that the 2.1 database (20270413210000) is in staging', () => {
+    expect(FIELD_SOURCED_FROM_DB_READY).toBe(true);
   });
 
   it('keeps batch, at-completion, and unknown paths distinct', () => {
@@ -161,13 +162,14 @@ describe('job sourced-from readiness', () => {
       vendorListAvailable: false,
       hasSourceVendorLine: true,
     })).toBe(true);
+    // Lane A R1: an all-CRX existing job with an unknown path is blocked too (it may be a batch job).
     expect(sourceReadBlocksJobSave(true, true, {
       isNew: false,
       chemicalSourcesAvailable: true,
       stockPath: { available: false, path: null },
-      vendorListAvailable: false,
+      vendorListAvailable: true,
       hasSourceVendorLine: false,
-    })).toBe(false);
+    })).toBe(true);
     expect(sourceReadBlocksJobSave(true, true, {
       isNew: true,
       chemicalSourcesAvailable: false,
@@ -260,6 +262,8 @@ describe('job sourced-from readiness', () => {
     expect(jobSaveErrorMessage({ message: 'FIELD_PLAN_FIELD_HAS_WORK: plan field has recorded spraying' }))
       .toBe("Spraying is already recorded on this field, so it can't be taken off the job yet. Remove that pass in field review first.");
     expect(jobSaveErrorMessage({ message: 'OTHER_SAVE_ERROR: keep the normal error' })).toBeNull();
+    expect(jobSaveErrorMessage({ message: 'CHEM_COST_SUPPLIER_CONFLICT: an admin must enter the cost', details: 'Test product (gal)' }))
+      .toContain('Check Test product (gal). An admin must enter the cost');
   });
 });
 
@@ -286,5 +290,15 @@ describe('batch application-record load warning (Mason 2026-11-30, Sol r4)', () 
     await expect(batchAppRecordLoadWarning('job-1')).resolves.toBe(BATCH_APP_RECORD_LOAD_UNKNOWN_WARNING);
     byTable({ data: { stock_path: 'batch' }, error: null }, { data: null, error: { message: 'boom' } });
     await expect(batchAppRecordLoadWarning('job-1')).resolves.toBe(BATCH_APP_RECORD_LOAD_UNKNOWN_WARNING);
+  });
+});
+
+describe('legacyCustomerSuppliedLocked (lane A Sol MED)', () => {
+  it('locks the tick on an unknown or batch office path and frees it on at_completion, for crews, or with the feature off', () => {
+    expect(legacyCustomerSuppliedLocked(true, true, { available: false, path: null })).toBe(true);
+    expect(legacyCustomerSuppliedLocked(true, true, { available: true, path: 'batch' })).toBe(true);
+    expect(legacyCustomerSuppliedLocked(true, true, { available: true, path: 'at_completion' })).toBe(false);
+    expect(legacyCustomerSuppliedLocked(true, false, { available: false, path: null })).toBe(false);
+    expect(legacyCustomerSuppliedLocked(false, true, { available: false, path: null })).toBe(false);
   });
 });

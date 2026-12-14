@@ -1,0 +1,9 @@
+# Jobs list row prints (#3429)
+
+On staging `6659c20794`, each of the three row print types stores one busy job ID. Starting job B replaces job A's ID. When A completes, it clears B's busy state and lets a repeat click download B's PDF and record its print a second time. The browser reproduced this for the Chemical Application Report, Applicator Sheet and Loader Worksheet.
+
+Track each pending job and report type in `src/pages/Jobs.tsx`. Accept the first click and ignore repeat activations in that same list while it runs, including before the button can render its disabled state. Another job or report type can start independently. Keep the button disabled until its own operation settles, whether it succeeds or fails. A deliberate reprint after completion remains available.
+
+Keep the existing document, visibility and audit paths. The page sends a job ID to the existing fetchers and `stamp_job_printed` after download. The server checks job visibility and derives the printer from the signed-in user. A successful stamp records `printed_at` and `last_printed_by`. A deliberate bulk print or print from a separate screen or session can still independently record a print. A failed stamp keeps the PDF, shows the existing PDF-generated confirmation and releases the button without adding a stamp warning.
+
+Prove all three row print types on invented jobs in the local Docker app. Hold both stamps, let the first finish, then activate the second button again while its own stamp is pending. Each job should download one PDF, make one successful stamp request and retain its timestamp and signed-in printer in the local database. Also double-click before a repaint and start a different report on the same job while the first is pending. Expect two PDFs and two stamp requests. Fail one stamp and check that its PDF is still delivered and its button is restored. Use `scripts/local-app/e2e/jobs-row-print-overlap.spec.ts`.

@@ -1,0 +1,5 @@
+## 2026-12-10 — Office gets no open-quote count on the customer Prep card
+
+**Decision (Taha, 2026-12-10, in chat, answering Sol advisory HIGH on the Office Prep card change, round 4):** on the customer Call Prep card, `get_customer_prep_card` returns `open_workflow_counts.quotes` as null for an Office user, and the card shows no open-quote badge for Office. Admin and sales rep keep the count. Office still sees the customer (contacts, phone, address on the customer page), call summaries, open order and delivery counts and the purchase summary, and still logs calls (Mason, 10 Dec).
+**Why:** Office cannot read quotes (`quotes_select` is admin or sales rep; the Quotes page is admin and sales rep only). The count includes a rep's unsent drafts, so it would show Office quote activity across that boundary.
+**What this forbids/implies:** do not give Office a quote count, list or total on the card (or any definer read) without first opening quotes to Office. Orders and deliveries counts stay, because Office reads both.

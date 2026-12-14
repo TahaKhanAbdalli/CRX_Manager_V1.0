@@ -3,10 +3,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildInMemoryQuery } from '../test-utils/inMemoryQuery';
 
 type Row = Record<string, unknown>;
-const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]> }));
+const H = vi.hoisted(() => ({ tables: {} as Record<string, Row[]>, rpc: null as null | { data: Row[] | null; error: { message: string } | null } }));
 vi.mock('./db', async () => {
   const actual = await vi.importActual<typeof import('./db')>('./db');
-  return { ...actual, supabase: { from: (t: string) => buildInMemoryQuery(H.tables[t] ?? []) } };
+  return { ...actual, supabase: { from: (t: string) => buildInMemoryQuery(H.tables[t] ?? []),
+    rpc: async () => H.rpc ?? { data: null, error: { message: 'no rpc mocked' } } } };
 });
 
 import { loadReturnableCheck, loadReturnableChecks } from './m9Reversals';
@@ -100,5 +101,28 @@ describe('loadPrepayHistory: a voided payment', () => {
     const rows = await loadPrepayHistory('c1');
     expect(rows.map((r) => [r.what, r.cents, r.afterCents])).toEqual([['Payment voided', -10000, 0], ['Prepay received', 10000, 10000]]);
     expect(rows[0].sub).toBe('entered twice · $30.00 of it had paid invoices, which owe it again');
+  });
+});
+
+describe('loadPrepayHistory: an opening credit (Luna r7 MED)', () => {
+  const tables = () => ({
+    prepay_credits: [{ id: 'ob1', customer_id: 'c1', original_amount_cents: 15000, balance_cents: 15000, source_type: 'opening_balance',
+      bucket_label: 'Opening balance', created_at: '2026-12-08T16:00:00Z', created_by: 'u1' }],
+    money_reversals: [], prepay_applications: [], money_reversal_lines: [], financial_audit_log: [], profiles: [{ id: 'u1', full_name: 'Test Admin' }],
+  });
+  it('shows the as-of day the Financials line and Month-End use, not the day it was typed in', async () => {
+    const { loadPrepayHistory } = await import('./m9Reversals');
+    H.tables = tables();
+    H.rpc = { data: [{ kind: 'credit', as_of: '2026-12-01', prepay_credit_id: 'ob1' }], error: null };
+    const rows = await loadPrepayHistory('c1');
+    expect(rows.map((r) => [r.what, r.day, r.cents])).toEqual([['Opening balance (credit)', '2026-12-01', 15000]]);
+  });
+  it('falls back to the day it was entered when the caller may not read opening balances', async () => {
+    const { loadPrepayHistory } = await import('./m9Reversals');
+    H.tables = tables();
+    H.rpc = { data: null, error: { message: 'CUSTOMER_SCOPE_DENIED' } };
+    const rows = await loadPrepayHistory('c1');
+    expect(rows[0].day).toBe('2026-12-08');
+    H.rpc = null;
   });
 });

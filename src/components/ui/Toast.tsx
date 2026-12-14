@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CheckCircle2, AlertCircle, AlertTriangle, Info, X } from 'lucide-react';
+import { useAuth } from '../../contexts/AuthContext';
 
 type ToastType = 'success' | 'error' | 'info' | 'warning';
 
@@ -7,10 +8,14 @@ interface Toast {
   id: number;
   type: ToastType;
   message: string;
+  sticky?: boolean;
 }
 
+/** sticky: stays until the user dismisses it (for a note they must act on later, not a passing confirmation). */
+type ToastOptions = { sticky?: boolean };
+
 interface ToastContextValue {
-  toast: (type: ToastType, message: string) => void;
+  toast: (type: ToastType, message: string, options?: ToastOptions) => void;
 }
 
 const ToastContext = createContext<ToastContextValue>({ toast: () => {} });
@@ -54,13 +59,29 @@ export function toastOutsideReact(type: ToastType, message: string) {
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
+  // Hide timers are cleared on unmount so none fires after the provider (or a test's DOM) is gone.
+  const hideTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
 
-  const addToast = useCallback((type: ToastType, message: string) => {
+  const addToast = useCallback((type: ToastType, message: string, options?: ToastOptions) => {
     const id = nextId++;
-    setToasts((prev) => [...prev, { id, type, message }]);
-    setTimeout(() => {
+    setToasts((prev) => [...prev, { id, type, message, sticky: options?.sticky }]);
+    if (options?.sticky) return;
+    const timer = setTimeout(() => {
+      hideTimers.current.delete(timer);
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 4000);
+    hideTimers.current.add(timer);
+  }, []);
+
+  // A sticky note belongs to whoever was signed in: drop it on sign-out or a user switch.
+  const userId = useAuth()?.session?.user?.id ?? null;
+  useEffect(() => {
+    setToasts((prev) => (prev.some((t) => t.sticky) ? prev.filter((t) => !t.sticky) : prev));
+  }, [userId]);
+
+  useEffect(() => {
+    const timers = hideTimers.current;
+    return () => { timers.forEach(clearTimeout); timers.clear(); };
   }, []);
 
   const removeToast = useCallback((id: number) => {

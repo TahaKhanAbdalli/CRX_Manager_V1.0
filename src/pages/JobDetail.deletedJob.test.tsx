@@ -36,6 +36,11 @@ function buildChain(result: { data: unknown; error: unknown }): Record<string, u
 }
 
 // The page reads the job's edit version before Save (save_job checks it).
+// An ordinary (at-completion) job: these cases predate field sourcing, so its reads stay off here.
+vi.mock('../lib/jobSourcedFrom', async (orig) => ({
+  ...(await (orig() as Promise<Record<string, unknown>>)),
+  FIELD_SOURCED_FROM_DB_READY: false,
+}));
 vi.mock('../lib/jobStaleEdit', async (orig) => ({
   ...(await (orig() as Promise<Record<string, unknown>>)),
   readJobEditVersion: async () => ({ core: 'v', dispatches: [], rev: 'r' }),

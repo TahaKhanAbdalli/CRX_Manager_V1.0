@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/db';
+import { USABLE_RECEIVING_HELP } from '../lib/usableReceiving';
 
 const STORAGE_KEY = 'crx_hide_getting_started';
 
@@ -392,9 +393,11 @@ export default function GettingStarted() {
           </GuideStep>
           <GuideStep num={2} title="Add sections and products">
             <p>Quotes are organized into <strong>sections</strong> (e.g. &quot;Pre-Emerge&quot;, &quot;Post-Emerge&quot;). Each section can have a &quot;Needed By&quot; date and header notes that appear on the PDF. Add products to each section — quantities, rates, and prices are per-item.</p>
+            <p>Start typing a section name to pick one from the list (like &quot;Pre-emerge corn&quot;), or type your own. To give a section&apos;s lines the same acres, type them in <strong>Acres for this section</strong> and choose <strong>Fill blank lines</strong>: only lines with blank or 0 acres, or lines it filled before, change. The ⋯ menu on a section can <strong>Duplicate</strong> it (the copy is added at the end as Just quoting, at today&apos;s prices) or <strong>Move</strong> it up or down (passes on a quote already sent keep their order). When every line in a section has the same acres, the section shows its price per acre, or &quot;Incomplete line&quot; while a line still lacks a rate, unit or quantity.</p>
+            <p>In <strong>Preview &amp; send</strong>, the <strong>Per Acre</strong> PDF layout shows Product, Rate, Acres, $/Acre and Total. On any layout with the $/Acre column, a section that shows a price per acre on screen also prints it beside its section total and in the totals box; a section with mixed acres or an incomplete line prints only its total.</p>
           </GuideStep>
           <GuideStep num={3} title="Use crop programs (optional)">
-            <p>Saved crop programs load into <strong>jobs</strong> today: on a job, click <strong>&quot;Load Program&quot;</strong> to add a program&apos;s products and rates. Quotes can&apos;t load a program yet. Build programs like &quot;2026 Corn Program&quot; under <strong>Crop Programs</strong> in the sidebar.</p>
+            <p>Build reusable programs under <strong>Crop Programs</strong>. On a job, choose <strong>Load Program</strong> to add products and rates. On a quote, choose the customer first. Then choose <strong>Add a crop program</strong>, review the sections and prices, enter acres if known, and add the products. Save the quote to keep the new sections. If a product is missing or inactive, an admin can edit the program and choose the product again.</p>
           </GuideStep>
           <GuideStep num={4} title="Set each section's booking level">
             <p>Each section has a booking level. <strong>Firm</strong> holds stock for the grower once the quote is sent (nothing is held while it is a draft). <strong>Maybe</strong> counts in the Maybe planning total on Purchasing but never holds or buys. <strong>Just quoting</strong> is price only. The <strong>&quot;Planned program&quot;</strong> switch is only needed to schedule spray jobs from the booking; it does not hold stock.</p>
@@ -493,16 +496,16 @@ export default function GettingStarted() {
           subtitle="Ordering from vendors and tracking what's received"
         >
           <GuideStep num={1} title="Create a PO">
-            <p>Go to <strong>Supplier POs → New PO</strong>. Select the vendor, add products with quantities and unit costs. Save as Draft, then <strong>&quot;Submit&quot;</strong> when ready to send.</p>
+            <p>Go to <strong>Supplier POs → New PO</strong>. Choose a vendor and complete each product line, including unit costs if shown. Use <strong>Save as Draft</strong> to finish later or <strong>Submit PO</strong> to open the order for receiving.</p>
           </GuideStep>
           <GuideStep num={2} title="Receive items">
-            <p>When a shipment arrives, open the PO and click <strong>&quot;Receive Items&quot;</strong>. Enter actual quantities received, select condition (good / damaged / short), and add lot numbers if applicable. Damaged items trigger automatic notifications.</p>
+            <p>Open the PO and click <strong>Receive Items</strong>. {USABLE_RECEIVING_HELP} Add lot numbers where applicable and review the quantities before confirming.</p>
           </GuideStep>
           <GuideStep num={3} title="Track outstanding items">
-            <p>Use the <strong>&quot;Outstanding Items&quot;</strong> tab on the Supplier POs page to see everything still on order across all vendors — no need to open each PO individually. Filter by vendor, export to CSV or PDF.</p>
+            <p>Use <strong>Outstanding Items</strong> on the Supplier POs page to see linked products still due on submitted and partially received orders. Filter by vendor or product and export the results to CSV or PDF.</p>
           </GuideStep>
           <GuideStep num={4} title="Quick Receive (alternative)">
-            <p>For fast-paced receiving, use <strong>Quick Receive</strong> (under Receiving in the sidebar). Scan or search products, enter quantities, and the system auto-matches to the oldest open PO.</p>
+            <p>In <strong>Receiving → Quick Receive</strong>, search for products and enter usable quantities. Click <strong>Review &amp; Match</strong> and check how much goes to each open PO before confirming. Receive separate lots of the same product one at a time.</p>
           </GuideStep>
           <Tip>The <strong>Receiving Log</strong> keeps a full audit trail of everything received. You can reverse a receiving record if there was an error.</Tip>
           <Tip>Use <strong>&quot;Import from PDF&quot;</strong> on the PO list page to auto-extract items from supplier invoices via OCR.</Tip>

@@ -30,10 +30,13 @@ entry; reverse a decision with a new file that names the old one.
 
 ## Who reads this folder
 
-- **Sol round 5+ stop** (`scripts/write-codex-push-proof.mjs`, `decisionLogAt`): an entry
+- **Sol round 6+ stop** (`scripts/write-codex-push-proof.mjs`, `decisionLogAt`): an entry
   dated today or later, with a `**Decision` line naming Mason and naming the PR as `#<n>`,
   unlocks the round, whether it is in `DECISION_LOG.md` or in a file here. Each file is read
-  on its own, so text in one file never joins another file's entry.
+  on its own, so text in one file never joins another file's entry. Before a PR exists, a file
+  here may instead record Mason's own yes to another Sol review for the open issue and branch,
+  with the exact line `**Sol rerun approved by Mason:** yes`; the format and checks are in
+  `docs/reference/sol-proof-mechanics.md`.
 - **Future-date pre-flight** (same script): a `## <date>` or `**Decision (Mason, <date>)` line
   added here dated after today refuses before Sol runs.
 - **Ledger guards** (`scripts/check-ledger-update.mjs`, `.claude/hooks/stop-wrap.mjs`): a file

@@ -1,10 +1,10 @@
 # Proposal: skip the final Sol review for low-risk documentation changes
 
-**Status:** APPROVED by Mason, 2026-10-07 ("i appve 870"). The rule takes effect when Mason
-hand-merges the implementing pull request, which supersedes PR #870. The exact lists in force
-are in `docs/reference/sol-exempt-paths.md` (since replaced by `docs/reference/sol-required-paths.md`, the Sol-required list), enforced by `.claude/hooks/sol-exempt-lib.mjs`.
-They are stricter than this proposal in four ways: only `.md` files qualify;
-`claude-model-tuning.md`, `sol-exempt-paths.md`, `migration-history.md`, `AGENT_ONBOARDING.md`,
+**Status:** Historical proposal approved by Mason on 2026-10-07 ("i appve 870"). The implementing
+pull request superseded PR #870. For today's rules, see the [Sol-required paths](../reference/sol-required-paths.md)
+and the [ship workflow](../../.claude/commands/ship.md).
+The rules adopted in October were stricter than this proposal in four ways: only `.md` files qualified;
+`claude-model-tuning.md`, the former exemption list, `migration-history.md`, `AGENT_ONBOARDING.md`,
 `gotchas.md`, `coding-guidelines.md` and the three commands' canonical `docs/audits/*-prompt.md`
 files stay excluded; a
 nested `CLAUDE.md`/`AGENTS.md`/`GEMINI.md`/`AGENT.md` or package file anywhere needs Sol; and the

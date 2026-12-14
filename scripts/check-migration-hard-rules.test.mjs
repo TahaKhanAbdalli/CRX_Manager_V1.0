@@ -161,6 +161,36 @@ eq(comparesStatementWithTransactionTimestamp('-- statement_timestamp() = transac
 eq(comparesStatementWithTransactionTimestamp('SELECT transaction_timestamp(), transaction_timestamp();'), false, 'DENY canary: one function alone does not warn');
 eq(comparesStatementWithTransactionTimestamp('SELECT statement_timestamp(), statement_timestamp(); IF statement_timestamp() = transaction_timestamp() THEN NULL; END IF;'), true, 'an earlier same-function pair does not hide a later comparison');
 eq(comparesStatementWithTransactionTimestamp('SELECT pg_current_xact_id()::text;'), false, 'marker pattern does not warn');
+// #3235: the warning is scoped to one SQL or PL/pgSQL statement, not a 300-character window.
+eq(comparesStatementWithTransactionTimestamp(`IF statement_timestamp() <> ${'coalesce(v_marker, 0) + '.repeat(20)}0 = 0 OR transaction_timestamp() IS NULL THEN NULL; END IF;`), true, 'a comparison longer than 300 characters in one statement warns (#3235)');
+eq(comparesStatementWithTransactionTimestamp('SELECT statement_timestamp();\nSELECT transaction_timestamp();'), false, 'DENY canary: nearby calls in separate statements do not warn (#3235)');
+eq(comparesStatementWithTransactionTimestamp('DO $$\nBEGIN\n  v_a := statement_timestamp();\n  v_b := transaction_timestamp();\nEND $$;'), false, 'DENY canary: separate PL/pgSQL statements in a DO block do not warn');
+eq(comparesStatementWithTransactionTimestamp('DO $guard$\nBEGIN\n  -- statement_timestamp() = transaction_timestamp() would be wrong here\n  IF statement_timestamp() <> transaction_timestamp() THEN\n    RAISE EXCEPTION \'run in one transaction\';\n  END IF;\nEND $guard$;'), true, 'the original DO-block comparison still warns');
+eq(comparesStatementWithTransactionTimestamp('SELECT statement_timestamp() AS "a;b", \';\' AS c, transaction_timestamp();'), true, 'semicolons inside a string or quoted identifier do not split the statement');
+eq(comparesStatementWithTransactionTimestamp("IF statement_timestamp() -- don't; split\n  = transaction_timestamp() THEN NULL; END IF;"), true, 'a comment holding a semicolon and a quote does not split the statement');
+eq(comparesStatementWithTransactionTimestamp("SELECT 'statement_timestamp() = transaction_timestamp()';"), false, 'DENY canary: the names inside a string literal do not warn');
+// #3235 Luna round: dollar-quoted values are data, quoted AS/DO bodies are code, E'\'' escapes stay inside the string.
+eq(comparesStatementWithTransactionTimestamp('SELECT statement_timestamp()::text = ($lit$; $lit$ || transaction_timestamp()::text);'), true, 'a dollar-quoted value holding a semicolon does not split its statement');
+eq(comparesStatementWithTransactionTimestamp('SELECT $$statement_timestamp() = transaction_timestamp()$$;'), false, 'DENY canary: the names inside a dollar-quoted value do not warn');
+eq(comparesStatementWithTransactionTimestamp("CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS 'BEGIN IF statement_timestamp() = transaction_timestamp() THEN NULL; END IF; END;';"), true, 'a single-quoted AS function body is code and warns');
+eq(comparesStatementWithTransactionTimestamp("SELECT E'it\\'s; statement_timestamp() = transaction_timestamp()' AS note;"), false, "DENY canary: an E-string \\' escape does not expose its text as code");
+eq(comparesStatementWithTransactionTimestamp("CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS 'BEGIN RAISE NOTICE ''statement_timestamp() = transaction_timestamp()''; END;';"), false, "DENY canary: a doubled-apostrophe string inside a single-quoted body stays data");
+eq(comparesStatementWithTransactionTimestamp('DO LANGUAGE plpgsql $body$ BEGIN IF statement_timestamp() = transaction_timestamp() THEN NULL; END IF; END $body$;'), true, 'DO with LANGUAGE first still treats its body as code');
+eq(comparesStatementWithTransactionTimestamp('DO $outer$ BEGIN PERFORM $x$statement_timestamp() = transaction_timestamp()$x$; END $outer$;'), false, 'DENY canary: a dollar-quoted value inside a DO body is data, tags matched as pairs');
+eq(comparesStatementWithTransactionTimestamp(`CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS${' '.repeat(90)}$body$ BEGIN IF statement_timestamp() = transaction_timestamp() THEN NULL; END IF; END $body$;`), true, 'more than 80 spaces between AS and its quoted body still treat the body as code');
+eq(comparesStatementWithTransactionTimestamp('SELECT a$b$ FROM t WHERE statement_timestamp() = transaction_timestamp();'), true, 'a $ inside an identifier is not a dollar quote');
+// #3235 Luna round 2: quoted DO language, U&'...' bodies, non-ASCII identifiers, newline-continued body strings.
+eq(comparesStatementWithTransactionTimestamp('DO LANGUAGE "plpgsql" $body$ BEGIN IF statement_timestamp() = transaction_timestamp() THEN NULL; END IF; END $body$;'), true, 'DO with a quoted LANGUAGE name still treats its body as code');
+eq(comparesStatementWithTransactionTimestamp("CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS U&'BEGIN IF statement_timestamp() = transaction_timestamp() THEN NULL; END IF; END;';"), true, "a U&'...' AS body that spells the names literally warns");
+eq(comparesStatementWithTransactionTimestamp('SELECT café$tag$part FROM t WHERE statement_timestamp() = transaction_timestamp();'), true, 'a $ after a non-ASCII identifier character is not a dollar quote');
+eq(comparesStatementWithTransactionTimestamp("CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS 'BEGIN IF statement_timestamp() '\n  '= transaction_timestamp() THEN NULL; END IF; END;';"), true, 'a single-quoted AS body split over newline-separated strings is joined before scanning');
+eq(comparesStatementWithTransactionTimestamp("CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS 'BEGIN v_a := statement_timestamp(); '\n  'v_b := transaction_timestamp(); END;';"), false, 'DENY canary: a joined body still splits its own PL/pgSQL statements');
+eq(comparesStatementWithTransactionTimestamp("SELECT 'statement_timestamp() '\n'= transaction_timestamp()';"), false, 'DENY canary: newline-joined data strings stay data');
+// #3235 Terra round: exact quoted lower-case function names are code; E-string \n, \r, \t escapes are whitespace.
+eq(comparesStatementWithTransactionTimestamp('SELECT "statement_timestamp"() = pg_catalog."transaction_timestamp"();'), true, 'exact quoted lower-case function names are executable identifiers');
+eq(comparesStatementWithTransactionTimestamp('SELECT "Statement_Timestamp"() = "transaction_timestamp ()";'), false, 'DENY canary: other quoted identifiers stay masked');
+eq(comparesStatementWithTransactionTimestamp("CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS E'BEGIN IF statement_timestamp\\n() =\\ttransaction_timestamp() THEN NULL; END IF; END;';"), true, 'E-string \\n and \\t escapes in an AS body become whitespace');
+eq(comparesStatementWithTransactionTimestamp("CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS E'BEGIN v_a := statement_timestamp();\\r\\nv_b := transaction_timestamp(); END;';"), false, 'DENY canary: an E-string \\r\\n escape does not join separate PL/pgSQL statements');
 
 // ---------------------------------------------------------------------------
 // Pure: change classification

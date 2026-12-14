@@ -1,12 +1,12 @@
 {
   "_meta": {
     "registry_version": 2,
-    "generated_at": "2026-11-13",
+    "generated_at": "2026-12-10",
     "generated_from": "Supabase project rhyzpcqhnizqbxphqdkr — public schema introspection",
     "regenerate_with": "node scripts/regenerate-schema-registry.mjs --live (or --from-introspection <queries.json>; queries in INTROSPECTION_QUERIES)",
     "purpose": "Single source of truth for hooks: generated columns, status enums, ALL parseable CHECK IN-lists, NOT NULL columns, full column lists, sequences, tables-with/without updated_at, applied-migration high water.",
     "note": "For a fresh refresh from the live DB, ask Claude Code: 'regenerate the schema-registry from Supabase' (/regen-schema-registry). skipped_constraints lists every CHECK the hooks can NOT validate — review it when touching those tables.",
-    "migrations_high_water": "20261113011216",
+    "migrations_high_water": "20261210052620",
     "applied_migration_names": [
       "20260207_gap_analysis_fixes.sql",
       "20260209050000_inventory_overhaul",
@@ -588,6 +588,233 @@
       "20270107100000_epa_long_name_keeps_cas_match",
       "20270108100000_ingredient_modes_of_action",
       "20270109100000_delivery_receipt_brands",
+      "20270109100100_standing_grower_discount",
+      "20270109100200_sales_tax_checkbox",
+      "20270109100300_sales_tax_rep_no_salesman",
+      "20270109100400_sales_tax_not_revenue",
+      "20270110110000_inactive_rate_review_cleanup",
+      "20270113100000_stock_checks_negative_onorder_chicago",
+      "20270115100000_moa_group_code_equivalence",
+      "20270116100000_ki99_void_reverses_write_offs",
+      "20270117120000_billing_sol_fixes_staging",
+      "20270117130000_standing_discount_in_order_profit",
+      "20270117140000_billing_m4_db_switch",
+      "20270119130000_one_open_count_per_stock_row",
+      "20270119160000_registration_adjuvants",
+      "20270120100000_priority_integrity_followups",
+      "20270120140000_grower_share_cost_in_sold_unit",
+      "20270120150000_grower_share_line_saves_for_admins_and_reps",
+      "20270121100000_ki137_powder_keg_each_piksi_mg_labels",
+      "20270121110000_line_unit_is_stock_unit",
+      "20270121120000_stock_unit_keeps_history",
+      "20270124140000_draft_tax_follows_box_on_post",
+      "20270125100000_product_rate_cutover",
+      "20270125110000_save_quote_keeps_section_ids",
+      "20270125163000_ki81_invoices_bill_sent_quote_price",
+      "20270126100000_product_rate_direct_writes_revoked",
+      "20270126110000_inventory_cleanup_ki161_163_150",
+      "20270127110000_booking_timing_purchasing_plan",
+      "20270127120000_booking_live_job_guard",
+      "20270127130000_security_batch_ki121_ki123",
+      "20270127200000_ki146_farm_group_no_loops",
+      "20270128140000_customer_deactivation_checks_open_work",
+      "20270129100000_standing_discount_recompute_internal_only",
+      "20270129140000_ki81_quote_price_matches_stock_unit",
+      "20270129150000_booking_guard_rep_and_delete",
+      "20270129160000_release_fixes_1990",
+      "20270129171000_field_app_refuses_product_without_sold_unit",
+      "20270129180000_ki81_quote_line_sent_field",
+      "20270129190000_blend_invoice_release_fixes",
+      "20270129210000_customer_deactivation_open_work_followups",
+      "20270130100000_epa_batch_commit_checks_at_save",
+      "20270201100000_page_access_locks_reports",
+      "20270201110000_farm_group_top_parent_lists",
+      "20270201120000_inactive_customer_refuses_new_work",
+      "20270201130000_stock_unit_history_names_movements_holds",
+      "20270201140000_adjust_inventory_key_printable_only",
+      "20270201180000_grower_share_rep_needs_price_to_cover_cost",
+      "20270203110000_job_writes_through_rpcs",
+      "20270203120000_inventory_edge_cases_1942",
+      "20270204120000_driver_available_deliveries",
+      "20270205100000_field_app_refuses_payer_change",
+      "20270205150000_ingredient_modes_of_action_load",
+      "20270206100000_rate_review_parent_changed_warning",
+      "20270206110000_pnl_commission_share_billed",
+      "20270207120000_driver_farm_billing_address",
+      "20270208100000_orders_total_price_finite",
+      "20270209160000_create_cycle_count_one_step",
+      "20270210110000_completed_job_delete_admin_only",
+      "20270213100000_single_short_stock_warning",
+      "20270216110000_purchasing_plan_booking_reservations",
+      "20270217120000_po_cost_expected_cost_check",
+      "20270223100000_po_cost_cut_judged_against_received",
+      "20270223120000_close_delivery_receipt_expected_receipt",
+      "20270224100000_f05_order_line_quantity_guard",
+      "20270224110000_retire_per_acre_field_pricing",
+      "20270224120000_month_close_payments_received_recheck",
+      "20270224130000_split_save_refuses_blend_billed_job",
+      "20270224200000_product_import_preview_refuses_unknown_fields",
+      "20270225100000_partial_order_checks_booking_version",
+      "20270225170000_edit_delivery_unassign_driver",
+      "20270225193000_job_proof_kept_epa",
+      "20270225210000_unpost_ignores_voided_payment_history",
+      "20270226150000_job_transfer_below_cost_whole_line",
+      "20270226163000_edit_delivery_expected_driver",
+      "20270226173000_drop_inert_delivery_short_stock_trigger",
+      "20270226213000_refuse_impossible_quantities_and_dates",
+      "20270227110000_delivery_driver_checks_need_a_driver",
+      "20270227120000_po_vendor_link",
+      "20270227160000_rate_cutover_refuses_unrestorable",
+      "20270227170000_job_completion_missing_stock_rows",
+      "20270228150000_driver_farm_lookup_scope",
+      "20270228160000_idempotency_keys_printable_only",
+      "20270228200000_field_app_save_refuses_other_editors",
+      "20270228210000_purchasing_plan_requires_inventory_page",
+      "20270301100000_live_test_data_reset",
+      "20270301130000_product_rate_unit_invoice_guard",
+      "20270301180000_m9_refunds_and_returned_checks",
+      "20270301200000_rate_switch_recheck",
+      "20270301220000_mark_handled_admin_only",
+      "20270302120000_drivers_read_farms_only_through_lookup",
+      "20270302140000_inventory_forecast_requires_inventory_page",
+      "20270302160000_save_job_refuses_changed_job",
+      "20270302180000_po_edit_cannot_cut_under_bills",
+      "20270303100000_job_invoice_kept_epa",
+      "20270303110000_close_direct_job_writes",
+      "20270303130000_product_interval_not_applicable",
+      "20270303140000_price_sheet_refusal_reason",
+      "20270303180000_piksi_mg_to_grams",
+      "20270304110000_label_coverage_counts_not_applicable",
+      "20270304130000_ingredient_modes_of_action_load_topup",
+      "20270305130000_field_marker_write_access",
+      "20270305190000_field_split_versions",
+      "20270305200000_supplier_quote_unit_floor",
+      "20270306130000_epa_gated_same_name_swap",
+      "20270306170000_brand_document_links",
+      "20270306230000_f05b_delivery_line_checks",
+      "20270307060000_field_marker_create_receipts",
+      "20270307140000_ingredient_cas_fill_passes_epa_gate",
+      "20270307150000_field_owner_change_refreshes_copy",
+      "20270307180000_parent_epa_correction_on",
+      "20270307205900_reject_liquid_density_draft",
+      "20270307210000_liquid_density_review",
+      "20270307220000_preserve_brand_document_reports",
+      "20270308040000_applicator_crew_read_path",
+      "20270308130000_booking_expiry_draw_recheck_and_posting_customer_lock",
+      "20270308140000_commission_settles_on_posting",
+      "20270308150000_credit_tax_ledger_timing",
+      "20270309010000_commission_payouts_off_until_m16",
+      "20270309090000_job_draw_bumps_booking_version",
+      "20270309140000_parent_epa_correction_refuses_open_work",
+      "20270309170000_proof_bound_to_load",
+      "20270309180000_tiny_line_counts_as_zero",
+      "20270310130000_rebate_claim_create_transition_rpc_only",
+      "20270310140000_watchdog_mutations_rpc_only",
+      "20270310150000_receiving_damage_notices_from_receipts",
+      "20270310160000_admin_vehicle_register_reads",
+      "20270310180000_dispatch_location_notices",
+      "20270310210000_below_cost_prompt_lists_every_line",
+      "20270311010000_unbilled_rest_and_delivery_price_carry_over",
+      "20270311020000_scope_app_settings_browser_reads",
+      "20270311110000_receive_po_items_with_excess_notice",
+      "20270311120000_record_standard_delivery_assignment_notice",
+      "20270311130000_pricing_history_append_only",
+      "20270311190000_dispatch_removal_notice_keeps_held_job",
+      "20270312110000_keep_vehicle_registration_in_logbooks",
+      "20270312233100_enable_liquid_density_review",
+      "20270313003100_whole_item_quantities",
+      "20270314160000_applicator_crew_base_read_lockdown",
+      "20270314180000_blend_invoice_kept_epa",
+      "20270315073100_below_cost_retry_bound_to_shown_list",
+      "20270315083100_proof_binding_required",
+      "20270315110000_liquid_weight_brand_recheck",
+      "20270315130000_inventory_cost_report_location",
+      "20270315140000_record_delivery_completion_notices",
+      "20270315150000_record_direct_order_credit_notices",
+      "20270315180000_confirmed_program_acres",
+      "20270316140000_load_out_snapshot",
+      "20270317140000_cancel_order_with_staff_notice",
+      "20270317170000_allocate_payment_stale_invoice_list",
+      "20270317180000_booking_close_guard_applied_and_short",
+      "20270318110000_job_invoice_split_cents",
+      "20270319110000_bill_rest_whole_order_rounding",
+      "20270319120000_order_draw_change_bumps_booking_version",
+      "20270319130000_m7_closed_month_lock",
+      "20270320110000_rep_own_customer_ar_aging",
+      "20270323130000_order_records_its_rep",
+      "20270405130000_m8_office_role",
+      "20270407100000_booking_confidence_switch_on",
+      "20270407110000_cancel_remaining_releases_undelivered_only",
+      "20270407120000_full_cancel_refuses_load_out",
+      "20270408100000_allocate_payment_auth_before_replay",
+      "20270408110000_transaction_review_returned_checks",
+      "20270408120000_draft_save_refuses_posted_invoice",
+      "20270409100000_return_tax_change_credit",
+      "20270409110000_return_credit_invoice_line",
+      "20270409120000_bill_rest_minus_returns",
+      "20270409130000_below_cost_reason_named_key_only",
+      "20270409140000_below_cost_reason_off_order_notes",
+      "20270409160000_staging_fixture_stock_split",
+      "20270409190000_invoiced_job_keeps_its_tickets",
+      "20270409200000_blend_invoice_below_cost_lines_approvable",
+      "20270410100000_order_edit_keeps_booked_cost",
+      "20270410150000_job_ticket_stock_count_once",
+      "20270410160000_job_payer_program_links",
+      "20270412110000_whole_item_quantities_followups",
+      "20270412120000_payments_received_one_list",
+      "20270413110000_field_split_refuses_zero_share_and_odd_primary",
+      "20270413140000_office_reads_invoice_post_version",
+      "20270413160000_activity_feed_office_roles_only",
+      "20270413170000_field_split_refuses_stale_save_once",
+      "20270413210000_field_loads_and_stock",
+      "20270416010000_validate_rebate_claim_links",
+      "20270416020000_order_create_takes_rep",
+      "20270416040000_team_note_expiry_and_due_reminders",
+      "20270416060000_product_stock_split",
+      "20270416120000_product_stock_split_products_page",
+      "20270416130000_team_note_updated_at_owned_by_db",
+      "20270416140000_offline_job_completion_lost_reply",
+      "20270416180000_draft_price_change_needs_reason",
+      "20270416213000_job_invoice_kept_no_epa_prints_dash",
+      "20270416235000_admin_update_profile_stale_check",
+      "20270417015000_reconcile_negative_inventory_expected_quantity",
+      "20270417025000_reject_stale_application_record_lots",
+      "20270417035000_manual_inventory_add_admin_only",
+      "20270417045000_team_workload_active_caller",
+      "20270417055000_team_comment_mention_on_edit",
+      "20270417075000_save_field_writes_only_changed_details",
+      "20270417085000_retire_cycle_counted_stock_row",
+      "20270417091500_page_access_customers",
+      "20270417100000_product_msrp",
+      "20270417110000_sales_to_check_ignores_dash",
+      "20270417120000_field_work_entries",
+      "20270417140000_office_calls_and_returned_unbilled",
+      "20270417180000_crew_customer_addresses",
+      "20270417190000_crew_customer_columns",
+      "20270417200000_mixable_job_recipe",
+      "20270417210000_product_cost_dates_for_staff",
+      "20270418020000_field_pass_closure_race",
+      "20270418030000_field_crew_rup_prompts",
+      "20270418100000_check_price_history_cost_units",
+      "20270418100100_field_maps_read_full_boundary",
+      "20270418100200_field_group_refuses_nested_parents",
+      "20270418120000_refuse_hidden_brand_document_replays",
+      "20270418130000_driver_lookup_completion_recorded_at",
+      "20270418140000_rate_check_size_label_max",
+      "20270418150000_record_team_callback_outcome",
+      "20270419130000_jan2027_load_post_load_return_policy",
+      "20270419140000_disable_blend_ticket_ocr_enqueue",
+      "20270419150000_label_max_unit_guard",
+      "20270419160000_keep_field_marker_create_receipts",
+      "20270419170000_field_tank_flag_not_refuse",
+      "20270419180000_field_application_services",
+      "20270419190000_field_app_pricing_unit_gaps",
+      "20270419190100_year_end_usage_per_unit",
+      "20270419190200_split_acres_add_up",
+      "20270419200200_restore_followup_delivery_remainders",
+      "20270419210200_field_batch_save_keeps_lines",
+      "20270420150000_callback_outcome_office",
+      "20270420150100_job_bills_sprayed_acres",
       "a1_dispatched_list_recent_completed",
       "a1b_dispatched_to_me_completed_tail",
       "accounting_and_integrity_fixes",
@@ -1596,6 +1823,7 @@
     "activity_feed",
     "application_record_fields",
     "application_record_lots",
+    "application_record_numbers_retired",
     "ar_reminder_tracking",
     "backup_runs",
     "backup_snapshots",
@@ -1606,6 +1834,7 @@
     "blend_ticket_products",
     "blend_ticket_to_order_items",
     "blend_ticket_weight_basis",
+    "brand_document_link_events",
     "commission_earned_state_ledger",
     "commission_history_cutover",
     "commission_payment_items",
@@ -1613,12 +1842,15 @@
     "commissions",
     "cost_history",
     "credit_memo_applications",
+    "credit_memo_sales_tax",
     "customer_addresses",
     "customer_application_rates",
     "customer_document_restores",
     "cycle_count_items",
     "cycle_counts",
     "delivery_brand_events",
+    "delivery_completion_notice_claims",
+    "delivery_completion_notice_events",
     "delivery_items",
     "delivery_photos",
     "email_log",
@@ -1629,6 +1861,8 @@
     "field_app_billing_sets",
     "field_app_location_shares",
     "field_app_locations",
+    "field_billing_split_payers",
+    "field_billing_split_versions",
     "field_crop_history",
     "field_load_inputs",
     "field_load_jobs",
@@ -1641,6 +1875,7 @@
     "integrity_alerts",
     "integrity_negative_baseline",
     "inventory_transactions",
+    "invoice_dash_rup_keeps",
     "invoice_delivery_recovery_capabilities",
     "invoice_line_allocations",
     "invoice_line_brand_rup_captures",
@@ -1659,8 +1894,11 @@
     "job_fields",
     "job_loader_worksheet_weights",
     "job_notifications",
+    "job_payer_program_link_events",
     "job_product_epa",
     "job_tag_assignments",
+    "money_reversal_lines",
+    "money_reversals",
     "note_activity_log",
     "note_tags",
     "notifications",
@@ -1690,12 +1928,15 @@
     "product_parent_density_values",
     "product_parent_events",
     "product_rate_correction_passes",
+    "product_rate_cutover_label_reasons",
+    "product_rate_cutover_passes",
     "product_rate_draft_events",
     "product_rate_events",
     "product_rate_lock",
     "product_rate_units",
     "product_size_net_weight_state",
     "product_size_net_weight_values",
+    "product_stock_splits",
     "product_weight_events",
     "profile_public_directory",
     "purchase_order_import_intents",
@@ -1703,6 +1944,8 @@
     "purchase_order_items",
     "quote_items",
     "quote_price_changes",
+    "quote_rollover_sources",
+    "quote_section_confidence_changes",
     "quote_sections",
     "quote_versions",
     "rate_limit_log",
@@ -1712,6 +1955,8 @@
     "receiving_records",
     "retired_uncertain_requests",
     "return_credit_customer_claims",
+    "return_item_holds",
+    "return_item_sources",
     "return_items",
     "rup_sales_records",
     "split_invoice_creation_claims",
@@ -1719,6 +1964,7 @@
     "split_invoice_provenance",
     "supplier_price_observations",
     "team_note_attachments",
+    "team_note_due_reminders",
     "team_note_tags",
     "tote_fills",
     "uncertain_request_clear_check_key",
@@ -1854,7 +2100,8 @@
         "draw_down_quote",
         "restore_quote_version",
         "duplicate_quote",
-        "create_invoice_from_blend_ticket"
+        "create_invoice_from_blend_ticket",
+        "field_app_grower_share"
       ],
       "constraints": [
         "below_cost_approvals_operation_check"
@@ -1964,6 +2211,28 @@
       ],
       "constraints": [
         "blend_tickets_status_check"
+      ]
+    },
+    "brand_document_link_events.action": {
+      "values": [
+        "saved",
+        "reported",
+        "hidden",
+        "dismissed",
+        "carried"
+      ],
+      "constraints": [
+        "brand_document_link_events_action_check"
+      ]
+    },
+    "brand_document_links.document_kind": {
+      "values": [
+        "specimen",
+        "sds",
+        "supplemental"
+      ],
+      "constraints": [
+        "brand_document_links_document_kind_check"
       ]
     },
     "chemistry_change_proposals.status": {
@@ -2233,6 +2502,25 @@
         "delivery_brand_events_event_type_check"
       ]
     },
+    "delivery_completion_notice_claims.notice_kind": {
+      "values": [
+        "completion",
+        "remainder",
+        "commission"
+      ],
+      "constraints": [
+        "delivery_completion_notice_claims_notice_kind_check"
+      ]
+    },
+    "delivery_completion_notice_events.receipt_operation": {
+      "values": [
+        "complete_delivery",
+        "start_and_complete_delivery"
+      ],
+      "constraints": [
+        "delivery_completion_notice_events_receipt_operation_check"
+      ]
+    },
     "delivery_item_brands.review_state": {
       "values": [
         "pending",
@@ -2438,6 +2726,24 @@
         "field_app_billing_lines_line_kind_check"
       ]
     },
+    "field_job_price_snapshots.source": {
+      "values": [
+        "first_spray",
+        "load_add"
+      ],
+      "constraints": [
+        "field_job_price_snapshots_source_check"
+      ]
+    },
+    "field_job_service_rate_snapshots.basis": {
+      "values": [
+        "customer_season",
+        "service_default"
+      ],
+      "constraints": [
+        "field_job_service_rate_snapshots_basis_check"
+      ]
+    },
     "field_load_revisions.kind": {
       "values": [
         "confirm",
@@ -2477,10 +2783,30 @@
         "tree_line",
         "power_line",
         "waterway",
-        "other"
+        "other",
+        "field_entrance",
+        "washout",
+        "pole",
+        "garden",
+        "well",
+        "pivot",
+        "sensitive_crop",
+        "gate"
       ],
       "constraints": [
         "field_obstacles_kind_check"
+      ]
+    },
+    "field_work_pass_receipts.operation": {
+      "values": [
+        "save_field_work_pass",
+        "set_field_job_done",
+        "review_field_work_pass",
+        "link_field_work_pass_field",
+        "close_field_remaining_acres"
+      ],
+      "constraints": [
+        "field_work_pass_receipts_operation_check"
       ]
     },
     "financial_audit_log.entity_type": {
@@ -2582,7 +2908,9 @@
         "rup_sales_voided",
         "receiving_reversed",
         "payment_deleted",
-        "allocation_set_deleted"
+        "allocation_set_deleted",
+        "prepay_refunded_outside",
+        "payment_returned"
       ],
       "constraints": [
         "financial_audit_log_operation_type_check"
@@ -2772,6 +3100,16 @@
         "invoices_status_check"
       ]
     },
+    "job_applied_record_reviews.decision": {
+      "values": [
+        "removed",
+        "kept",
+        "clear"
+      ],
+      "constraints": [
+        "job_applied_record_reviews_decision_check"
+      ]
+    },
     "job_applied_records.end_weather_source": {
       "values": [
         "auto",
@@ -2779,6 +3117,26 @@
       ],
       "constraints": [
         "job_applied_records_end_weather_source_check"
+      ],
+      "nullable": true
+    },
+    "job_applied_records.entry_source": {
+      "values": [
+        "phone",
+        "office"
+      ],
+      "constraints": [
+        "job_applied_records_entry_source_check"
+      ],
+      "nullable": true
+    },
+    "job_applied_records.review_decision": {
+      "values": [
+        "removed",
+        "kept"
+      ],
+      "constraints": [
+        "job_applied_records_review_decision_check"
       ],
       "nullable": true
     },
@@ -2924,6 +3282,25 @@
       ],
       "constraints": [
         "legacy_vendor_resolution_source_table_check"
+      ]
+    },
+    "money_reversal_lines.line_kind": {
+      "values": [
+        "prepay_credit",
+        "invoice_payment",
+        "prepay_application"
+      ],
+      "constraints": [
+        "money_reversal_lines_line_kind_check"
+      ]
+    },
+    "money_reversals.kind": {
+      "values": [
+        "outside_refund",
+        "returned_check"
+      ],
+      "constraints": [
+        "money_reversals_kind_check"
       ]
     },
     "ocr_processing_queue.status": {
@@ -3103,28 +3480,6 @@
         "product_chemistry_events_event_type_check"
       ]
     },
-    "product_cost_basis_change_rows.basis_type": {
-      "values": [
-        "selected_supplier_price",
-        "actual_purchase",
-        "manual_override"
-      ],
-      "constraints": [
-        "product_cost_basis_change_rows_basis_type_check"
-      ]
-    },
-    "product_cost_basis_change_rows.selection_source": {
-      "values": [
-        "pricing_worksheet",
-        "product_page",
-        "products_inline",
-        "supplier_pricing",
-        "product_detail"
-      ],
-      "constraints": [
-        "product_cost_basis_change_rows_selection_source_check"
-      ]
-    },
     "product_cost_basis.basis_type": {
       "values": [
         "selected_supplier_price",
@@ -3146,6 +3501,28 @@
       ],
       "constraints": [
         "product_cost_basis_selection_source_check"
+      ]
+    },
+    "product_cost_basis_change_rows.basis_type": {
+      "values": [
+        "selected_supplier_price",
+        "actual_purchase",
+        "manual_override"
+      ],
+      "constraints": [
+        "product_cost_basis_change_rows_basis_type_check"
+      ]
+    },
+    "product_cost_basis_change_rows.selection_source": {
+      "values": [
+        "pricing_worksheet",
+        "product_page",
+        "products_inline",
+        "supplier_pricing",
+        "product_detail"
+      ],
+      "constraints": [
+        "product_cost_basis_change_rows_selection_source_check"
       ]
     },
     "product_form_units.product_form": {
@@ -3247,7 +3624,9 @@
         "size_moved",
         "identity_corrected",
         "rates_set",
-        "rates_corrected"
+        "rates_corrected",
+        "rates_promoted",
+        "rates_restored"
       ],
       "constraints": [
         "product_parent_events_event_type_check"
@@ -3434,6 +3813,15 @@
         "product_parents_product_form_check"
       ]
     },
+    "product_parents.rate_source": {
+      "values": [
+        "legacy",
+        "approved"
+      ],
+      "constraints": [
+        "product_parents_rate_source_check"
+      ]
+    },
     "product_rate_draft_events.event_type": {
       "values": [
         "derived",
@@ -3592,7 +3980,8 @@
         "draft_replaced",
         "approved",
         "corrected",
-        "returned_to_draft"
+        "returned_to_draft",
+        "draft_rejected"
       ],
       "constraints": [
         "product_weight_events_event_type_check"
@@ -3662,7 +4051,8 @@
         "sales_rep",
         "driver",
         "applicator",
-        "entity_recipient"
+        "entity_recipient",
+        "office"
       ],
       "constraints": [
         "profiles_role_check"
@@ -3702,6 +4092,54 @@
       ],
       "constraints": [
         "purchase_orders_status_check"
+      ]
+    },
+    "quote_section_confidence_changes.from_level": {
+      "values": [
+        "firm",
+        "likely",
+        "maybe"
+      ],
+      "constraints": [
+        "quote_section_confidence_changes_from_level_check"
+      ]
+    },
+    "quote_section_confidence_changes.source": {
+      "values": [
+        "save",
+        "switch_on",
+        "likely_to_maybe"
+      ],
+      "constraints": [
+        "quote_section_confidence_changes_source_check"
+      ]
+    },
+    "quote_section_confidence_changes.to_level": {
+      "values": [
+        "firm",
+        "maybe"
+      ],
+      "constraints": [
+        "quote_section_confidence_changes_to_level_check"
+      ]
+    },
+    "quote_sections.confidence": {
+      "values": [
+        "firm",
+        "maybe"
+      ],
+      "constraints": [
+        "quote_sections_confidence_check"
+      ]
+    },
+    "quote_sections.timing": {
+      "values": [
+        "pre_plant",
+        "in_season",
+        "late_summer"
+      ],
+      "constraints": [
+        "quote_sections_timing_check"
       ]
     },
     "quotes.status": {
@@ -3793,6 +4231,17 @@
       ],
       "constraints": [
         "return_items_condition_check"
+      ]
+    },
+    "return_items.priced_from": {
+      "values": [
+        "order_price",
+        "billed_share",
+        "unrecorded",
+        "invoice_lines"
+      ],
+      "constraints": [
+        "return_items_priced_from_check"
       ]
     },
     "returns.reason": {
@@ -3901,6 +4350,16 @@
       ],
       "constraints": [
         "supplier_price_observations_price_kind_check"
+      ]
+    },
+    "team_note_due_reminders.reminder_kind": {
+      "values": [
+        "before_3",
+        "due_day",
+        "after_2"
+      ],
+      "constraints": [
+        "team_note_due_reminders_reminder_kind_check"
       ]
     },
     "team_notes.note_type": {
@@ -4137,6 +4596,18 @@
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
+      "table": "allocation_sets",
+      "constraint": "allocation_sets_payment_has_date",
+      "def": "CHECK (((entity_type <> 'payment'::text) OR (payment_date IS NOT NULL)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "app_settings",
+      "constraint": "app_settings_sales_tax_rate_chk",
+      "def": "CHECK (((setting_key <> 'sales_tax_rate'::text) OR (setting_value ~ '^[0-9]{1,2}(\\.[0-9]{1,3})?$'::text)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
       "table": "application_record_fields",
       "constraint": "application_record_fields_acres_check",
       "def": "CHECK ((acres >= (0)::numeric))",
@@ -4152,6 +4623,42 @@
       "table": "application_record_lots",
       "constraint": "application_record_lots_quantity_non_negative",
       "def": "CHECK (((quantity_from_lot IS NULL) OR (quantity_from_lot >= (0)::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "application_records",
+      "constraint": "application_records_crew_members_array_check",
+      "def": "CHECK (((crew_members IS NULL) OR (jsonb_typeof(crew_members) = 'array'::text)))",
+      "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "application_records",
+      "constraint": "application_records_planned_acres_check",
+      "def": "CHECK (((planned_acres IS NULL) OR (planned_acres >= (0)::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "application_records",
+      "constraint": "application_records_rup_array_check",
+      "def": "CHECK ((jsonb_typeof(rup_values) = 'array'::text))",
+      "reason": "unparseable — hooks do NOT validate this constraint"
+    },
+    {
+      "table": "application_records",
+      "constraint": "application_records_sprayed_planned_check",
+      "def": "CHECK (((sprayed_revision IS NULL) OR (planned_acres IS NOT NULL)))",
+      "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "application_records",
+      "constraint": "application_records_sprayed_revision_check",
+      "def": "CHECK (((sprayed_revision IS NULL) OR (sprayed_revision > 0)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "application_records",
+      "constraint": "application_records_time_order_check",
+      "def": "CHECK (((start_at IS NULL) OR (end_at IS NULL) OR (end_at >= start_at)))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
@@ -4189,6 +4696,12 @@
       "constraint": "below_cost_approvals_unit_price_cents_check",
       "def": "CHECK ((unit_price_cents >= 0))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "billing_m4_switch",
+      "constraint": "billing_m4_switch_one_row",
+      "def": "CHECK (id)",
+      "reason": "unparseable — hooks do NOT validate this constraint"
     },
     {
       "table": "blend_recipe_items",
@@ -4231,6 +4744,24 @@
       "constraint": "blend_tickets_ocr_confidence_score_check",
       "def": "CHECK (((ocr_confidence_score >= (0)::numeric) AND (ocr_confidence_score <= (100)::numeric)))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "brand_document_links",
+      "constraint": "brand_document_links_check",
+      "def": "CHECK ((num_nonnulls(legacy_brand_id, parent_brand_id) = 1))",
+      "reason": "unparseable — hooks do NOT validate this constraint"
+    },
+    {
+      "table": "brand_document_links",
+      "constraint": "brand_document_links_check1",
+      "def": "CHECK (\nCASE\n    WHEN (document_kind = 'supplemental'::text) THEN ((state_code IS NOT NULL) AND (state_code ~ '^[A-Z]{2}$'::text) AND (expires_on IS NOT NULL))\n    ELSE ((state_code IS NULL) AND (expires_on IS NULL))\nEND)",
+      "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "brand_document_links",
+      "constraint": "brand_document_links_check2",
+      "def": "CHECK (((reported_at IS NULL) = (reported_by IS NULL)))",
+      "reason": "unparseable — hooks do NOT validate this constraint"
     },
     {
       "table": "chemistry_change_proposals",
@@ -4503,6 +5034,18 @@
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
+      "table": "customers",
+      "constraint": "customers_standing_discount_pct_range",
+      "def": "CHECK (((standing_discount_pct >= (0)::numeric) AND (standing_discount_pct <= (100)::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "cycle_count_items",
+      "constraint": "cycle_count_items_expected_variance_finite",
+      "def": "CHECK (((expected_qty <> ALL (ARRAY['NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric])) AND (variance <> ALL (ARRAY['NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric]))))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
       "table": "cycle_counts",
       "constraint": "cycle_counts_item_revision_nonnegative_chk",
       "def": "CHECK ((item_revision >= 0))",
@@ -4524,6 +5067,12 @@
       "table": "deliveries",
       "constraint": "deliveries_no_proof_record_check",
       "def": "CHECK (((COALESCE(completion_evidence, ''::text) <> 'no_proof'::text) OR ((completion_no_proof_by IS NOT NULL) AND (completion_no_proof_at IS NOT NULL) AND (completion_no_proof_by_name IS NOT NULL) AND (completion_evidence_ref IS NOT NULL) AND ((char_length(completion_evidence_ref) >= 10) AND (char_length(completion_evidence_ref) <= 500)) AND (status IS NOT NULL) AND (status <> ALL (ARRAY['scheduled'::text, 'in_progress'::text])))))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "deliveries",
+      "constraint": "deliveries_scheduled_date_window_chk",
+      "def": "CHECK (((scheduled_date >= '2000-01-01'::date) AND (scheduled_date <= '2099-12-31'::date)))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
@@ -4606,9 +5155,27 @@
     },
     {
       "table": "delivery_items",
+      "constraint": "delivery_items_quantity_delivered_finite_chk",
+      "def": "CHECK (((quantity_delivered > '-Infinity'::numeric) AND (quantity_delivered < 'Infinity'::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "delivery_items",
+      "constraint": "delivery_items_quantity_finite_chk",
+      "def": "CHECK (((quantity > '-Infinity'::numeric) AND (quantity < 'Infinity'::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "delivery_items",
       "constraint": "delivery_items_quantity_prebooked_released_check",
       "def": "CHECK ((quantity_prebooked_released >= (0)::numeric))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "delivery_photos",
+      "constraint": "delivery_photos_lines_seen_is_list",
+      "def": "CHECK (((lines_seen IS NULL) OR (jsonb_typeof(lines_seen) = 'array'::text)))",
+      "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
     },
     {
       "table": "delivery_receipt_queue",
@@ -4840,27 +5407,87 @@
     },
     {
       "table": "field_billing_defaults",
+      "constraint": "field_billing_defaults_no_per_acre_price",
+      "def": "CHECK (((price_override_cents IS NULL) AND (pricing_note IS NULL)))",
+      "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_billing_defaults",
       "constraint": "field_billing_defaults_split_pct_check",
       "def": "CHECK (((split_pct > (0)::numeric) AND (split_pct <= (100)::numeric)))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
-      "table": "field_load_inputs",
-      "constraint": "field_load_inputs_source_customer_vendor_check",
-      "def": "CHECK ((NOT source_customer_supplied) OR (source_vendor_id IS NOT NULL))",
-      "reason": "cross-column invariant — not an IN-list; hooks do NOT validate this constraint"
+      "table": "field_billing_split_payers",
+      "constraint": "field_billing_split_payers_application_share_micro_pct_check",
+      "def": "CHECK (((application_share_micro_pct >= 0) AND (application_share_micro_pct <= 100000000)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_billing_split_payers",
+      "constraint": "field_billing_split_payers_product_share_micro_pct_check",
+      "def": "CHECK (((product_share_micro_pct >= 0) AND (product_share_micro_pct <= 100000000)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_billing_split_versions",
+      "constraint": "field_billing_split_versions_reason_check",
+      "def": "CHECK (((reason IS NULL) OR (length(reason) <= 500)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_billing_split_versions",
+      "constraint": "field_billing_split_versions_version_number_check",
+      "def": "CHECK ((version_number >= 1))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_entrance_counters",
+      "constraint": "field_entrance_counters_last_number_check",
+      "def": "CHECK ((last_number > 0))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_job_acre_closures",
+      "constraint": "field_job_acre_closures_acres_closed_check",
+      "def": "CHECK ((acres_closed >= (0)::numeric))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_job_acre_closures",
+      "constraint": "field_job_acre_closures_reason_check",
+      "def": "CHECK ((length(btrim(reason)) > 0))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_job_price_snapshots",
+      "constraint": "field_job_price_snapshots_customer_tier_check",
+      "def": "CHECK (((customer_tier >= 1) AND (customer_tier <= 3)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_job_service_rate_snapshots",
+      "constraint": "field_job_service_rate_snapshots_rate_per_acre_cents_check",
+      "def": "CHECK ((rate_per_acre_cents >= 0))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
       "table": "field_load_inputs",
-      "constraint": "field_load_inputs_check1",
+      "constraint": "field_load_inputs_check",
       "def": "CHECK (((conversion_missing AND (stock_amount IS NULL)) OR ((NOT conversion_missing) AND (stock_amount IS NOT NULL))))",
-      "reason": "cross-column invariant — not an IN-list; hooks do NOT validate this constraint"
+      "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
     },
     {
       "table": "field_load_inputs",
       "constraint": "field_load_inputs_input_amount_check",
       "def": "CHECK ((input_amount >= (0)::numeric))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_load_inputs",
+      "constraint": "field_load_inputs_source_customer_vendor_check",
+      "def": "CHECK (((NOT source_customer_supplied) OR (source_vendor_id IS NOT NULL)))",
+      "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
     },
     {
       "table": "field_load_inputs",
@@ -4884,7 +5511,7 @@
       "table": "field_loads",
       "constraint": "field_loads_check",
       "def": "CHECK (((leftover_disposition IS DISTINCT FROM 'none'::text) OR (water_gallons = (0)::numeric)))",
-      "reason": "cross-column invariant — not an IN-list; hooks do NOT validate this constraint"
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
       "table": "field_loads",
@@ -4905,9 +5532,51 @@
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
+      "table": "field_loads",
+      "constraint": "field_loads_water_not_above_finished_check",
+      "def": "CHECK ((water_gallons <= finished_gallons))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_obstacles",
+      "constraint": "field_obstacles_entrance_number_check",
+      "def": "CHECK (\nCASE\n    WHEN (kind = 'field_entrance'::text) THEN ((entrance_number IS NOT NULL) AND (entrance_number > 0))\n    ELSE (entrance_number IS NULL)\nEND)",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
       "table": "field_obstacles",
       "constraint": "field_obstacles_point_geojson_check",
       "def": "CHECK ((jsonb_typeof(point_geojson) = 'object'::text))",
+      "reason": "unparseable — hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_payer_notes",
+      "constraint": "field_payer_notes_notes_check",
+      "def": "CHECK (((notes IS NULL) OR (length(notes) <= 2000)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_payer_notes",
+      "constraint": "field_payer_notes_pricing_note_check",
+      "def": "CHECK (((pricing_note IS NULL) OR (length(pricing_note) <= 2000)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_tank_mismatch_acceptances",
+      "constraint": "field_tank_mismatch_acceptances_state_hash_check",
+      "def": "CHECK ((length(state_hash) > 0))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_work_pass_receipts",
+      "constraint": "field_work_pass_receipts_idempotency_key_check",
+      "def": "CHECK ((length(btrim(idempotency_key)) > 0))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "field_work_pass_receipts",
+      "constraint": "field_work_pass_receipts_result_check",
+      "def": "CHECK ((jsonb_typeof(result) = 'object'::text))",
       "reason": "unparseable — hooks do NOT validate this constraint"
     },
     {
@@ -4941,16 +5610,46 @@
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
+      "table": "inventory",
+      "constraint": "inventory_quantity_available_finite_chk",
+      "def": "CHECK (((quantity_available > '-Infinity'::numeric) AND (quantity_available < 'Infinity'::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "inventory",
+      "constraint": "inventory_quantity_on_order_finite_chk",
+      "def": "CHECK (((quantity_on_order > '-Infinity'::numeric) AND (quantity_on_order < 'Infinity'::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "inventory",
+      "constraint": "inventory_quantity_prebooked_finite_chk",
+      "def": "CHECK (((quantity_prebooked > '-Infinity'::numeric) AND (quantity_prebooked < 'Infinity'::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
       "table": "inventory_holds",
       "constraint": "inventory_holds_quantity_check",
       "def": "CHECK ((quantity >= (0)::numeric))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
+      "table": "inventory_holds",
+      "constraint": "inventory_holds_source_needs_customer",
+      "def": "CHECK (((source_id IS NULL) OR (customer_id IS NOT NULL) OR (is_active IS NOT TRUE)))",
+      "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "inventory_transactions",
+      "constraint": "inventory_transactions_already_counted_check",
+      "def": "CHECK (((already_counted IS NULL) OR (already_counted <> (0)::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
       "table": "inventory_transactions",
       "constraint": "inventory_transactions_field_load_link_check",
       "def": "CHECK ((((transaction_type = 'field_load'::text) AND (field_load_id IS NOT NULL) AND (field_load_revision_id IS NOT NULL) AND (quantity > (0)::numeric) AND ((from_location IS NULL) <> (to_location IS NULL))) OR ((transaction_type <> 'field_load'::text) AND (field_load_id IS NULL) AND (field_load_revision_id IS NULL))))",
-      "reason": "cross-table link invariant — not an IN-list; hooks do NOT validate this constraint"
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
       "table": "invoice_items",
@@ -5001,9 +5700,33 @@
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
+      "table": "invoice_sales_tax_rates",
+      "constraint": "invoice_sales_tax_rates_range",
+      "def": "CHECK (((rate_pct >= (0)::numeric) AND (rate_pct < (100)::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "invoice_shares",
+      "constraint": "invoice_shares_no_per_acre_price",
+      "def": "CHECK (((price_per_acre_cents IS NULL) AND (pricing_note IS NULL)))",
+      "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
+    },
+    {
       "table": "invoice_shares",
       "constraint": "invoice_shares_split_percentage_check",
       "def": "CHECK (((split_percentage > (0)::numeric) AND (split_percentage <= (100)::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "invoice_standing_discount_rates",
+      "constraint": "invoice_standing_discount_rates_drafted_range",
+      "def": "CHECK (((drafted_rate_pct >= (0)::numeric) AND (drafted_rate_pct <= (100)::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "invoice_standing_discount_rates",
+      "constraint": "invoice_standing_discount_rates_range",
+      "def": "CHECK (((rate_pct >= (0)::numeric) AND (rate_pct <= (100)::numeric)))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
@@ -5068,8 +5791,32 @@
     },
     {
       "table": "job_applied_record_fields",
+      "constraint": "job_applied_record_fields_acres_left_check",
+      "def": "CHECK (((acres_left IS NULL) OR (acres_left >= (0)::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "job_applied_record_fields",
       "constraint": "job_applied_record_fields_applied_acres_check",
       "def": "CHECK ((applied_acres >= (0)::numeric))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "job_applied_record_fields",
+      "constraint": "job_applied_record_fields_field_or_note_check",
+      "def": "CHECK (((field_id IS NOT NULL) OR (NULLIF(btrim(extra_field_note), ''::text) IS NOT NULL)))",
+      "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "job_applied_record_fields",
+      "constraint": "job_applied_record_fields_rup_array_check",
+      "def": "CHECK ((jsonb_typeof(rup_values) = 'array'::text))",
+      "reason": "unparseable — hooks do NOT validate this constraint"
+    },
+    {
+      "table": "job_applied_record_segments",
+      "constraint": "job_applied_record_segments_applied_acres_check",
+      "def": "CHECK ((applied_acres > (0)::numeric))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
@@ -5104,6 +5851,18 @@
     },
     {
       "table": "job_applied_records",
+      "constraint": "job_applied_records_entry_version_check",
+      "def": "CHECK ((entry_version > 0))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "job_applied_records",
+      "constraint": "job_applied_records_review_actor_check",
+      "def": "CHECK ((((review_decision IS NULL) AND (review_by IS NULL) AND (review_at IS NULL)) OR ((review_decision IS NOT NULL) AND (review_by IS NOT NULL) AND (review_at IS NOT NULL))))",
+      "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "job_applied_records",
       "constraint": "job_applied_records_start_humidity_pct_check",
       "def": "CHECK (((start_humidity_pct IS NULL) OR ((start_humidity_pct >= (0)::numeric) AND (start_humidity_pct <= (100)::numeric))))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
@@ -5121,10 +5880,22 @@
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
+      "table": "job_applied_records",
+      "constraint": "job_applied_records_time_order_check",
+      "def": "CHECK (((start_at IS NULL) OR (end_at IS NULL) OR (end_at >= start_at)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
       "table": "job_attachments",
       "constraint": "job_attachments_storage_path_scoped",
       "def": "CHECK ((storage_path ~~ ((job_id)::text || '/%'::text)))",
       "reason": "unparseable — hooks do NOT validate this constraint"
+    },
+    {
+      "table": "job_chemicals",
+      "constraint": "job_chemicals_quantity_finite_chk",
+      "def": "CHECK (((quantity > '-Infinity'::numeric) AND (quantity < 'Infinity'::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
       "table": "job_dispatch_preservation",
@@ -5212,6 +5983,12 @@
     },
     {
       "table": "jobs",
+      "constraint": "jobs_job_date_window_chk",
+      "def": "CHECK (((job_date >= '2000-01-01'::date) AND (job_date <= '2099-12-31'::date)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "jobs",
       "constraint": "jobs_loader_tank_capacity_pos",
       "def": "CHECK (((loader_tank_capacity IS NULL) OR (loader_tank_capacity > (0)::numeric)))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
@@ -5232,6 +6009,42 @@
       "table": "legacy_vendor_resolution",
       "constraint": "legacy_vendor_resolution_review_shape",
       "def": "CHECK ((((review_status = 'pending'::text) AND (vendor_id IS NULL) AND (reviewed_at IS NULL)) OR ((review_status = 'approved'::text) AND (vendor_id IS NOT NULL) AND (reviewed_at IS NOT NULL)) OR ((review_status = 'rejected'::text) AND (vendor_id IS NULL) AND (reviewed_at IS NOT NULL))))",
+      "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "money_reversal_lines",
+      "constraint": "money_reversal_lines_amount_cents_check",
+      "def": "CHECK ((amount_cents > 0))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "money_reversal_lines",
+      "constraint": "money_reversal_lines_shape",
+      "def": "CHECK ((((line_kind = 'prepay_credit'::text) AND (prepay_credit_id IS NOT NULL) AND (invoice_id IS NULL) AND (prepay_application_id IS NULL)) OR ((line_kind = 'invoice_payment'::text) AND (invoice_id IS NOT NULL) AND (prepay_credit_id IS NULL) AND (prepay_application_id IS NULL)) OR ((line_kind = 'prepay_application'::text) AND (prepay_application_id IS NOT NULL) AND (prepay_credit_id IS NOT NULL) AND (invoice_id IS NOT NULL))))",
+      "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "money_reversals",
+      "constraint": "money_reversals_amount_cents_check",
+      "def": "CHECK ((amount_cents > 0))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "money_reversals",
+      "constraint": "money_reversals_occurred_on",
+      "def": "CHECK ((((kind <> 'returned_check'::text) OR (occurred_on IS NOT NULL)) AND ((occurred_on IS NULL) OR (occurred_on <= entry_date))))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "money_reversals",
+      "constraint": "money_reversals_reason_check",
+      "def": "CHECK ((reason ~ '\\S'::text))",
+      "reason": "unparseable — hooks do NOT validate this constraint"
+    },
+    {
+      "table": "money_reversals",
+      "constraint": "money_reversals_source",
+      "def": "CHECK ((((kind = 'outside_refund'::text) AND (allocation_set_id IS NULL) AND (prepay_credit_id IS NULL)) OR ((kind = 'returned_check'::text) AND (num_nonnulls(allocation_set_id, prepay_credit_id) = 1))))",
       "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
     },
     {
@@ -5320,8 +6133,26 @@
     },
     {
       "table": "order_items",
+      "constraint": "order_items_quantity_delivered_finite_chk",
+      "def": "CHECK (((quantity_delivered > '-Infinity'::numeric) AND (quantity_delivered < 'Infinity'::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "order_items",
+      "constraint": "order_items_quantity_remaining_finite_chk",
+      "def": "CHECK (((quantity_remaining > '-Infinity'::numeric) AND (quantity_remaining < 'Infinity'::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "order_items",
       "constraint": "order_items_total_price_whole_cents_chk",
       "def": "CHECK (((total_price = round(total_price, 2)) AND (total_price > '-Infinity'::numeric) AND (total_price < 'Infinity'::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "order_items",
+      "constraint": "order_items_total_units_needed_finite_chk",
+      "def": "CHECK (((total_units_needed > '-Infinity'::numeric) AND (total_units_needed < 'Infinity'::numeric)))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
@@ -5344,6 +6175,12 @@
     },
     {
       "table": "orders",
+      "constraint": "orders_total_price_finite",
+      "def": "CHECK (((total_price < '1000000000000000'::numeric) AND (total_price = round(total_price, 2))))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "orders",
       "constraint": "orders_total_price_non_negative",
       "def": "CHECK ((total_price >= (0)::numeric))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
@@ -5358,6 +6195,12 @@
       "table": "payments",
       "constraint": "chk_payment_amount",
       "def": "CHECK ((amount > (0)::numeric))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "payments",
+      "constraint": "payments_amount_whole_cents_20270410",
+      "def": "CHECK (((amount = round(amount, 2)) AND ((amount >= ('-10000000000000'::bigint)::numeric) AND (amount <= ('10000000000000'::bigint)::numeric)))) NOT VALID",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
@@ -5926,8 +6769,26 @@
     },
     {
       "table": "product_parents",
+      "constraint": "product_parents_rate_source_event_pair",
+      "def": "CHECK (((rate_source = 'approved'::text) = (rate_source_event_id IS NOT NULL)))",
+      "reason": "unparseable — hooks do NOT validate this constraint"
+    },
+    {
+      "table": "product_parents",
       "constraint": "product_parents_safener_check",
       "def": "CHECK (((safener IS NULL) OR ((btrim(safener) <> ''::text) AND (length(safener) <= 200))))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "product_rate_cutover_label_reasons",
+      "constraint": "product_rate_cutover_label_reasons_over_label_reason_check",
+      "def": "CHECK (((over_label_reason ~ '[[:alnum:]]'::text) AND (length(over_label_reason) <= 500)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "product_rate_draft_events",
+      "constraint": "product_rate_draft_events_actor_required",
+      "def": "CHECK (((changed_by IS NOT NULL) OR ((event_type = 'outcome_cleared'::text) AND (NOT (reason IS DISTINCT FROM 'the parent''s rates changed'::text)))))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
@@ -6017,7 +6878,7 @@
     {
       "table": "product_rates",
       "constraint": "product_rates_over_label_reason_check",
-      "def": "CHECK (((over_label_reason IS NULL) OR ((btrim(over_label_reason, ' \t\r\n '::text) <> ''::text) AND (over_label_reason = btrim(over_label_reason, ' \t\r\n '::text)) AND (length(over_label_reason) <= 500))))",
+      "def": "CHECK (((over_label_reason IS NULL) OR ((_product_rate_reason_trim(over_label_reason) <> ''::text) AND (over_label_reason = _product_rate_reason_trim(over_label_reason)) AND (length(over_label_reason) <= 500))))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
@@ -6075,6 +6936,42 @@
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
+      "table": "product_stock_splits",
+      "constraint": "product_stock_splits_check",
+      "def": "CHECK ((source_product_id <> target_product_id))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "product_stock_splits",
+      "constraint": "product_stock_splits_check1",
+      "def": "CHECK (((source_after = (source_before - quantity)) AND (target_after = (target_before + quantity))))",
+      "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "product_stock_splits",
+      "constraint": "product_stock_splits_containers_check",
+      "def": "CHECK ((containers >= 1))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "product_stock_splits",
+      "constraint": "product_stock_splits_lot_number_check",
+      "def": "CHECK (((lot_number IS NULL) OR ((lot_number = btrim(lot_number)) AND (lot_number <> ''::text) AND (length(lot_number) <= 100))))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "product_stock_splits",
+      "constraint": "product_stock_splits_quantity_check",
+      "def": "CHECK (((quantity > (0)::numeric) AND (quantity < 'Infinity'::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "product_stock_splits",
+      "constraint": "product_stock_splits_reason_check",
+      "def": "CHECK (((reason = btrim(reason)) AND (reason <> ''::text) AND (length(reason) <= 1000)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
       "table": "product_supplier_links",
       "constraint": "product_supplier_links_comparable_shape",
       "def": "CHECK (((comparison_status <> 'comparable'::text) OR ((link_status = 'confirmed'::text) AND (inventory_units_per_supplier_unit IS NOT NULL) AND (NULLIF(btrim(conversion_unit), ''::text) IS NOT NULL))))",
@@ -6084,6 +6981,12 @@
       "table": "product_supplier_links",
       "constraint": "product_supplier_links_confirmation_shape",
       "def": "CHECK ((((link_status = 'confirmed'::text) AND (confirmed_by IS NOT NULL) AND (confirmed_at IS NOT NULL)) OR (link_status <> 'confirmed'::text)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "product_supplier_links",
+      "constraint": "product_supplier_links_conversion_floor",
+      "def": "CHECK (((inventory_units_per_supplier_unit IS NULL) OR ((inventory_units_per_supplier_unit >= 0.001) AND (inventory_units_per_supplier_unit <> 'NaN'::numeric))))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
@@ -6175,6 +7078,30 @@
       "constraint": "products_current_cost_cent_scale_chk",
       "def": "CHECK (((current_cost IS NULL) OR ((current_cost = round(current_cost, 2)) AND (current_cost > '-Infinity'::numeric) AND (current_cost < 'Infinity'::numeric))))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "products",
+      "constraint": "products_inventory_unit_has_alnum",
+      "def": "CHECK ((inventory_unit ~ '[[:alnum:]]'::text))",
+      "reason": "unparseable — hooks do NOT validate this constraint"
+    },
+    {
+      "table": "products",
+      "constraint": "products_msrp_cents_range",
+      "def": "CHECK (((msrp_cents IS NULL) OR ((msrp_cents >= 0) AND (msrp_cents <= 100000000))))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "products",
+      "constraint": "products_phi_not_applicable_blank",
+      "def": "CHECK ((NOT (phi_not_applicable AND (phi_days IS NOT NULL))))",
+      "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "products",
+      "constraint": "products_rei_not_applicable_blank",
+      "def": "CHECK ((NOT (rei_not_applicable AND (rei_hours IS NOT NULL))))",
+      "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
     },
     {
       "table": "products",
@@ -6363,10 +7290,46 @@
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
+      "table": "restricted_use_state_prompts",
+      "constraint": "restricted_use_state_prompts_field_key_check",
+      "def": "CHECK ((length(btrim(field_key)) > 0))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "restricted_use_state_prompts",
+      "constraint": "restricted_use_state_prompts_label_check",
+      "def": "CHECK ((length(btrim(label)) > 0))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "restricted_use_state_prompts",
+      "constraint": "restricted_use_state_prompts_state_check",
+      "def": "CHECK ((state ~ '^[A-Z]{2}$'::text))",
+      "reason": "unparseable — hooks do NOT validate this constraint"
+    },
+    {
       "table": "retired_uncertain_requests",
       "constraint": "retired_uncertain_requests_request_key_check",
       "def": "CHECK ((request_key ~ '^[a-z0-9_]+:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text))",
       "reason": "unparseable — hooks do NOT validate this constraint"
+    },
+    {
+      "table": "return_item_holds",
+      "constraint": "return_item_holds_quantity_check",
+      "def": "CHECK (((quantity > (0)::numeric) AND (quantity < 'Infinity'::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "return_item_sources",
+      "constraint": "return_item_sources_extended_cents_check",
+      "def": "CHECK ((extended_cents >= 0))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "return_item_sources",
+      "constraint": "return_item_sources_quantity_check",
+      "def": "CHECK (((quantity > (0)::numeric) AND (quantity < 'Infinity'::numeric)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
       "table": "return_items",
@@ -6442,6 +7405,12 @@
     },
     {
       "table": "supplier_price_import_rows",
+      "constraint": "supplier_price_import_rows_pending_bounds",
+      "def": "CHECK (((row_status <> ALL (ARRAY['new'::text, 'changed'::text, 'cannot_compare'::text])) OR (((package_quantity IS NULL) OR ((package_quantity >= 0.001) AND (package_quantity <> 'NaN'::numeric))) AND ((cost_cents IS NULL) OR (cost_cents <= 1000000000)))))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "supplier_price_import_rows",
       "constraint": "supplier_price_import_rows_row_number_check",
       "def": "CHECK ((row_number > 0))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
@@ -6484,6 +7453,12 @@
     },
     {
       "table": "supplier_price_observations",
+      "constraint": "supplier_price_observations_cost_ceiling",
+      "def": "CHECK ((cost_cents <= 1000000000))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "supplier_price_observations",
       "constraint": "supplier_price_observations_cost_cents_check",
       "def": "CHECK ((cost_cents > 0))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
@@ -6504,6 +7479,12 @@
       "table": "supplier_price_observations",
       "constraint": "supplier_price_observations_package_quantity_check",
       "def": "CHECK ((package_quantity > (0)::numeric))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "supplier_price_observations",
+      "constraint": "supplier_price_observations_package_quantity_floor",
+      "def": "CHECK (((package_quantity >= 0.001) AND (package_quantity <> 'NaN'::numeric)))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
@@ -6573,6 +7554,12 @@
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
+      "table": "vehicles",
+      "constraint": "vehicles_default_carrier_gpa_positive",
+      "def": "CHECK (((default_carrier_gpa IS NULL) OR ((default_carrier_gpa >= 0.001) AND (default_carrier_gpa <= (1000000)::numeric))))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
       "table": "vendor_aliases",
       "constraint": "vendor_aliases_alias_display_check",
       "def": "CHECK ((btrim(alias_display) <> ''::text))",
@@ -6601,15 +7588,17 @@
       "constraint": "write_offs_amount_cents_check",
       "def": "CHECK ((amount_cents > 0))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
-    },
-    {
-      "table": "app_settings",
-      "constraint": "app_settings_sales_tax_rate_chk",
-      "def": "CHECK (((setting_key <> 'sales_tax_rate'::text) OR (setting_value ~ '^[0-9]{1,2}(\\.[0-9]{1,3})?$'::text)))",
-      "reason": "regex on one setting key — not an IN-list; hooks do NOT validate this constraint"
     }
   ],
   "not_null_columns": {
+    "_field_batch_vendor_reuse_scope": {
+      "no_default": [
+        "transaction_id",
+        "job_id",
+        "vendor_id"
+      ],
+      "with_default": []
+    },
     "accounting_periods": {
       "no_default": [
         "period_start",
@@ -6721,6 +7710,15 @@
         "created_at"
       ]
     },
+    "application_record_numbers_retired": {
+      "no_default": [
+        "record_number",
+        "application_record_id"
+      ],
+      "with_default": [
+        "retired_at"
+      ]
+    },
     "application_records": {
       "no_default": [
         "record_number",
@@ -6734,7 +7732,8 @@
         "product_data",
         "created_at",
         "updated_at",
-        "stock_deducted"
+        "stock_deducted",
+        "rup_values"
       ]
     },
     "application_services": {
@@ -6748,7 +7747,8 @@
         "is_active",
         "sort_order",
         "created_at",
-        "updated_at"
+        "updated_at",
+        "bills_customer"
       ]
     },
     "applicator_licenses": {
@@ -6815,6 +7815,15 @@
       "with_default": [
         "id",
         "created_at",
+        "updated_at"
+      ]
+    },
+    "billing_m4_switch": {
+      "no_default": [
+        "enabled"
+      ],
+      "with_default": [
+        "id",
         "updated_at"
       ]
     },
@@ -6932,6 +7941,30 @@
         "payment_status",
         "source",
         "manually_corrected_fields"
+      ]
+    },
+    "brand_document_link_events": {
+      "no_default": [
+        "link_id",
+        "action",
+        "changed_by",
+        "after_value"
+      ],
+      "with_default": [
+        "id",
+        "created_at"
+      ]
+    },
+    "brand_document_links": {
+      "no_default": [
+        "document_kind",
+        "url"
+      ],
+      "with_default": [
+        "id",
+        "row_version",
+        "created_at",
+        "updated_at"
       ]
     },
     "chemistry_change_proposals": {
@@ -7063,6 +8096,18 @@
       "with_default": [
         "id",
         "applied_at"
+      ]
+    },
+    "credit_memo_sales_tax": {
+      "no_default": [
+        "invoice_id",
+        "line_key",
+        "customer_id",
+        "line_cents",
+        "tax_cents"
+      ],
+      "with_default": [
+        "frozen_at"
       ]
     },
     "customer_addresses": {
@@ -7228,6 +8273,26 @@
         "after_rows",
         "details",
         "created_at"
+      ]
+    },
+    "delivery_completion_notice_claims": {
+      "no_default": [
+        "completion_seq",
+        "user_id",
+        "notice_kind"
+      ],
+      "with_default": []
+    },
+    "delivery_completion_notice_events": {
+      "no_default": [
+        "completion_seq",
+        "receipt_id",
+        "receipt_operation",
+        "sender_role",
+        "show_partial"
+      ],
+      "with_default": [
+        "tiny_figures"
       ]
     },
     "delivery_external_billings": {
@@ -7490,6 +8555,31 @@
         "updated_at"
       ]
     },
+    "field_billing_split_payers": {
+      "no_default": [
+        "version_id",
+        "customer_id",
+        "product_share_micro_pct",
+        "application_share_micro_pct"
+      ],
+      "with_default": [
+        "id",
+        "created_at"
+      ]
+    },
+    "field_billing_split_versions": {
+      "no_default": [
+        "field_id",
+        "version_number",
+        "effective_from"
+      ],
+      "with_default": [
+        "id",
+        "history_known",
+        "created_at",
+        "created_txid"
+      ]
+    },
     "field_crop_history": {
       "no_default": [
         "field_id",
@@ -7499,6 +8589,59 @@
       "with_default": [
         "id",
         "created_at"
+      ]
+    },
+    "field_entrance_counters": {
+      "no_default": [
+        "field_id",
+        "last_number"
+      ],
+      "with_default": [
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "field_job_acre_closures": {
+      "no_default": [
+        "job_id",
+        "field_id",
+        "acres_closed",
+        "reason",
+        "closed_by"
+      ],
+      "with_default": [
+        "id",
+        "closed_at",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "field_job_price_snapshots": {
+      "no_default": [
+        "job_id",
+        "product_id",
+        "customer_tier",
+        "captured_on",
+        "source"
+      ],
+      "with_default": [
+        "id",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "field_job_service_rate_snapshots": {
+      "no_default": [
+        "job_id",
+        "service_id",
+        "rate_per_acre_cents",
+        "basis",
+        "captured_on"
+      ],
+      "with_default": [
+        "id",
+        "created_at",
+        "updated_at"
       ]
     },
     "field_load_inputs": {
@@ -7560,11 +8703,32 @@
         "updated_at"
       ]
     },
+    "field_marker_create_receipts": {
+      "no_default": [
+        "id",
+        "field_id"
+      ],
+      "with_default": [
+        "created_at",
+        "updated_at"
+      ]
+    },
     "field_obstacles": {
       "no_default": [
         "field_id",
         "kind",
         "point_geojson"
+      ],
+      "with_default": [
+        "id",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "field_payer_notes": {
+      "no_default": [
+        "field_id",
+        "customer_id"
       ],
       "with_default": [
         "id",
@@ -7579,6 +8743,36 @@
       ],
       "with_default": [
         "id"
+      ]
+    },
+    "field_tank_mismatch_acceptances": {
+      "no_default": [
+        "job_id",
+        "load_id",
+        "state_hash",
+        "used_gallons",
+        "sprayed_gallons",
+        "unrated",
+        "accepted_by"
+      ],
+      "with_default": [
+        "id",
+        "accepted_at",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "field_work_pass_receipts": {
+      "no_default": [
+        "actor_id",
+        "idempotency_key",
+        "operation",
+        "fingerprint",
+        "result"
+      ],
+      "with_default": [
+        "created_at",
+        "updated_at"
       ]
     },
     "fields": {
@@ -7731,6 +8925,15 @@
         "quantity",
         "created_at",
         "requires_review"
+      ]
+    },
+    "invoice_dash_rup_keeps": {
+      "no_default": [
+        "invoice_id",
+        "product_id"
+      ],
+      "with_default": [
+        "kept_at"
       ]
     },
     "invoice_delivery_recovery_capabilities": {
@@ -7909,12 +9112,39 @@
     },
     "job_applied_record_fields": {
       "no_default": [
-        "application_record_id",
-        "field_id"
+        "application_record_id"
       ],
       "with_default": [
         "id",
         "applied_acres",
+        "created_at",
+        "updated_at",
+        "extra_field",
+        "rup_values"
+      ]
+    },
+    "job_applied_record_reviews": {
+      "no_default": [
+        "application_record_id",
+        "decision",
+        "review_by"
+      ],
+      "with_default": [
+        "id",
+        "review_at",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "job_applied_record_segments": {
+      "no_default": [
+        "record_field_id",
+        "load_id",
+        "sprayed_revision_id",
+        "applied_acres"
+      ],
+      "with_default": [
+        "id",
         "created_at",
         "updated_at"
       ]
@@ -7927,7 +9157,8 @@
       "with_default": [
         "id",
         "created_at",
-        "updated_at"
+        "updated_at",
+        "entry_version"
       ]
     },
     "job_attachments": {
@@ -8054,6 +9285,33 @@
         "created_at"
       ]
     },
+    "job_payer_program_link_events": {
+      "no_default": [
+        "job_id",
+        "field_id",
+        "payer_id",
+        "description",
+        "performed_by"
+      ],
+      "with_default": [
+        "id",
+        "created_at"
+      ]
+    },
+    "job_payer_program_links": {
+      "no_default": [
+        "job_id",
+        "field_id",
+        "payer_id",
+        "quote_id",
+        "section_id"
+      ],
+      "with_default": [
+        "id",
+        "created_at",
+        "updated_at"
+      ]
+    },
     "job_product_draws": {
       "no_default": [
         "job_id",
@@ -8135,6 +9393,31 @@
         "review_status",
         "created_at",
         "updated_at"
+      ]
+    },
+    "money_reversal_lines": {
+      "no_default": [
+        "reversal_id",
+        "line_kind",
+        "amount_cents"
+      ],
+      "with_default": [
+        "id",
+        "created_at"
+      ]
+    },
+    "money_reversals": {
+      "no_default": [
+        "kind",
+        "customer_id",
+        "entry_date",
+        "amount_cents",
+        "reason",
+        "performed_by"
+      ],
+      "with_default": [
+        "id",
+        "created_at"
       ]
     },
     "note_activity_log": {
@@ -8810,7 +10093,8 @@
         "parent_version",
         "is_active",
         "created_at",
-        "updated_at"
+        "updated_at",
+        "rate_source"
       ]
     },
     "product_rate_correction_passes": {
@@ -8820,11 +10104,28 @@
       ],
       "with_default": []
     },
+    "product_rate_cutover_label_reasons": {
+      "no_default": [
+        "event_id",
+        "parent_id",
+        "over_label_reason",
+        "created_by"
+      ],
+      "with_default": [
+        "created_at"
+      ]
+    },
+    "product_rate_cutover_passes": {
+      "no_default": [
+        "txid",
+        "parent_id"
+      ],
+      "with_default": []
+    },
     "product_rate_draft_events": {
       "no_default": [
         "parent_id",
-        "event_type",
-        "changed_by"
+        "event_type"
       ],
       "with_default": [
         "id",
@@ -8904,6 +10205,29 @@
         "created_at"
       ]
     },
+    "product_stock_splits": {
+      "no_default": [
+        "source_product_id",
+        "target_product_id",
+        "containers",
+        "quantity",
+        "stock_unit",
+        "reason",
+        "source_before",
+        "source_after",
+        "target_before",
+        "target_after",
+        "out_transaction_id",
+        "in_transaction_id",
+        "idempotency_key",
+        "request_fingerprint",
+        "performed_by"
+      ],
+      "with_default": [
+        "id",
+        "created_at"
+      ]
+    },
     "product_supplier_links": {
       "no_default": [
         "product_id",
@@ -8949,7 +10273,8 @@
     "products": {
       "no_default": [
         "product_name",
-        "product_form"
+        "product_form",
+        "inventory_unit"
       ],
       "with_default": [
         "id",
@@ -8960,7 +10285,9 @@
         "pricing_version",
         "return_policy",
         "is_full_tote_only",
-        "use_timings"
+        "use_timings",
+        "rei_not_applicable",
+        "phi_not_applicable"
       ]
     },
     "profile_public_directory": {
@@ -9093,6 +10420,27 @@
         "updated_at"
       ]
     },
+    "quote_rollover_sources": {
+      "no_default": [
+        "quote_id",
+        "source_quote_id"
+      ],
+      "with_default": [
+        "created_at"
+      ]
+    },
+    "quote_section_confidence_changes": {
+      "no_default": [
+        "quote_id",
+        "section_id",
+        "section_name",
+        "source"
+      ],
+      "with_default": [
+        "id",
+        "changed_at"
+      ]
+    },
     "quote_sections": {
       "no_default": [
         "quote_id"
@@ -9100,7 +10448,8 @@
       "with_default": [
         "id",
         "section_name",
-        "sort_order"
+        "sort_order",
+        "confidence_set_at_switch_on"
       ]
     },
     "quote_templates": {
@@ -9237,6 +10586,20 @@
         "is_non_returnable"
       ]
     },
+    "restricted_use_state_prompts": {
+      "no_default": [
+        "state",
+        "field_key",
+        "label"
+      ],
+      "with_default": [
+        "id",
+        "sort_order",
+        "is_active",
+        "created_at",
+        "updated_at"
+      ]
+    },
     "retired_uncertain_requests": {
       "no_default": [
         "request_key",
@@ -9258,6 +10621,28 @@
         "created_at"
       ]
     },
+    "return_item_holds": {
+      "no_default": [
+        "return_item_id",
+        "order_item_id",
+        "delivery_id",
+        "quantity"
+      ],
+      "with_default": [
+        "created_at"
+      ]
+    },
+    "return_item_sources": {
+      "no_default": [
+        "return_item_id",
+        "source_invoice_item_id",
+        "quantity",
+        "extended_cents"
+      ],
+      "with_default": [
+        "created_at"
+      ]
+    },
     "return_items": {
       "no_default": [
         "return_id",
@@ -9274,7 +10659,8 @@
         "restock",
         "restocked",
         "sort_order",
-        "created_at"
+        "created_at",
+        "priced_from"
       ]
     },
     "returns": {
@@ -9422,6 +10808,16 @@
         "id",
         "content",
         "created_at"
+      ]
+    },
+    "team_note_due_reminders": {
+      "no_default": [
+        "note_id",
+        "due_date",
+        "reminder_kind"
+      ],
+      "with_default": [
+        "sent_at"
       ]
     },
     "team_note_tags": {
@@ -9735,6 +11131,12 @@
       "created_at",
       "created_by"
     ],
+    "application_record_numbers_retired": [
+      "record_number",
+      "application_record_id",
+      "retired_at",
+      "retired_by"
+    ],
     "application_records": [
       "id",
       "record_number",
@@ -9759,7 +11161,14 @@
       "updated_at",
       "applicator_name",
       "applicator_license_number",
-      "stock_deducted"
+      "stock_deducted",
+      "job_applied_record_id",
+      "start_at",
+      "end_at",
+      "crew_members",
+      "rup_values",
+      "sprayed_revision",
+      "planned_acres"
     ],
     "application_services": [
       "id",
@@ -9771,7 +11180,9 @@
       "sort_order",
       "created_by",
       "created_at",
-      "updated_at"
+      "updated_at",
+      "bills_customer",
+      "outside_vendor_id"
     ],
     "applicator_licenses": [
       "id",
@@ -9826,6 +11237,11 @@
       "quantity",
       "total_shortfall_cents",
       "created_at",
+      "updated_at"
+    ],
+    "billing_m4_switch": [
+      "id",
+      "enabled",
       "updated_at"
     ],
     "blend_recipe_items": [
@@ -9973,6 +11389,31 @@
       "application_service_id",
       "manually_corrected_fields"
     ],
+    "brand_document_link_events": [
+      "id",
+      "link_id",
+      "action",
+      "changed_by",
+      "reason",
+      "before_value",
+      "after_value",
+      "created_at"
+    ],
+    "brand_document_links": [
+      "id",
+      "legacy_brand_id",
+      "parent_brand_id",
+      "document_kind",
+      "url",
+      "state_code",
+      "expires_on",
+      "row_version",
+      "hidden_at",
+      "reported_at",
+      "reported_by",
+      "created_at",
+      "updated_at"
+    ],
     "chemistry_change_proposals": [
       "id",
       "parent_id",
@@ -10081,7 +11522,8 @@
       "invoice_id",
       "cancelled_at",
       "cancelled_amount_cents",
-      "replaces_commission_id"
+      "replaces_commission_id",
+      "discount_settled_at"
     ],
     "cost_history": [
       "id",
@@ -10124,6 +11566,14 @@
       "reversed_at",
       "reversed_by",
       "reversal_reason"
+    ],
+    "credit_memo_sales_tax": [
+      "invoice_id",
+      "line_key",
+      "customer_id",
+      "line_cents",
+      "tax_cents",
+      "frozen_at"
     ],
     "customer_addresses": [
       "id",
@@ -10232,7 +11682,8 @@
       "provider",
       "external_call_id",
       "created_at",
-      "updated_at"
+      "updated_at",
+      "callback_note_id"
     ],
     "customers": [
       "id",
@@ -10332,7 +11783,8 @@
       "completion_evidence_ref",
       "completion_no_proof_by",
       "completion_no_proof_by_name",
-      "completion_no_proof_at"
+      "completion_no_proof_at",
+      "completion_recorded_at"
     ],
     "delivery_brand_events": [
       "seq",
@@ -10346,6 +11798,21 @@
       "actor",
       "actor_name",
       "created_at"
+    ],
+    "delivery_completion_notice_claims": [
+      "completion_seq",
+      "user_id",
+      "notice_kind"
+    ],
+    "delivery_completion_notice_events": [
+      "completion_seq",
+      "receipt_id",
+      "receipt_operation",
+      "sender_role",
+      "assigned_driver_at_completion",
+      "show_partial",
+      "tiny_figures",
+      "sent_at"
     ],
     "delivery_external_billings": [
       "delivery_id",
@@ -10403,7 +11870,8 @@
       "uploaded_by",
       "uploaded_at",
       "file_size",
-      "sort_order"
+      "sort_order",
+      "lines_seen"
     ],
     "delivery_receipt_queue": [
       "id",
@@ -10630,7 +12098,27 @@
       "created_at",
       "updated_at",
       "price_override_cents",
-      "pricing_note"
+      "pricing_note",
+      "source_split_version_id"
+    ],
+    "field_billing_split_payers": [
+      "id",
+      "version_id",
+      "customer_id",
+      "product_share_micro_pct",
+      "application_share_micro_pct",
+      "created_at"
+    ],
+    "field_billing_split_versions": [
+      "id",
+      "field_id",
+      "version_number",
+      "effective_from",
+      "history_known",
+      "reason",
+      "created_by",
+      "created_at",
+      "created_txid"
     ],
     "field_crop_history": [
       "id",
@@ -10644,6 +12132,47 @@
       "yield_unit",
       "notes",
       "created_at"
+    ],
+    "field_entrance_counters": [
+      "field_id",
+      "last_number",
+      "created_at",
+      "updated_at"
+    ],
+    "field_job_acre_closures": [
+      "id",
+      "job_id",
+      "field_id",
+      "acres_closed",
+      "reason",
+      "closed_by",
+      "closed_at",
+      "created_at",
+      "updated_at"
+    ],
+    "field_job_price_snapshots": [
+      "id",
+      "job_id",
+      "product_id",
+      "tier1_price_cents",
+      "tier2_price_cents",
+      "tier3_price_cents",
+      "customer_tier",
+      "unit_price_cents",
+      "captured_on",
+      "source",
+      "created_at",
+      "updated_at"
+    ],
+    "field_job_service_rate_snapshots": [
+      "id",
+      "job_id",
+      "service_id",
+      "rate_per_acre_cents",
+      "basis",
+      "captured_on",
+      "created_at",
+      "updated_at"
     ],
     "field_load_inputs": [
       "id",
@@ -10706,6 +12235,14 @@
       "review_flags",
       "confirmation_fingerprint",
       "created_at",
+      "updated_at",
+      "work_ever_linked_at"
+    ],
+    "field_marker_create_receipts": [
+      "id",
+      "field_id",
+      "created_by",
+      "created_at",
       "updated_at"
     ],
     "field_obstacles": [
@@ -10715,6 +12252,17 @@
       "label",
       "point_geojson",
       "created_by",
+      "created_at",
+      "updated_at",
+      "entrance_number"
+    ],
+    "field_payer_notes": [
+      "id",
+      "field_id",
+      "customer_id",
+      "pricing_note",
+      "notes",
+      "updated_by",
       "created_at",
       "updated_at"
     ],
@@ -10726,6 +12274,29 @@
       "acres",
       "sort_order",
       "created_at"
+    ],
+    "field_tank_mismatch_acceptances": [
+      "id",
+      "job_id",
+      "load_id",
+      "state_hash",
+      "used_gallons",
+      "sprayed_gallons",
+      "unrated",
+      "accepted_by",
+      "accepted_at",
+      "created_at",
+      "updated_at"
+    ],
+    "field_work_pass_receipts": [
+      "actor_id",
+      "idempotency_key",
+      "operation",
+      "fingerprint",
+      "record_id",
+      "result",
+      "created_at",
+      "updated_at"
     ],
     "fields": [
       "id",
@@ -10887,8 +12458,17 @@
       "created_at",
       "requires_review",
       "job_id",
+      "application_record_id",
+      "already_counted",
       "field_load_id",
       "field_load_revision_id"
+    ],
+    "invoice_dash_rup_keeps": [
+      "invoice_id",
+      "product_id",
+      "epa_registration",
+      "signal_word",
+      "kept_at"
     ],
     "invoice_delivery_recovery_capabilities": [
       "transaction_id",
@@ -11035,7 +12615,8 @@
       "invoice_id",
       "rate_pct",
       "set_by",
-      "set_at"
+      "set_at",
+      "drafted_rate_pct"
     ],
     "invoices": [
       "id",
@@ -11134,6 +12715,31 @@
       "field_id",
       "applied_acres",
       "created_at",
+      "updated_at",
+      "extra_field",
+      "extra_field_note",
+      "extra_added_under_customer_id",
+      "acres_left",
+      "resume_note",
+      "rup_values"
+    ],
+    "job_applied_record_reviews": [
+      "id",
+      "application_record_id",
+      "decision",
+      "reason",
+      "review_by",
+      "review_at",
+      "created_at",
+      "updated_at"
+    ],
+    "job_applied_record_segments": [
+      "id",
+      "record_field_id",
+      "load_id",
+      "sprayed_revision_id",
+      "applied_acres",
+      "created_at",
       "updated_at"
     ],
     "job_applied_records": [
@@ -11163,7 +12769,17 @@
       "end_tach",
       "net_tach",
       "idempotency_key",
-      "idempotency_request_hash"
+      "idempotency_request_hash",
+      "start_at",
+      "end_at",
+      "spray_date",
+      "entry_source",
+      "entry_version",
+      "review_decision",
+      "review_by",
+      "review_at",
+      "review_reason",
+      "carrier_rate_gpa"
     ],
     "job_attachments": [
       "id",
@@ -11300,6 +12916,27 @@
       "idempotency_key",
       "created_at"
     ],
+    "job_payer_program_link_events": [
+      "id",
+      "job_id",
+      "field_id",
+      "payer_id",
+      "previous_section_id",
+      "section_id",
+      "description",
+      "performed_by",
+      "created_at"
+    ],
+    "job_payer_program_links": [
+      "id",
+      "job_id",
+      "field_id",
+      "payer_id",
+      "quote_id",
+      "section_id",
+      "created_at",
+      "updated_at"
+    ],
     "job_product_draws": [
       "id",
       "job_id",
@@ -11376,7 +13013,15 @@
       "loader_tank_capacity",
       "commission_split",
       "completed_at",
-      "stock_path"
+      "stock_path",
+      "field_work_done_at",
+      "field_work_done_by",
+      "field_price_captured_on",
+      "field_ended_unsprayed_at",
+      "field_ended_unsprayed_by",
+      "field_ended_unsprayed_reason",
+      "application_service_bills_customer",
+      "application_service_vendor_id"
     ],
     "label_draft_targets": [
       "draft_id",
@@ -11402,6 +13047,30 @@
       "reviewed_at",
       "created_at",
       "updated_at"
+    ],
+    "money_reversal_lines": [
+      "id",
+      "reversal_id",
+      "line_kind",
+      "prepay_credit_id",
+      "invoice_id",
+      "prepay_application_id",
+      "amount_cents",
+      "created_at"
+    ],
+    "money_reversals": [
+      "id",
+      "kind",
+      "customer_id",
+      "entry_date",
+      "amount_cents",
+      "reference",
+      "reason",
+      "allocation_set_id",
+      "prepay_credit_id",
+      "occurred_on",
+      "performed_by",
+      "created_at"
     ],
     "note_activity_log": [
       "id",
@@ -12067,11 +13736,24 @@
       "created_by",
       "created_at",
       "updated_by",
-      "updated_at"
+      "updated_at",
+      "rate_source",
+      "rate_source_event_id"
     ],
     "product_rate_correction_passes": [
       "txid",
       "product_id"
+    ],
+    "product_rate_cutover_label_reasons": [
+      "event_id",
+      "parent_id",
+      "over_label_reason",
+      "created_by",
+      "created_at"
+    ],
+    "product_rate_cutover_passes": [
+      "txid",
+      "parent_id"
     ],
     "product_rate_draft_events": [
       "id",
@@ -12156,6 +13838,26 @@
       "reviewed_by",
       "reviewed_at",
       "superseded_at"
+    ],
+    "product_stock_splits": [
+      "id",
+      "source_product_id",
+      "target_product_id",
+      "containers",
+      "quantity",
+      "stock_unit",
+      "lot_number",
+      "reason",
+      "source_before",
+      "source_after",
+      "target_before",
+      "target_after",
+      "out_transaction_id",
+      "in_transaction_id",
+      "idempotency_key",
+      "request_fingerprint",
+      "performed_by",
+      "created_at"
     ],
     "product_supplier_links": [
       "id",
@@ -12261,6 +13963,8 @@
       "packaging_variant",
       "is_full_tote_only",
       "use_timings",
+      "rei_not_applicable",
+      "phi_not_applicable",
       "msrp_cents"
     ],
     "profile_public_directory": [
@@ -12340,7 +14044,8 @@
       "total_cost_cents",
       "closed_at",
       "closed_by",
-      "close_reason"
+      "close_reason",
+      "vendor_id"
     ],
     "quote_items": [
       "id",
@@ -12398,6 +14103,22 @@
       "created_at",
       "updated_at"
     ],
+    "quote_rollover_sources": [
+      "quote_id",
+      "source_quote_id",
+      "created_at"
+    ],
+    "quote_section_confidence_changes": [
+      "id",
+      "quote_id",
+      "section_id",
+      "section_name",
+      "from_level",
+      "to_level",
+      "changed_by",
+      "changed_at",
+      "source"
+    ],
     "quote_sections": [
       "id",
       "quote_id",
@@ -12406,7 +14127,10 @@
       "section_notes",
       "section_header_notes",
       "needed_by_date",
-      "field_id"
+      "field_id",
+      "timing",
+      "confidence",
+      "confidence_set_at_switch_on"
     ],
     "quote_templates": [
       "id",
@@ -12541,6 +14265,16 @@
       "created_at",
       "is_non_returnable"
     ],
+    "restricted_use_state_prompts": [
+      "id",
+      "state",
+      "field_key",
+      "label",
+      "sort_order",
+      "is_active",
+      "created_at",
+      "updated_at"
+    ],
     "retired_uncertain_requests": [
       "request_key",
       "retired_by",
@@ -12552,6 +14286,20 @@
       "order_id",
       "customer_id",
       "transaction_id",
+      "created_at"
+    ],
+    "return_item_holds": [
+      "return_item_id",
+      "order_item_id",
+      "delivery_id",
+      "quantity",
+      "created_at"
+    ],
+    "return_item_sources": [
+      "return_item_id",
+      "source_invoice_item_id",
+      "quantity",
+      "extended_cents",
       "created_at"
     ],
     "return_items": [
@@ -12570,7 +14318,8 @@
       "sort_order",
       "notes",
       "created_at",
-      "restocked_quantity"
+      "restocked_quantity",
+      "priced_from"
     ],
     "returns": [
       "id",
@@ -12746,6 +14495,13 @@
       "updated_at",
       "deleted_at"
     ],
+    "team_note_due_reminders": [
+      "note_id",
+      "due_date",
+      "reminder_kind",
+      "recipient_id",
+      "sent_at"
+    ],
     "team_note_tags": [
       "note_id",
       "tag_id",
@@ -12825,7 +14581,8 @@
       "notes",
       "created_by",
       "created_at",
-      "updated_at"
+      "updated_at",
+      "default_carrier_gpa"
     ],
     "vendor_alias_stage_receipts": [
       "idempotency_key",
@@ -12893,7 +14650,6 @@
     "vendors": [
       "id",
       "name",
-      "is_customer_source",
       "contact_name",
       "phone",
       "email",
@@ -12903,7 +14659,8 @@
       "notes",
       "created_at",
       "updated_at",
-      "deleted_at"
+      "deleted_at",
+      "is_customer_source"
     ],
     "warehouses": [
       "id",

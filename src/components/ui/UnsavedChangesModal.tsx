@@ -6,6 +6,7 @@ import Button from './Button';
 interface UnsavedChangesModalProps {
   open: boolean;
   disableLeave?: boolean;
+  message?: string;
   onStay: () => void;
   onLeave: () => void;
 }
@@ -14,7 +15,13 @@ interface UnsavedChangesModalProps {
  * Confirmation modal shown when a user tries to navigate away from a page with unsaved changes.
  * Portalled to document.body so a hidden ancestor (a desktop-only wrapper) can't hide it.
  */
-export default function UnsavedChangesModal({ open, disableLeave = false, onStay, onLeave }: UnsavedChangesModalProps) {
+export default function UnsavedChangesModal({
+  open,
+  disableLeave = false,
+  message = 'The changes you made on this page will be lost.',
+  onStay,
+  onLeave,
+}: UnsavedChangesModalProps) {
   if (!open) return null;
 
   return createPortal((
@@ -42,7 +49,7 @@ export default function UnsavedChangesModal({ open, disableLeave = false, onStay
         </>
       }
     >
-      The changes you made on this page will be lost.
+      {message}
     </Modal>
   ), document.body);
 }

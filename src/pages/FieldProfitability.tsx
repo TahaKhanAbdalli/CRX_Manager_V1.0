@@ -134,14 +134,15 @@ export default function FieldProfitability() {
         revenueCents: sum.revenueCents + row.revenue_cents,
         costCents: sum.costCents + row.cost_cents,
         marginCents: sum.marginCents + row.margin_cents,
+        assignedMarginCents: sum.assignedMarginCents + (row.field_id === null ? 0 : row.margin_cents),
       }),
-      { acres: 0, revenueCents: 0, costCents: 0, marginCents: 0 },
+      { acres: 0, revenueCents: 0, costCents: 0, marginCents: 0, assignedMarginCents: 0 },
     ),
     [rows],
   );
 
   const totalMarginPerAcreCents = totals.acres > 0
-    ? Math.trunc(totals.marginCents / totals.acres)
+    ? Math.trunc(totals.assignedMarginCents / totals.acres)
     : 0;
 
   function changeSort(key: SortKey) {

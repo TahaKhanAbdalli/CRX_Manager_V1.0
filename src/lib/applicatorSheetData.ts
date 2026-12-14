@@ -125,6 +125,7 @@ export interface ApplicatorSheetHazards {
 export interface ApplicatorSheetField {
   /** Saved field id, used to attach optional application-history sections. */
   field_id?: string;
+  recordedExtraField?: boolean;
   /** 1-based stop number = sort_order + 1. */
   stop: number;
   field_name: string;
@@ -223,6 +224,27 @@ export interface ApplicatorSheetSafety {
 }
 
 /** The full, format-agnostic sheet payload. All three layouts read this. */
+export type FiledProductSource = 'customer' | 'crx' | 'unrecorded';
+
+export interface FiledBatchPass {
+  recordNumber: string;
+  fieldName: string;
+  acres: number;
+  date: string;
+  time: string | null;
+  applicatorName: string | null;
+  products: Array<{
+    name: string;
+    registration: string | null;
+    quantity: number;
+    unit: string;
+    rate: number;
+    rateUnit: string;
+    source: FiledProductSource;
+    vendor: string | null;
+  }>;
+}
+
 export interface ApplicatorSheetData {
   fieldMapPagesRequested?: boolean;
   overviewMapRequested?: boolean;
@@ -237,6 +259,7 @@ export interface ApplicatorSheetData {
   total_acres: number;
   /** Free-text loader comment shown on the sheet (NOT internal_memo). */
   loader_comment: string | null;
+  filedPasses?: FiledBatchPass[];
   /** Optional static satellite maps fetched by the print caller for saved jobs. */
   maps?: JobMapImages | null;
   /** Optional prior-application history, fetched only when the print option is on. */
@@ -251,6 +274,7 @@ export interface ApplicatorSheetData {
 
 export interface RawSheetField {
   field_id: string;
+  recordedExtraField?: boolean;
   field_name: string;
   county: string | null;
   state: string | null;
@@ -291,6 +315,8 @@ export interface BuildSheetInput {
   fields: RawSheetField[];
   products: RawSheetProduct[];
   loader_comment: string | null;
+  filedPasses?: FiledBatchPass[];
+  billingSplits?: ApplicatorSheetBillingSplit[];
 }
 
 /**
@@ -300,6 +326,11 @@ export interface BuildSheetInput {
 export function fmtNum(n: number | null | undefined): string {
   if (n == null || !Number.isFinite(n)) return '';
   return (Math.round(n * 10000) / 10000).toLocaleString(undefined, { maximumFractionDigits: 4 });
+}
+
+/** Keep a positive applied amount visible when the four-decimal display would show zero. */
+export function fmtAppliedAmount(n: number): string {
+  return n > 0 && n < 0.00005 ? String(n) : fmtNum(n);
 }
 
 /**
@@ -314,6 +345,7 @@ export function buildApplicatorSheetData(input: BuildSheetInput): ApplicatorShee
   const orderedFields = [...input.fields].sort((a, b) => a.sort_order - b.sort_order);
   const fields: ApplicatorSheetField[] = orderedFields.map((f, i) => ({
     field_id: f.field_id,
+    ...(f.recordedExtraField ? { recordedExtraField: true } : {}),
     stop: i + 1,
     field_name: f.field_name,
     county: f.county,
@@ -343,12 +375,12 @@ export function buildApplicatorSheetData(input: BuildSheetInput): ApplicatorShee
     // back to rate_unit, preserving the pre-fix output (e.g. 240 pt -> 30 gal) for those
     // rows rather than printing a dash. When unit IS set, unit always wins (the fix).
     const totalUnit = (p.unit != null && p.unit !== '') ? p.unit : p.rate_unit;
-    const conv = total != null ? toGallonOrLbEquivalent(total, totalUnit, p.product_form) : null;
+    const conv = total != null && !input.filedPasses ? toGallonOrLbEquivalent(total, totalUnit, p.product_form) : null;
     return {
       product_name: p.product_name,
       rate_per_acre: p.rate_per_acre,
       rate_unit: p.rate_unit,
-      total_applied: total != null ? Math.round(total * 10000) / 10000 : null,
+      total_applied: total == null || input.filedPasses ? total : Math.round(total * 10000) / 10000,
       total_unit: totalUnit,
       total_gl_lb: conv ? `${fmtNum(conv.value)} ${conv.unit}` : null,
       product_form: p.product_form,
@@ -370,6 +402,8 @@ export function buildApplicatorSheetData(input: BuildSheetInput): ApplicatorShee
     products,
     total_acres: Math.round(totalAcres * 10000) / 10000,
     loader_comment: input.loader_comment,
+    ...(input.filedPasses ? { filedPasses: input.filedPasses } : {}),
+    ...(input.billingSplits ? { billingSplits: input.billingSplits } : {}),
   };
 }
 

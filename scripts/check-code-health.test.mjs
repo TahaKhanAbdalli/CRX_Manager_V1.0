@@ -9,6 +9,7 @@ import {
   isCheckedSourceFile,
   sizeLintOptions,
   summarizeSizeResults,
+  summarizeNativeControls,
   summarizeUnusedResults,
 } from './check-code-health-lib.mjs';
 
@@ -193,3 +194,27 @@ assert.deepEqual(
 );
 
 console.log('PASS - code-health ratchet blocks new debt and only lets the baseline shrink.');
+
+const native = (source, file = 'src/pages/Controls.tsx') => summarizeNativeControls(ROOT, [file], parse(source));
+const snapshot = (nativeControls) => ({ size: {}, unused: {}, nativeControls });
+const grandfathered = snapshot(native('<><select /><input type="date" /></>'));
+for (const source of ['<select />', '<input type="date" />']) {
+  const failures = findRegressions(snapshot({}), snapshot(native(source)));
+  assert.equal(failures.length, 1, 'a new native control fails');
+  assert.match(failures[0], /UI_PATTERNS.md#ui-rulebook/);
+}
+assert.deepEqual(findRegressions(grandfathered, grandfathered), [], 'grandfathered counts pass');
+assert.equal(findRegressions(snapshot(native('<select />')), snapshot(native('<><select /><select /></>'))).length, 1,
+  'an existing file cannot increase its count');
+assert.deepEqual(findImprovements(grandfathered, snapshot(native('<select />'))),
+  ['src/pages/Controls.tsx: native dateTimeInputs 1 -> 0'], 'lower counts are improvements');
+for (const file of ['src/components/ui/Control.tsx', 'src/pages/Control.test.tsx',
+  'src/pages/Control.spec.tsx', 'src/__tests__/Control.tsx', 'src/tests/Control.tsx']) {
+  assert.deepEqual(native('<select />', file), {}, `${file} is excluded`);
+}
+assert.deepEqual(native(`<><input type="datetime-local" /><input type='time' /><input type="text" />
+  <input type={kind} /><input type={'date'} /><Input type="date" /><Input type="text" /><Select /><div>select</div></>`),
+{ 'src/pages/Controls.tsx': { selects: 0, dateTimeInputs: 4 } }, 'literal date/time types on input and the kit Input count');
+assert.deepEqual(native('const example = "<select />"; // <input type="date" />'), {}, 'source text is not JSX');
+assert.throws(() => native('<select'), /./, 'native measurement fails on invalid syntax');
+console.log('PASS - native-control ratchet counts JSX, excludes kit/tests and reports improvements.');

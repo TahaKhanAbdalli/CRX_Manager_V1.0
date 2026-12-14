@@ -1,6 +1,6 @@
 # Team Board edit check: the database stamps `updated_at` — behavior contract
 
-Known issue `docs/manual/known-issues.d/2026-12-03-team-board-edit-version-gaps.md` (#3037, follow-up to #2958). Read at `origin/staging` 283f5e1de.
+Known issue fixed in [PR #3049](https://github.com/croprxsolutions/CRX_Manager_V1.0/pull/3049) (follow-up to #3037 and #2958). Read at `origin/staging` 283f5e1de.
 
 ## Facts (source)
 

@@ -39,7 +39,7 @@ const wrapperMatch = batch4d.slice(wrapperStart).match(/AS \$function\$([\s\S]*?
 assert.ok(wrapperMatch, 'batch 4d save_field wrapper body is missing');
 
 const fingerprints = predicate.match(/\b[0-9a-f]{64}\b/g) ?? [];
-assert.equal(fingerprints.length, 4, 'predicate must embed the reviewed body, the batch 4d wrapper, the FP-1 impl and the FP-1 refusals impl fingerprints');
+assert.equal(fingerprints.length, 5, 'predicate must embed the reviewed body, the batch 4d wrapper, the FP-1 impl, the FP-1 refusals impl and the changed-details impl fingerprints');
 
 // Field application FP-1 replaces the impl body behind the same wrapper; the predicate accepts it too.
 // This pin lands before the FP-1 migration, so the body check runs once that migration file exists.
@@ -62,6 +62,12 @@ if (RF_NAME) {
   assert.ok(rfMatch, 'FP-1 refusals save_field impl body is missing');
   assert.equal(sha256(rfMatch[1]), fingerprints[3], 'checked-in FP-1 refusals save_field impl drifted from the standing live-sweep fingerprint');
 }
+// #3076: the impl that writes only the listed changed details (applied live 2026-12-10).
+const cd = readFileSync(path.join(ROOT, 'supabase', 'migrations', '20270417075000_save_field_writes_only_changed_details.sql'), 'utf8').replace(/\r\n/g, '\n');
+const cdMatch = cd.match(/AS \$function\$([\s\S]*?)\$function\$;/);
+assert.ok(cdMatch, 'changed-details save_field impl body is missing');
+assert.equal(sha256(cdMatch[1]), fingerprints[4], 'checked-in changed-details save_field impl drifted from the standing live-sweep fingerprint');
+assert.notEqual(sha256(cdMatch[1].replace('RETURN v_field_id;', 'RETURN v_field_id ;')), fingerprints[4], 'cosmetic changed-details impl drift must fail closed');
 assert.equal(
   sha256(body),
   fingerprints[0],

@@ -45,8 +45,10 @@ Write `docs/plans/<YYYY-MM-DD>-<slug>-CONTRACT.md`, or add a "Behavior contract"
    - That PR is a complete delivery unit. The screen PR may be prepared in parallel but merges only after the database is live. The feature stays open until both are verified.
 4. **Proof cases.**
    - One concrete "When …, then …" line per material rule or risk, including the denied and failure cases that apply. There is no fixed count, but merge cases one test proves together and drop any that would not catch a plausible mistake.
+   - **Screen drafts and browser support.** When a screen adds a separate save or changes how unsaved edits are handled, leave a draft open and test manual sign-out from that tab and from a second tab in the same session. Check the draft against the settled behavior when staff cancel or confirm sign-out. When a screen introduces or changes a browser API dependency, use the browser floor in `build.target` in `vite.config.ts` to identify the oldest supported browser that could lack the API, and exercise the affected path there. If that browser is unavailable, run the affected path with the API absent and record the limit of that check. Run both applicable checks before implementation review.
    - Expected results come from the business rule, never from reading the new code.
    - Each case names its proof: a SQL test as the real caller, the exact query or RPC call against a real migrated database, or a browser check. It also names a safe place to run it: the local database or prover with test data, never mutating production data.
+   - **Downstream results.** For every affected write path and materially different case, name each business result that depends on the changed value or behavior. Prove the agreed result by running the real downstream reader on the record that path produced, even when the reader is unchanged. For a defect, first show that the assertion fails for the expected reason on the faulty version.
 
 **Open business decisions** go at the end: any unresolved choice about authority, lifecycle, audit, money, stock or what customers see. Each lists the options, the consequence of each, and a recommendation. A change that reverses a recorded Mason decision is always listed here, citing it. Technical choices stay with the agent or developer.
 
@@ -54,7 +56,7 @@ Write `docs/plans/<YYYY-MM-DD>-<slug>-CONTRACT.md`, or add a "Behavior contract"
 
 Give the other model the contract plus its sources: the relevant schema lines, RPC bodies, policies and screen code, with file paths. Include brief, evidence-backed reasons for key constraints. Leave out the author, any self-assessment, and any request to approve.
 
-- **From Claude:** use the `codex` skill with `gpt-6.2-astra` at `high` and its packet method.
+- **From Claude:** use the `codex` skill with `gpt-6.3-astra` at `high` and its packet method.
 - **From Codex:** save the prompt, contract and sources as one packet file in a scratch folder outside the repo, then run `node scripts/run-claude-review.mjs --scope uncommitted --topic plan-contract --prompt-file` followed by that file's path. The packet is what gets challenged; any uncommitted code in the diff is extra context.
 
 Prompt: "Assume this behavior contract is wrong. Report every counterexample (who does what, and the wrong result), missing decision, missing evidence you would need, screen/server/RLS mismatch, legacy-row gap, timing, undo or rollout hole, and a smaller design that still meets the outcome. Label each finding DEFECT, DECISION, MISSING-EVIDENCE or SUGGESTION, with severity. End with FINDINGS <n>." There is no approve verdict. When a change reuses an already-settled contract unchanged, challenge only what is new. A screen's own rules (what it accepts, refuses, asks to confirm or adds up) are new even when the database contract under it is not.

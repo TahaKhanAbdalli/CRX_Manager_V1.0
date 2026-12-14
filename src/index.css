@@ -403,3 +403,10 @@
   background-size: 100% 40px, 100% 40px, 100% 10px, 100% 10px;
   background-attachment: local, local, scroll, scroll;
 }
+
+/* M15: a report's print copy is portalled to <body>; printing shows only that copy, landscape. */
+@media print {
+  body:has(> .crx-print-report) > :not(.crx-print-report) { display: none !important; }
+}
+.crx-print-report { page: crx-landscape; }
+@page crx-landscape { size: landscape; margin: 12mm; }

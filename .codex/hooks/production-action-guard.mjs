@@ -71,13 +71,16 @@ import {
   teammateCommentsTruncatedDenial,
   teammateCommentsUnreadableDenial,
 } from "../../.claude/hooks/teammate-comments-lib.mjs";
-import { agentMergeProblem, prApprovalProblem, releaseFreezeProblem, stagingDestructiveProblem, GATED_MERGE_BASES, mainCommitsInPrOnGitHub, solRiskOnGitHub } from "../../.claude/hooks/sol-risk-lib.mjs";
+import { agentMergeProblem, prApprovalProblem, releaseFreezeProblem, stagingDestructiveProblem, mainCommitsInPrOnGitHub, solRiskOnGitHub } from "../../.claude/hooks/sol-risk-lib.mjs";
 import { coderabbitSkipNotice, findCodeRabbitSkip, skipPullRequestFor, skipStateDirs } from "../../.claude/hooks/coderabbit-skip-lib.mjs";
-import { prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub } from "../../.claude/hooks/taha-lane-lib.mjs";
+import { prFilesOnGitHub, tahaApprovedOnGitHub, tahaLaneGate, tellTahaOnGitHub, TAHA_LOGIN } from "../../.claude/hooks/taha-lane-lib.mjs";
 import { literalReadOnlySearch } from "../../.claude/hooks/read-only-search-lib.mjs";
 import { claimOrRefuse, claimsFileFor } from "../../.claude/hooks/pr-claim-lib.mjs";
+import { ownerHoldProblem } from "../../.claude/hooks/pr-owner-hold-lib.mjs";
+import { isAppRepoPath } from "../../.claude/hooks/app-repo-identity.mjs";
 import { ownerAcceptedForPr, usesCarriedSkip } from "../../.claude/hooks/sol-accept-lib.mjs";
-import { missingPrePushReviews, prePushReviewWarning, receiptDirFor } from "../../.claude/hooks/review-receipt-lib.mjs";
+import { missingPrePushReviews, prePushReviewRefusal, receiptDirFor } from "../../.claude/hooks/review-receipt-lib.mjs";
+import { finalOpusReviewCheck, finalOpusWarning } from "../../.claude/hooks/final-opus-review-lib.mjs";
 
 // Sol HIGH finding (2026-08-14, write-scope review): with the Supabase connector
 // write-enabled, ANY mutating Supabase tool Codex can reach is a route to
@@ -136,7 +139,7 @@ const NODE_REPL_TOOL = /(?:^|__)node[_-]?repl(?:__|$)/i;
 // (#1948): imported at startup, and the claim decides whether a push or merge is refused.
 // `taha-lane-lib` joined 2026-11-22: imported at startup, and it decides whether a
 // merge in Taha's areas is refused without Taha's Approve on the head (no end date).
-const PROTECTED_HARNESS_SOURCE = String.raw`(?:\.claude[\\/]hooks[\\/](?:codex-push-(?:guard|lib)|codex-bot-review-lib|review-proof-guard|live-testdata-lib|sol-risk-lib|coderabbit-skip-lib|sol-accept-lib|teammate-comments-lib|followups-lib|read-only-search-lib|app-repo-identity|session-context-reminder|pr-claim-lib|registry-freshness-lib|taha-lane-lib|review-receipt-lib)\.mjs|\.codex[\\/]hooks[\\/](?:production-action-guard|codex-hook-adapter)\.mjs|scripts[\\/](?:run-claude-review|write-codex-push-proof|write-apply-proofs|overnight-codex-gate|apply-live-testdata-maintenance-20260812)\.mjs|package\.json|\.claude[\\/]settings\.json|\.codex[\\/]hooks\.json)`;
+const PROTECTED_HARNESS_SOURCE = String.raw`(?:\.claude[\\/]hooks[\\/](?:codex-push-(?:guard|lib)|codex-bot-review-lib|review-proof-guard|live-testdata-lib|sol-risk-lib|coderabbit-skip-lib|sol-accept-lib|teammate-comments-lib|followups-lib|read-only-search-lib|app-repo-identity|session-context-reminder|pr-claim-lib|registry-freshness-lib|taha-lane-lib|review-receipt-lib|pr-owner-hold-lib|final-opus-review-lib)\.mjs|\.codex[\\/]hooks[\\/](?:production-action-guard|codex-hook-adapter)\.mjs|scripts[\\/](?:run-claude-review|write-codex-push-proof|write-apply-proofs|overnight-codex-gate|apply-live-testdata-maintenance-20260812)\.mjs|package\.json|\.claude[\\/]settings\.json|\.codex[\\/]hooks\.json)`;
 const PROTECTED_HARNESS_PATH_RE = new RegExp(String.raw`(?:^|[\\/])${PROTECTED_HARNESS_SOURCE}$`, "i");
 const PROTECTED_HARNESS_FRAGMENT_RE = new RegExp(`(?<![\\w.-])${PROTECTED_HARNESS_SOURCE}(?![\\w.-])`, "i");
 // The same set, spelled out, for the glob matcher below: a wildcard token has
@@ -164,6 +167,8 @@ export const PROTECTED_HARNESS_FILES = Object.freeze([
   ".claude/hooks/registry-freshness-lib.mjs",
   ".claude/hooks/taha-lane-lib.mjs",
   ".claude/hooks/review-receipt-lib.mjs", // Codex pre-push review warning (2026-12-04)
+  ".claude/hooks/pr-owner-hold-lib.mjs", // [HOLD FOR MASON] check, now that Codex lands staging PRs (2026-12-10)
+  ".claude/hooks/final-opus-review-lib.mjs", // final Opus review warning at the staging merge (2026-12-13)
   ".codex/hooks/production-action-guard.mjs",
   ".codex/hooks/codex-hook-adapter.mjs",
   "scripts/run-claude-review.mjs",
@@ -401,7 +406,7 @@ function defaultRunGh(args, cwd) {
   throw lastError || new Error("GitHub CLI is unavailable");
 }
 
-function proofRequirement(headSha, riskDescription, detail, baseSha) {
+function proofRequirement(headSha, riskDescription, detail, baseSha, baseRef = "main") {
   // State the EXACT expected base. On a PR merge that base is GitHub's baseRefOid,
   // not local origin/main, so generic "<origin/main at review time>" guidance would
   // send the operator round a fetch-then-review loop, producing a proof this gate
@@ -412,7 +417,7 @@ function proofRequirement(headSha, riskDescription, detail, baseSha) {
   // while this gate expects `expectedBase` — so following the guidance would loop
   // forever, rejected every time. Require the fetch first (Codex P2, 2026-07-25).
   const fetchFirst = baseSha
-    ? `FIRST run \`git fetch origin main\` so local origin/main equals ${baseSha} — ` +
+    ? `FIRST run \`git fetch origin ${baseRef}\` so local origin/${baseRef} equals ${baseSha} — ` +
       `the review wrapper reads its base from that ref and will otherwise mint a proof bound to a stale base. Then `
     : "";
   const verdict = denied(
@@ -477,7 +482,7 @@ function gateMainChange({ repoDir, sourceRef, sourceSha, nowMs, runGit, authorit
         return denied(
           `CODEX PRODUCTION GATE: GitHub's current base commit ${String(authoritativeBaseSha).slice(0, 12)} ` +
           `is not present in this checkout, so the main-bound diff cannot be inspected against the base the ` +
-          `merge will actually land on (fail closed). Run \`git fetch origin main\` and retry.`
+          `merge will actually land on (fail closed). Run \`git fetch origin ${pullRequest?.baseRefName || "main"}\` and retry.`
         );
       }
     }
@@ -582,21 +587,21 @@ function gateMainChange({ repoDir, sourceRef, sourceSha, nowMs, runGit, authorit
     } catch { /* no state directory: the exact-head path stays and is reported missing */ }
   }
   if (!existsSync(proofPath)) {
-    return proofRequirement(headSha, riskDescription, `Missing required Sol high-effort proof: ${proofPath}`, baseSha);
+    return proofRequirement(headSha, riskDescription, `Missing required Sol high-effort proof: ${proofPath}`, baseSha, pullRequest?.baseRefName || "main");
   }
 
   let proof;
   try {
     proof = JSON.parse(readFileSync(proofPath, "utf8"));
   } catch (error) {
-    return proofRequirement(headSha, riskDescription, `Sol proof could not be parsed: ${error?.message || error}`, baseSha);
+    return proofRequirement(headSha, riskDescription, `Sol proof could not be parsed: ${error?.message || error}`, baseSha, pullRequest?.baseRefName || "main");
   }
   // A PR merge may land a head that is behind main (Mason, 2026-10-26;
   // proofValidForMerge): the proof's own base must be in the head and behind
   // GitHub's base. A direct push to main keeps the exact-base binding.
   // A carried repeat skip lands through Claude's merge guard only (Mason, 2026-11-23): Codex hands it over.
   if (usesCarriedSkip(proof)) {
-    return proofRequirement(headSha, riskDescription, "This Sol proof carries Mason's earlier skip to a repeat finding; Codex never merges it. Hand the merge to Claude.", baseSha);
+    return proofRequirement(headSha, riskDescription, "This Sol proof carries Mason's earlier skip to a repeat finding; only Claude's merge gate lands that. Hand the merge to Claude.", baseSha, pullRequest?.baseRefName || "main");
   }
   // Owner-accepted findings count only for their own pull request at its exact version (Sol gate round 5).
   const ownerOk = ownerAcceptedForPr(proof, { number: pullRequest?.number, url: pullRequest?.url, exactHead: String(proof?.head_sha).toLowerCase() === String(headSha).toLowerCase() });
@@ -608,9 +613,10 @@ function gateMainChange({ repoDir, sourceRef, sourceSha, nowMs, runGit, authorit
       headSha,
       riskDescription,
       authoritativeBaseSha
-        ? `Sol proof is stale, future-dated, bound to a different HEAD, bound to a base the head does not contain or that is not the merge-base of the reviewed head and ${baseSha}, lacks the required gpt-6.2-sol/high identity, has the wrong verdict/ran key, or is otherwise invalid. A head that does not contain main needs origin/main merged in before Sol can review it.`
+        ? `Sol proof is stale, future-dated, bound to a different HEAD, bound to a base the head does not contain or that is not the merge-base of the reviewed head and ${baseSha}, lacks the required gpt-6.2-sol/high identity, has the wrong verdict/ran key, or is otherwise invalid. A head that does not contain ${pullRequest?.baseRefName || "main"} needs origin/${pullRequest?.baseRefName || "main"} merged in before Sol can review it.`
         : `Sol proof is stale, future-dated, bound to a different HEAD or to a base other than ${baseSha}, lacks the required gpt-6.2-sol/high identity, has the wrong verdict/ran key, or is otherwise invalid.`,
-      baseSha
+      baseSha,
+      pullRequest?.baseRefName || "main"
     );
   }
 
@@ -683,7 +689,7 @@ function resolvePullRequest({ request, repoDir, runGh }) {
   // baseRefOid is GitHub's CURRENT tip of the base branch — the commit the merge
   // will actually land on. Without it the gate falls back to local origin/main,
   // which can be stale (Codex P1, 2026-07-25).
-  args.push("--json", "number,url,baseRefName,baseRefOid,headRefName,headRefOid,mergeStateStatus,reviewDecision,reviews,statusCheckRollup,autoMergeRequest,body,author");
+  args.push("--json", "number,url,baseRefName,baseRefOid,headRefName,headRefOid,mergeStateStatus,reviewDecision,reviews,statusCheckRollup,autoMergeRequest,body,author,title");
   if (request.repo) args.push("--repo", request.repo);
   const data = JSON.parse(runGh(args, repoDir));
   // baseRefOid is required only for main-bound merges; gatePullRequestMerge
@@ -717,15 +723,9 @@ export function pullRequestChecksGreen(pullRequest) {
   return sharedPullRequestChecksGreen(pullRequest);
 }
 
-function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = null, claimBranches = [], codexMayMerge = false }) {
-  // Codex stops at PR readiness (ship.md, Codex delivery policy; AGENTS.md "Codex never merges"): Claude lands staging PRs.
-  // The test-only switch is void whenever this file runs as the live hook, whatever a caller passes.
-  if (!codexMayMerge || runningAsLiveHook()) {
-    return denied(
-      "CODEX PRODUCTION GATE: Codex never merges or enables auto-merge. Stop at PR readiness and report the PR " +
-      "with its full head SHA; the authorized Claude lander merges it (.claude/commands/ship.md, Codex delivery policy)."
-    );
-  }
+// Codex lands PRs into staging through the same checks as Claude's pr-merge-guard.mjs (Mason, 2026-12-10).
+// Only the app repository's `staging` is allowed; main, release/next, hotfix/ and the back-merge stay refused.
+function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = null, claimBranches = [] }) {
   let pullRequest;
   try {
     pullRequest = resolvePullRequest({ request, repoDir, runGh });
@@ -734,16 +734,59 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
       `CODEX PRODUCTION GATE: could not determine the pull request's base branch and exact head SHA, so the merge is denied (fail closed). ${error?.message || error}`
     );
   }
+  // Owner hold: a "[HOLD FOR MASON]" title refuses before any landing claim (mirror of pr-merge-guard.mjs).
+  const holdProblem = ownerHoldProblem(pullRequest);
+  if (holdProblem) return denied(`CODEX PRODUCTION GATE: ${holdProblem}`);
+  // Codex lands only into the app repository's exact `staging` branch (Mason, 2026-12-10). Every other base is
+  // refused, feature branches too: a stacked-PR merge stays with Claude or a person.
+  const prRepo = /^https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/\d+$/i.exec(String(pullRequest.url || ""))?.[1];
+  if (!prRepo || !isAppRepoPath(prRepo)) {
+    return denied(`CODEX PRODUCTION GATE: Codex merges only pull requests in the CRX app repository; GitHub reported ${JSON.stringify(String(pullRequest.url || "no URL").slice(0, 120))} (fail closed).`);
+  }
+  if (pullRequest.baseRefName !== "staging") {
+    const notAgents = agentMergeProblem(normalize(pullRequest.baseRefName).toLowerCase(), normalize(pullRequest.headRefName));
+    return denied(
+      `CODEX PRODUCTION GATE: Codex merges only into \`staging\`; this pull request targets ${JSON.stringify(String(pullRequest.baseRefName).slice(0, 80))}. ` +
+      (notAgents ? `${notAgents}.` : "Merges into any other branch stay with Claude or a person (Mason, 2026-12-10).")
+    );
+  }
+  // Every later lookup reads the PR's own repository, also when the command named it by full URL (Sol round 3).
+  if (!request.repo) request = { ...request, repo: prRepo };
+  // Auto-merge must already be off (ship.md Step 8 item 6): GitHub would land an armed PR on its own later.
+  if (pullRequest.autoMergeRequest) {
+    return denied("CODEX PRODUCTION GATE: auto-merge is armed on this pull request, and ship.md requires it off before a merge. Only Mason arms it, so Codex does not land this PR: hand it to Claude or Mason.");
+  }
+  // Taha's own PRs: agents only comment (AGENTS.md, Staging-first: Taha's PRs are comment only). An unreadable author refuses (fail closed).
+  const author = String(pullRequest.author?.login ?? "").trim().toLowerCase();
+  if (!author || author === TAHA_LOGIN) {
+    return denied(author
+      ? "CODEX PRODUCTION GATE: this is Taha's own pull request; agents only comment on his PRs, and Taha or Mason merges them (AGENTS.md, Staging-first: Taha's PRs are comment only)."
+      : "CODEX PRODUCTION GATE: GitHub did not return this pull request's author, so whether it is Taha's own PR could not be checked (fail closed).");
+  }
+  // A hold cleared by a title edit is not proof of Mason's yes, which only the session he told can check:
+  // a PR whose title ever carried the marker is Claude's to land (Sol round 2, 2026-12-10).
+  const holdNumber = Number(pullRequest.number ?? (/^\d+$/.test(String(request.selector ?? "")) ? request.selector : NaN));
+  if (!Number.isInteger(holdNumber)) {
+    return denied("CODEX PRODUCTION GATE: GitHub did not return this pull request's number, so its owner-hold history could not be read (fail closed).");
+  }
+  let renamedFrom;
+  try {
+    renamedFrom = String(runGh(["api", "--paginate", `repos/${prRepo}/issues/${holdNumber}/events?per_page=100`, "--jq", '.[] | select(.event == "renamed") | .rename.from'], repoDir));
+  } catch (error) {
+    return denied(`CODEX PRODUCTION GATE: this pull request's title history could not be read, so a cleared owner hold could not be ruled out (fail closed). ${error?.message || error}`);
+  }
+  if (/\[HOLD FOR MASON\]/i.test(renamedFrom)) {
+    return denied(
+      "CODEX PRODUCTION GATE: this pull request's title once carried [HOLD FOR MASON]. Only the session Mason told can check " +
+      "that his yes covers the current head, so Codex does not land it: hand it to Claude."
+    );
+  }
   // Landing claim (pr-claim-lib.mjs, fail open; #1948) — mirror of pr-merge-guard.mjs:
   // checked here, recorded at the command's allow point, so a denied merge claims nothing.
   const claimed = claim ? claim(pullRequest.headRefName, "merge", false) : "";
   if (claimed) return denied(`CODEX PRODUCTION GATE: ${claimed}`);
   claimBranches.push({ branch: pullRequest.headRefName, action: "merge" });
   const base = normalize(pullRequest.baseRefName).toLowerCase();
-  if (base === "master" || base === "production") {
-    return denied(`CODEX PRODUCTION GATE: merges to protected branch ${base} remain blocked.`);
-  }
-  if (!GATED_MERGE_BASES.includes(base)) return { blocked: false };
   if (!pullRequest.baseRefOid) {
     return denied(
       "CODEX PRODUCTION GATE: GitHub did not report this pull request's current base commit (baseRefOid), " +
@@ -762,6 +805,17 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
   // Staging-first: main takes only the release and hotfixes, merged by Taha or Mason (sol-risk-lib.mjs).
   const notAgents = agentMergeProblem(base, normalize(pullRequest.headRefName));
   if (notAgents) return denied(`CODEX PRODUCTION GATE: this merge is refused: ${notAgents}.`);
+  // Final Opus review warning (final-opus-review-lib.mjs, mirror of pr-merge-guard.mjs): notice only, printed at
+  // the allow points below from data already in memory (no Git or GitHub call); it never denies and is never read
+  // as permission.
+  let laneFiles = null;
+  const allowed = () => {
+    try {
+      const result = finalOpusReviewCheck({ body: pullRequest.body, headSha: pullRequest.headRefOid, headRefName: pullRequest.headRefName, author: pullRequest.author?.login, files: laneFiles });
+      process.stderr.write(finalOpusWarning("CODEX PRODUCTION GATE", pullRequest.number, result));
+    } catch { /* notice only: never turns an allow into a refusal */ }
+    return { blocked: false, advisoryRequest: request };
+  };
   if (base === "staging") {
     const backMerge = mainCommitsInPrOnGitHub({ stagingSha: pullRequest.baseRefOid, headSha: pullRequest.headRefOid, repo: request.repo, gh: (args) => runGh(args, repoDir) });
     if (backMerge) return denied(`CODEX PRODUCTION GATE: this merge into staging is refused: ${backMerge}.`);
@@ -777,7 +831,7 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
       tahaApproved: ({ exactHead }) => tahaApprovedOnGitHub({ repo: request.repo, gh: (args) => runGh(args, repoDir), pullRequest: lanePr, headSha: pullRequest.headRefOid, exactHead }),
       headSha: pullRequest.headRefOid,
       tellTaha: (body) => tellTahaOnGitHub({ repo: request.repo, gh: (args) => runGh(args, repoDir), pullRequest: lanePr, body }),
-      files: prFilesOnGitHub({ repo: request.repo, gh: (args) => runGh(args, repoDir), number: lanePr, headSha: pullRequest.headRefOid }),
+      files: (laneFiles = prFilesOnGitHub({ repo: request.repo, gh: (args) => runGh(args, repoDir), number: lanePr, headSha: pullRequest.headRefOid })),
       dirs: skipStateDirs([repoDir]),
       now: nowMs, // undefined → the lib's own Date.now() default
       notice: (text) => process.stderr.write(text),
@@ -847,7 +901,7 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
       repo: request.repo,
       gh: (args) => runGh(args, repoDir),
     });
-    if (!risk.risky) return { blocked: false, advisoryRequest: request };
+    if (!risk.risky) return allowed();
     return denied(`${mainVerdict.reason}\n\nSol is required because ${risk.reason} (docs/reference/sol-required-paths.md; Mason, 2026-10-30).`);
   }
   if (mainVerdict.blocked) return mainVerdict;
@@ -861,7 +915,7 @@ function gatePullRequestMerge({ request, repoDir, nowMs, runGit, runGh, claim = 
   // merge would proceed with failed CI, an objection, or no proof. The caller
   // collects this request and runs every advisory only after EVERY merge in
   // the command has cleared its hard gates, under one shared deadline.
-  return { blocked: false, advisoryRequest: request };
+  return allowed();
 }
 
 // The Codex GitHub App's own review — mirror of pr-merge-guard.mjs.
@@ -1117,8 +1171,6 @@ export function evaluateProductionAction({
   // Internal: > 0 when this call inspects a command found INSIDE another
   // command (see expandNestedCommands). Not part of the hook's input.
   nestingDepth = 0,
-  // Policy: Codex never merges. Only the test suite turns this on, to keep exercising the gates below it; it is void when this file runs as the live hook.
-  codexMayMerge = false,
   // (pullRequest) => Mason's live "skip coderabbit" waiver for that PR in this
   // session, or null. main() binds it to the hook's session id; a direct caller
   // gets no waiver.
@@ -1313,7 +1365,6 @@ export function evaluateProductionAction({
       runGh: gateRunGh,
       claim,
       claimBranches: connectorClaims,
-      codexMayMerge,
     });
     // Checked before `blocked`: a gate that swallowed the refusal must not allow.
     if (hardGateBudget.exhausted) return denied(hardGateBudgetDenial("CODEX PRODUCTION GATE"));
@@ -1407,7 +1458,6 @@ export function evaluateProductionAction({
         clock,
         nestingDepth: 1,
         claim,
-        codexMayMerge,
       });
       if (verdict.blocked) {
         return { ...verdict, reason: `${verdict.reason} [Found in a command run by a nested shell: ${inner.slice(0, 160)}]` };
@@ -1463,6 +1513,29 @@ export function evaluateProductionAction({
   // 2026-09-08, SEC-001).
   if (mergeNearNestedCommand(command)) return denied(`CODEX PRODUCTION GATE: ${MERGE_NEAR_NESTED_REASON}`);
   const commandSegments = splitCommandSegments(command);
+  // The gate reads the PR before the command runs, so anything else in the same command (a retarget away from
+  // staging by any route, a title change, a second merge) would act after the check (Sol rounds 2-3,
+  // 2026-12-10). A command that mentions a merge must therefore be exactly one merge and nothing else.
+  const mergeRequests = commandSegments.map((s) => ghMergeRequest(s) || ghApiMergeRequest(s));
+  const nestedCommands = expandNestedCommands(command).commands;
+  const mentionsMerge = mergeRequests.some(Boolean) ||
+    nestedCommands.some((inner) => splitCommandSegments(inner).some((s) => ghMergeRequest(s) || ghApiMergeRequest(s)));
+  // Merges the loop below refuses with a more specific reason (raw REST or GraphQL, --admin, a non-literal
+  // subcommand, a substitution) keep that reason; every one of them is still refused.
+  const refusedBelow = commandSegments.some((s, i) => rawMergeEndpointCount(s) > (ghApiMergeRequest(s)?.selector ? 1 : 0) ||
+    mentionsMergePullRequest(s) || ghSubcommandNotLiteral(s) || mergeRequests[i]?.admin || mergeRequests[i]?.unsupportedGraphql ||
+    (mergeRequests[i] && /\$\(|`|\$\{/.test(s)));
+  if (mentionsMerge && !refusedBelow) {
+    const keys = new Set(mergeRequests.map((r) => (r ? mergeRequestKey(r) : null)));
+    if (keys.has(null) || keys.size !== 1 || nestedCommands.length > 0) {
+      return denied(
+        "CODEX PRODUCTION GATE: a merge must be the only thing in its command — no other step, no second merge, no " +
+        "nested shell — because this check reads the PR before the command runs and anything beside it would act " +
+        "after the check. Run any edit or other step on its own first, then the plain `gh pr merge` command alone, " +
+        "with no `;`, `&` or `|` even inside its --body or --subject text."
+      );
+    }
+  }
   // Merge requests that cleared every hard gate; their advisory lookups run
   // together at the very end, after the push segments too (Codex round 8).
   const deferredAdvisories = [];
@@ -1547,7 +1620,6 @@ export function evaluateProductionAction({
         runGh: gateRunGh,
         claim,
         claimBranches,
-        codexMayMerge,
       });
       // mergeRequestKey drops duplicate readings; this bounds DISTINCT merges.
       if (hardGateBudget.exhausted) return denied(hardGateBudgetDenial("CODEX PRODUCTION GATE"));
@@ -1609,8 +1681,10 @@ export function evaluateProductionAction({
       if (hardGateBudget.exhausted) return denied(hardGateBudgetDenial("CODEX PRODUCTION GATE", "push"));
       if (result.blocked) return result;
     }
-    // Warn only (Mason, 2026-12-03 "A warn"): checked at the allow point, after every hard gate.
-    reviewNoticeRequests.push({ segment, repoDir: pushRepoDir });
+    // Refused without a review on record (Mason, 2026-12-09), checked at the allow point after every
+    // other gate. Every segment the push match above catches, prose that mentions a push included:
+    // a narrower "is this really git?" test was bypassable (Luna HIGH, then the guard-round stop rule).
+    reviewNoticeRequests.push({ segment, repoDir: pushRepoDir, command });
   }
 
   const productionDeploy =
@@ -1638,45 +1712,65 @@ export function evaluateProductionAction({
     if (hardGateBudget.exhausted) return denied(hardGateBudgetDenial("CODEX PRODUCTION GATE"));
     if (advisory) return advisory;
   }
+  // Every commit a push sends needs a Luna (or clean Sol) review on record, or the push is refused
+  // (Mason, 2026-12-09). Checked before the claims below, so a refused push records no claim.
+  const reviewNoticeDeadlineMs = Math.min(clock() + REVIEW_NOTICE_BUDGET_MS, hardGateDeadlineMs);
+  for (const request of reviewNoticeRequests) {
+    const refusal = prePushReviewNotice({ ...request, runGit, clock, deadlineMs: reviewNoticeDeadlineMs });
+    if (refusal) return denied(refusal.trimEnd());
+  }
   // Every push and merge cleared every gate: record the claims; a session that claimed in between still wins.
   for (const { branch: claimBranch, action } of claim ? claimBranches : []) {
     const refusal = claim(claimBranch, action, true);
     if (refusal) return denied(`CODEX PRODUCTION GATE: ${refusal}`);
   }
-  // Every gate has passed, so these advisory lookups cannot starve one; one short shared deadline bounds them.
-  const reviewNoticeDeadlineMs = Math.min(clock() + REVIEW_NOTICE_BUDGET_MS, hardGateDeadlineMs);
-  for (const request of reviewNoticeRequests) {
-    process.stderr.write(prePushReviewNotice({ ...request, runGit, clock, deadlineMs: reviewNoticeDeadlineMs }));
-  }
   return { blocked: false };
 }
 
-// The Codex delivery policy's two pre-push reviews (ship.md): "" when every commit this push sends
-// has both receipts, else a warning per commit. Never blocks; a failure to read the state only warns.
-export function prePushReviewNotice({ segment, repoDir, runGit = defaultRunGit, clock = () => Date.now(), deadlineMs = Infinity }) {
+// The Codex delivery policy's pre-push review (ship.md): "" when every commit this push sends has a
+// Luna or clean Sol receipt, else the refusal. Fails closed: a commit it could not check is refused.
+export function prePushReviewNotice({ segment, repoDir, command = segment, runGit = defaultRunGit, clock = () => Date.now(), deadlineMs = Infinity }) {
   const outOfTime = () => clock() >= deadlineMs;
-  const skipped = "CODEX PUSH WARNING: ran out of time checking the pre-push review receipts; the rest were not checked. The push goes through.\n";
+  const skipped = "CODEX PUSH GATE: ran out of time checking the pre-push review records, so the push is refused. "
+    + "Try again; push one branch at a time if it keeps happening.\n";
+  // Codex App P2 on #3342: config set on the command line (`git -c …`, `--config-env`, GIT_CONFIG_*) can change
+  // which branches a push sends, and the checks below read only saved config. Refused outright: no normal push needs it.
+  const beforePush = segment.slice(0, Math.max(0, segment.search(/\spush(?:\s|$)/)));
+  // Case-sensitive on purpose: `-C <dir>` is not `-c`.
+  if (/[Gg][Ii][Tt](?:\.[Ee][Xx][Ee])?["']?\s(?:.*\s)?(?:-c\s|--config-env)/.test(beforePush) || /\bGIT_CONFIG/i.test(command)) {
+    return "CODEX PUSH GATE: this push sets git config on the command line (-c, --config-env or GIT_CONFIG_*), "
+      + "which can change which branches it sends, so the push is refused. Push without it.\n";
+  }
   try {
     if (outOfTime()) return skipped;
     const dir = receiptDirFor(path.resolve(repoDir, String(runGit(["rev-parse", "--git-common-dir"], repoDir)).trim()));
-    let notice = "";
     for (const ref of pushSourceRefs(segment)) {
-      if (outOfTime()) return notice + skipped;
+      if (outOfTime()) return skipped;
       const head = String(runGit(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], repoDir)).trim();
-      notice += prePushReviewWarning(head, missingPrePushReviews({ dir, head }));
+      const refusal = prePushReviewRefusal(head, missingPrePushReviews({ dir, head }));
+      if (refusal) return refusal;
     }
-    return notice + (outOfTime() ? "" : unnamedRefsNotice(segment, repoDir, runGit));
+    return outOfTime() ? skipped : unnamedRefsNotice(segment, repoDir, runGit);
   } catch (error) {
-    return "CODEX PUSH WARNING: could not check the pre-push review receipts (" + (error?.message || error) + "). The push goes through.\n";
+    return "CODEX PUSH GATE: could not check the pre-push review records (" + (error?.message || error) + "), so the push is refused.\n";
   }
 }
 
 function unnamedRefsNotice(segment, repoDir, runGit) {
   let pushDefault = "";
+  let remoteConfig = "";
   try { pushDefault = String(runGit(["config", "--get", "push.default"], repoDir)); } catch { /* unset */ }
-  if (!pushSendsUnnamedRefs(segment, { pushDefault })) return "";
-  return "CODEX PUSH WARNING: this push can send branches or tags it does not name (--all, --branches, --mirror, "
-    + "--tags, a wildcard, or push.default=matching); their pre-push reviews were not checked. The push goes through.\n";
+  // Codex App P2s on #3342: a remote's saved push mapping (when no branch is named) or mirror mode (always)
+  // decides what is sent, not the named refs. Read for every remote, so any of them refuses (fail closed).
+  try { remoteConfig = String(runGit(["config", "--get-regexp", "^remote\\..*\\.(push|mirror)$"], repoDir)); } catch { /* none */ }
+  const mirror = /^remote\..*\.mirror\s+(?!false\s*$)\S/im.test(remoteConfig);
+  const remotePushMapping = /^remote\..*\.push\s/im.test(remoteConfig);
+  if (!mirror && !pushSendsUnnamedRefs(segment, { pushDefault, remotePushMapping })) return "";
+  return "CODEX PUSH GATE: this push can send branches or tags it does not name (--all, --branches, --mirror, "
+    + "--tags, a wildcard, push.default=matching, a remote set to mirror, or a remote.<name>.push mapping when "
+    + "no branch is named), "
+    + "so their reviews cannot be checked and the push is refused. "
+    + "Push each branch by name.\n";
 }
 
 function writeDenial(reason) {

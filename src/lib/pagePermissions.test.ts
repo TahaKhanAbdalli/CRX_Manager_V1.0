@@ -10,8 +10,10 @@ import {
   getPageKeyFromPath,
   hasPageAccess,
   getPagesForRole,
+  getSwitchablePagesForRole,
   getCategories,
   isExemptRoute,
+  normalizeDeniedPages,
 } from './pagePermissions';
 import { APP_PAGES, type AppPage } from '../appPages';
 
@@ -140,6 +142,11 @@ describe('hasPageAccess', () => {
     expect(hasPageAccess('sales_rep', ['receiving-hub'], 'receiving')).toBe(false);
   });
 
+  it('preserves both legacy Prepayments denials', () => {
+    expect(hasPageAccess('office', ['prepayments'], 'prepay')).toBe(false);
+    expect(hasPageAccess('office', ['prepay-workspace'], 'prepay')).toBe(false);
+  });
+
   it('admin ignores deny list', () => {
     expect(hasPageAccess('admin', ['quotes', 'orders'], 'quotes')).toBe(true);
   });
@@ -147,6 +154,15 @@ describe('hasPageAccess', () => {
   it('denies unknown page keys (fail-closed)', () => {
     expect(hasPageAccess('sales_rep', [], 'unknown-page')).toBe(false);
     expect(hasPageAccess('driver', [], 'nonexistent')).toBe(false);
+  });
+});
+
+describe('normalizeDeniedPages', () => {
+  it('collapses old and current keys for the same page and keeps unfamiliar restrictions', () => {
+    expect(normalizeDeniedPages([
+      'receiving-hub', 'receiving', 'prepayments', 'prepay-workspace', 'prepay',
+      'integrity-report', 'integrity-cleanup', 'integrity', 'retired-example-page',
+    ])).toEqual(['receiving', 'prepay', 'integrity', 'retired-example-page']);
   });
 });
 
@@ -330,6 +346,17 @@ describe('office role (M8)', () => {
   it('still honours a page Mason denies the office user', () => {
     expect(hasPageAccess('office', [], 'ar-aging')).toBe(true);
     expect(hasPageAccess('office', ['ar-aging'], 'ar-aging')).toBe(false);
+  });
+
+  it('always keeps Customers, so Office can view contact details and log calls (Mason, 2026-12-10)', () => {
+    expect(hasPageAccess('office', ['customers'], 'customers')).toBe(true);
+    expect(hasPageAccess('office', ['customers', 'ar-aging'], 'ar-aging')).toBe(false);
+    expect(getPagesForRole('office').map((p) => p.key)).toContain('customers');
+    expect(getSwitchablePagesForRole('office').map((p) => p.key)).not.toContain('customers');
+    // Other roles keep the Customers switch.
+    expect(hasPageAccess('sales_rep', ['customers'], 'customers')).toBe(false);
+    expect(getSwitchablePagesForRole('sales_rep').map((p) => p.key)).toContain('customers');
+    expect(hasPageAccess('driver', [], 'customers')).toBe(false);
   });
 
   it('keeps Schedule Delivery for admins and reps only', () => {

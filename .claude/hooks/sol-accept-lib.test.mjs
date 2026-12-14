@@ -14,6 +14,7 @@ import { carriedSolProof, proofValid } from "./codex-push-lib.mjs";
 import {
   assertReplyAlone,
   assertSkipShown,
+  assertApprovalShown,
   buildApprovalPayload,
   ownerApprovalSummary,
   recordReplyApproval,
@@ -397,7 +398,7 @@ assert.match(skipSelection({ numbers: [1, 1] }, shownF).problem, /twice/, "selec
   { const v = verifySolSkip({ approval: receipts[0], record: rec3, checkReply: assertReplyAlone, checkShown: assertSkipShown }); assert.equal(v.ok, true, `verify: the receipt holds (${v.reason})`); }
   assert.match(verifySolSkip({ approval: receipts[0], record: rec3, checkReply: assertReplyAlone }).reason, /was not checked/, "verify: what he was shown must be checked");
   assert.match(verifySolSkip({ approval: { ...receipts[0], replyMark: skipMarkFor("Another request's summary", "skip 3")() }, record: rec3, checkShown: assertSkipShown }).reason,
-    /not this request's summary/, "verify: a skip sent for another request never counts");
+    /this request's summary/, "verify: a skip sent for another request never counts");
   assert.match(verifySolSkip({ approval: { ...receipts[0], selected: [1, 3] }, record: rec3 }).reason, /does not match/, "verify: an edited selection is refused");
   assert.match(verifySolSkip({ approval: { ...receipts[0], reply: "skip" }, record: rec3 }).reason, /does not match/, "verify: the reply must give the same selection");
   assert.match(verifySolSkip({ approval: receipts[0], record: { ...rec3, timestamp: iso(NOW - 1000) } }).reason, /earlier Sol run/, "verify: a re-run of Sol voids it");
@@ -481,6 +482,39 @@ assert.match(skipSelection({ numbers: [1, 1] }, shownF).problem, /twice/, "selec
     assert.equal(v.reason, SKIP_REASON, "verify: the log gets the fixed sentence, never free text");
     assert.match(verifySolSkip({ approval: { ...rc, reply: "skip 3\nexcept 3", replyMark: { ...rc.replyMark, words: "skip 3\nexcept 3" } }, record: rec3 }).reason, /does not hold/,
       "verify: a receipt whose reply has a second line never holds");
+  }
+  // Mason, 2026-12-08 ("Yes, do 1"; #2835, #3169, #3242): he asks about the request, the agent
+  // answers, and his `skip` still counts. Three messages back, or a last message that is a tool call, does not.
+  {
+    const r7 = skipReq([3]);
+    const summary7 = r7.payload.summary.join("\n");
+    const txs = (...entries) => writeFileSync(transcript, `${entries.map(line).join("\n")}\n`);
+    const agent = (text) => ({ type: "assistant", message: { id: `m${codeSeq++}`, role: "assistant", content: [{ type: "text", text }] } });
+    const mason = (text) => ({ type: "user", message: { role: "user", content: text } });
+    const toolCall = (id) => ({ type: "assistant", message: { id: `m${codeSeq++}`, role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input: {} }] } });
+    const toolResult = (id) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
+    txs(mason("fix it"), agent(summary7), mason("why?"), agent("Because."), mason("really?"), agent("Yes."));
+    assert.match(hook("skip"), /NOT SKIPPED/, "hook: a request three messages back does not count");
+    txs(mason("fix it"), agent(summary7), mason("why?"), toolCall("t1"));
+    assert.match(hook("skip"), /NOT SKIPPED/, "hook: a last message that is a tool call leaves nothing shown");
+    txs(mason("fix it"), agent(summary7), mason("check the deployment"), agent("The deployment is still running."));
+    assert.match(hook("skip"), /NOT SKIPPED/, "hook: an answer that is not about the skip does not revive the request (Terra HIGH)");
+    txs(mason("fix it"), agent(summary7), mason("check the deployment"), agent("You can skip the deployment for now."));
+    assert.match(hook("skip"), /NOT SKIPPED/, "hook: an answer that says skip about something else does not revive it (Terra HIGH round 2)");
+    txs(mason("fix it"), agent(summary7), mason("should we fix these?"), agent("No. Reply skip. (Reference 999999.)"));
+    assert.match(hook("skip"), /NOT SKIPPED/, "hook: an answer naming another request's reference does not count");
+    txs(mason("fix it"), agent(summary7), mason("should we fix these?"), toolCall("t2"), toolResult("t2"), agent(`No: all known. Reply skip to leave them. (Reference ${r7.code}.)`));
+    const out7 = hook("skip");
+    assert.match(out7, /SOL FINDINGS SKIPPED — Mason skipped finding\(s\) 3 of 3/, `hook: the request one answer back counts (${out7})`);
+    writeFileSync(transcript, `${line(mason("skip"))}\n`, { flag: "a" });
+    const rc7 = readSkipReceipts(stateDir, H3).find((r) => JSON.parse(r.payload).code === r7.code);
+    assert.ok(rc7, "hook: a receipt was written");
+    assert.doesNotThrow(() => assertSkipShown(rc7.replyMark, JSON.parse(rc7.payload)), "proof: the request one answer back still counts");
+    assert.throws(() => assertApprovalShown(rc7.replyMark, JSON.parse(rc7.payload)), /last message/,
+      "proof: the migration approval check stays last-message-only (Codex P2, #3326)");
+    const far = Buffer.byteLength(`${[mason("fix it"), agent(summary7), mason("a"), agent("b"), mason("c"), agent("d")].map(line).join("\n")}\n`);
+    txs(mason("fix it"), agent(summary7), mason("a"), agent("b"), mason("c"), agent("d"), mason("skip"));
+    assert.throws(() => assertSkipShown({ ...rc7.replyMark, from: far }, JSON.parse(rc7.payload)), /last two/, "proof: three messages back does not count");
   }
   // A skip request still waiting must not swallow a plain `yes` to the migration request he
   // was just shown (Codex P2, #2199).

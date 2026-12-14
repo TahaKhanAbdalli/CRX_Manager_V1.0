@@ -28,6 +28,10 @@ DECLARE
   v_count jsonb;
   v_pre jsonb;
   v_pre2 jsonb;
+  v_office_targets jsonb;
+  v_cost_a numeric;
+  v_cost_b numeric;
+  v_detail text;
   v_done jsonb;
   v_again jsonb;
   v_n bigint;
@@ -253,6 +257,46 @@ BEGIN
      OR (v_pre2->>'quantity')::numeric IS DISTINCT FROM 40 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: office preview %', v_pre2;
   END IF;
+
+  -- Cost-only changes must not alter anything Office sees, including the hash and stale-preview detail.
+  v_office_targets := public.preview_product_stock_split(v_a);
+  RESET ROLE;
+  SELECT current_cost INTO v_cost_a FROM public.products WHERE id = v_a;
+  SELECT current_cost INTO v_cost_b FROM public.products WHERE id = v_b;
+  ALTER TABLE public.products DISABLE TRIGGER USER;
+  UPDATE public.products SET current_cost = 1.23 WHERE id = v_a;
+  UPDATE public.products SET current_cost = 4.56 WHERE id = v_b;
+  ALTER TABLE public.products ENABLE TRIGGER USER;
+  SET LOCAL ROLE authenticated;
+  IF public.preview_product_stock_split(v_a) IS DISTINCT FROM v_office_targets
+     OR public.preview_product_stock_split(v_a, v_b, 16) IS DISTINCT FROM v_pre2 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: office preview changed with cost';
+  END IF;
+  BEGIN
+    PERFORM public.split_product_stock(v_a, v_b, 16, NULL, 'stale preview test',
+      jsonb_build_object('preview_hash', 'wrong'), v_tag || '-stale-cost');
+    RAISE EXCEPTION 'SMOKE_FAIL: stale preview not refused';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'STOCK_SPLIT_PREVIEW_CHANGED%' THEN RAISE; END IF;
+    GET STACKED DIAGNOSTICS v_detail = PG_EXCEPTION_DETAIL;
+    IF v_detail::jsonb IS DISTINCT FROM v_pre2 THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: stale preview detail differs from office preview';
+    END IF;
+  END;
+  PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  IF (public.preview_product_stock_split(v_a, v_b, 16)->>'source_cost_cents')::numeric IS DISTINCT FROM 123
+     OR (public.preview_product_stock_split(v_a, v_b, 16)->>'target_cost_cents')::numeric IS DISTINCT FROM 456 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: admin preview did not reflect changed cost';
+  END IF;
+  RESET ROLE;
+  ALTER TABLE public.products DISABLE TRIGGER USER;
+  UPDATE public.products SET current_cost = v_cost_a WHERE id = v_a;
+  UPDATE public.products SET current_cost = v_cost_b WHERE id = v_b;
+  ALTER TABLE public.products ENABLE TRIGGER USER;
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', v_office::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_office, 'role', 'authenticated')::text, true);
 
   -- 20270416120000: Products turned off for Office in Page Access refuses preview and split; turned back on, allowed.
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);

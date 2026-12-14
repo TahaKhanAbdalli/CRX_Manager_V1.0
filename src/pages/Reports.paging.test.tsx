@@ -32,6 +32,8 @@ const H = vi.hoisted(() => ({
   exportToCSV: vi.fn(),
   // Every report-function call's name and arguments, in order.
   rpcCalls: [] as { name: string; args: Record<string, unknown> | undefined }[],
+  // A source whose reads wait until the gate opens, like a slow request.
+  hold: null as { source: string; gate: Promise<void> } | null,
 }));
 
 const SERVER_ROW_CAP = 1000;
@@ -42,7 +44,7 @@ function serverRead(source: string, all: () => Row[]): Record<string, unknown> {
   let range: [number, number] | null = null;
   const b: Record<string, unknown> = {};
   const self = () => b;
-  for (const m of ['eq', 'neq', 'limit', 'not', 'is', 'gte', 'lte']) b[m] = self;
+  for (const m of ['eq', 'neq', 'limit', 'not', 'is', 'gte', 'lte', 'abortSignal']) b[m] = self;
   const sorted: string[] = [];
   H.orders[source] = sorted;
   b.order = (column: string) => { sorted.push(column); return b; };
@@ -62,7 +64,7 @@ function serverRead(source: string, all: () => Row[]): Record<string, unknown> {
     return { data: rows.slice(from, to + 1).slice(0, SERVER_ROW_CAP), error: null, count: countRequested ? rows.length : null };
   };
   b.then = (onFulfilled: (v: unknown) => unknown, onRejected?: (e: unknown) => unknown) =>
-    Promise.resolve().then(settle).then(onFulfilled, onRejected);
+    Promise.resolve(H.hold?.source === source ? H.hold.gate : undefined).then(settle).then(onFulfilled, onRejected);
   return b;
 }
 
@@ -89,6 +91,13 @@ vi.mock('../contexts/AuthContext', () => ({ useAuth: () => H.auth }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
+// M15's kit DatePicker takes no typed keystrokes in jsdom; a plain field stands in (real-picker wiring:
+// src/components/reports/ChemicalSaleHistory.controls.test.tsx).
+vi.mock('../components/ui/DatePicker', () => ({
+  default: ({ 'aria-label': name, value, onChange }: { 'aria-label': string; value: string | null; onChange: (v: string | null) => void }) => (
+    <input aria-label={name} value={value ?? ''} onChange={(e) => onChange(e.target.value || null)} />
+  ),
+}));
 vi.mock('../lib/csvExport', () => ({
   exportToCSV: H.exportToCSV,
   fmtCSV: vi.fn(),
@@ -97,6 +106,12 @@ vi.mock('../lib/csvExport', () => ({
 vi.mock('../lib/yearEndSummaryPdf', () => ({ downloadYearEndSummaryPdf: vi.fn(), downloadBatchYearEndSummaries: vi.fn() }));
 vi.mock('../components/reports/LogbookReport', () => ({ default: () => <div>Logbook</div> }));
 vi.mock('../components/reports/YearEndSummaryDialog', () => ({ default: () => null }));
+// M15: the Purchases view's product picker picks one product on click.
+vi.mock('../components/products/ProductSearchPicker', () => ({
+  default: ({ onSelect }: { onSelect: (p: { id: string; product_name: string }) => void }) => (
+    <button type="button" onClick={() => onSelect({ id: 'gly', product_name: 'Glyphosate' })}>pick product</button>),
+}))
+;
 // Drawing thousands of real table rows is slow; each table only reports the rows it was given.
 vi.mock('../components/ui/DataTable', () => ({
   default: ({ data, emptyTitle }: { data: unknown[]; emptyTitle?: string }) => (
@@ -121,6 +136,7 @@ beforeEach(() => {
   H.auth.role = 'admin';
   H.auth.profile = { id: 'admin-1', role: 'admin' };
   H.failPage = null;
+  H.hold = null;
   H.reads = [];
   H.orders = {};
   H.tables = {};
@@ -226,6 +242,38 @@ describe('Reports past the 1,000-row server cap', () => {
     expect(H.toast).toHaveBeenCalledWith('error', 'Failed to load stale costs.');
   });
 
+  it('lists every active product priced at or below a 1% margin, across pages (#2599)', async () => {
+    H.tables.products = many((i) => ({
+      id: `product-${String(i).padStart(4, '0')}`,
+      product_name: `Product ${String(i).padStart(4, '0')}`,
+      sku: null, category: null, vendor: 'Wells', is_active: true,
+      // Every 100th product has tier 1 at $10.10 on a $10.00 cost (0.99%); the rest are at $11.00.
+      tier1_price: i % 100 === 0 ? 10.1 : 11, tier2_price: 11, tier3_price: 11,
+    }));
+    for (let i = 0; i < TOTAL; i++) H.costFields[`product-${String(i).padStart(4, '0')}`] = { current_cost: 10 };
+    // The last one is below cost on tier 3, and on the second page.
+    H.tables.products[TOTAL - 1].tier3_price = 9;
+    await openTab('Operational', 'Near-Cost Prices');
+
+    const table = screen.getByTestId('rows:No near-cost prices');
+    await waitFor(() => expect(table).toHaveTextContent(String(TOTAL / 100 + 1)));
+    fireEvent.click(screen.getByRole('button', { name: /Export CSV/ }));
+    const exported = H.exportToCSV.mock.calls[0][0] as Row[];
+    expect(exported).toHaveLength(TOTAL / 100 + 1);
+    // Worst first.
+    expect(exported[0]).toMatchObject({ id: `product-${TOTAL - 1}`, near_cost_tiers: '3', lowest_margin_bp: -1111 });
+    expect(H.exportToCSV.mock.calls[0][2]).toBe('near_cost_prices');
+  });
+
+  it('fails the near-cost report when the cost read misses a product', async () => {
+    H.tables.products = [{ id: 'p-1', product_name: 'P', is_active: true, tier1_price: 1, tier2_price: 1, tier3_price: 1 }];
+    await openTab('Operational', 'Near-Cost Prices');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded completely');
+    expect(screen.queryByTestId('rows:No near-cost prices')).not.toBeInTheDocument();
+    expect(H.toast).toHaveBeenCalledWith('error', 'Failed to load near-cost prices.');
+  });
+
   it('keeps the stale-cost tab from a sales rep', async () => {
     H.auth.role = 'sales_rep';
     H.auth.profile = { id: 'rep-1', role: 'sales_rep' };
@@ -233,6 +281,7 @@ describe('Reports past the 1,000-row server cap', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Operational' }));
     await screen.findByRole('button', { name: 'Chemical History' });
     expect(screen.queryByRole('button', { name: 'Stale Costs' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Near-Cost Prices' })).not.toBeInTheDocument();
     expect(H.reads).not.toContain('products');
   });
 
@@ -372,5 +421,102 @@ describe('Customer Balance with a customer that cannot be shown as of the date',
     expect(await screen.findByRole('alert')).toHaveTextContent('2 customers cannot be shown as of this date');
     expect(screen.getByTestId('rows:No balances can be shown for this date')).toHaveTextContent('0');
     expect(screen.queryByTestId('rows:No outstanding balances')).not.toBeInTheDocument();
+  });
+
+  // M15: Chemical History opens on Sales (the billed report); Purchases is today's report, purchase rows only.
+  it('starts the Sales report over, with no earlier rows, when a different user signs in on the same screen', async () => {
+    H.auth.role = 'sales_rep';
+    H.auth.profile = { id: 'rep-1', role: 'sales_rep' };
+    H.functions.get_chemical_sale_history = [
+      { invoice_date: '2026-11-12', invoice_id: 'inv-a', invoice_number: 'INV-0101', invoice_item_id: 'l1', line_order: 0, customer_id: 'c1', customer_name: 'Rep One Farm',
+        account_number: '1', product_id: 'gly', product_name: 'Glyphosate', epa_registration: null, manufacturer: null, vendor: null, category: null, is_rup: false, crop: null,
+        acres: null, quantity: 1, unit: 'gal', unit_price_cents: 100, total_cents: 100, unit_cost_cents: null, total_cost_cents: null, margin_pct: null, split_group_id: null, split_pct: null },
+    ];
+    const view = render(<MemoryRouter><Reports /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Operational' }));
+    await screen.findByRole('button', { name: 'Sales', pressed: true });
+    fireEvent.change(screen.getByLabelText('Start Date'), { target: { value: '2026-11-01' } });
+    fireEvent.change(screen.getByLabelText('End Date'), { target: { value: '2026-11-30' } });
+    const calls = () => H.rpcCalls.filter((c) => c.name === 'get_chemical_sale_history').length;
+    const shownRows = () => screen.getByTestId('rows:No billed chemical sales match these filters');
+    await waitFor(() => expect(shownRows()).toHaveTextContent('1'));
+    expect(JSON.parse(shownRows().getAttribute('data-last') ?? 'null')).toMatchObject({ customer_name: 'Rep One Farm' });
+    const before = calls();
+    let open = () => {};
+    H.hold = { source: 'get_chemical_sale_history', gate: new Promise<void>((r) => { open = r; }) };
+    H.functions.get_chemical_sale_history = [{ ...H.functions.get_chemical_sale_history[0], invoice_item_id: 'l2', customer_name: 'Rep Two Farm' }];
+    H.auth.profile = { id: 'rep-2', role: 'sales_rep' };
+    view.rerender(<MemoryRouter><Reports /></MemoryRouter>);
+    await waitFor(() => expect(calls()).toBe(before + 1));
+    // While the second rep's read is pending, nothing of the first rep's stays on screen.
+    expect(shownRows()).toHaveTextContent('0');
+    open();
+    await waitFor(() => expect(JSON.parse(shownRows().getAttribute('data-last') ?? 'null')).toMatchObject({ customer_name: 'Rep Two Farm' }));
+  });
+
+  it('opens the Sales report on This Season, not an empty "Pick a start and end date", when both dates are blank', async () => {
+    H.auth.role = 'sales_rep';
+    H.auth.profile = { id: 'rep-1', role: 'sales_rep' };
+    H.functions.get_chemical_sale_history = [];
+    render(<MemoryRouter><Reports /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Operational' }));
+    await screen.findByRole('button', { name: 'Sales', pressed: true });
+    await waitFor(() => expect(screen.getByLabelText('Start Date')).not.toHaveValue(''));
+    const start = (screen.getByLabelText('Start Date') as HTMLInputElement).value;
+    const end = (screen.getByLabelText('End Date') as HTMLInputElement).value;
+    expect(end).not.toBe('');
+    await waitFor(() => expect(H.rpcCalls.filter((c) => c.name === 'get_chemical_sale_history').map((c) => [c.args?.p_start_date, c.args?.p_end_date])).toContainEqual([start, end]));
+    expect(screen.queryByText('Pick a start and end date')).toBeNull();
+  });
+
+  it('keeps Purchases Export off while a new range loads, so it never exports the last range', async () => {
+    H.auth.role = 'sales_rep';
+    H.auth.profile = { id: 'rep-1', role: 'sales_rep' };
+    H.functions.get_chemical_history = [
+      { transaction_date: '2026-11-05', transaction_type: 'Purchase', reference_number: 'PO-1', customer_name: 'Nutrien Ag', quantity: 120, unit: 'gal', unit_price: null, total_amount: null, notes: null },
+    ];
+    render(<MemoryRouter><Reports /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Operational' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Purchases', pressed: false }));
+    fireEvent.change(screen.getByLabelText('Start Date'), { target: { value: '2026-11-01' } });
+    fireEvent.change(screen.getByLabelText('End Date'), { target: { value: '2026-11-30' } });
+    fireEvent.click(screen.getByRole('button', { name: 'pick product' }));
+    await waitFor(() => expect(screen.getByTestId('rows:No purchases in this range')).toHaveTextContent('1'));
+    const exportButton = () => screen.getByRole('button', { name: /Export CSV/ });
+    await waitFor(() => expect(exportButton()).toBeEnabled());
+
+    let open = () => {};
+    H.hold = { source: 'get_chemical_history', gate: new Promise<void>((r) => { open = r; }) };
+    fireEvent.change(screen.getByLabelText('End Date'), { target: { value: '2026-12-31' } });
+    await waitFor(() => expect(H.rpcCalls.filter((c) => c.name === 'get_chemical_history').at(-1)?.args).toMatchObject({ p_end_date: '2026-12-31' }));
+    expect(exportButton()).toBeDisabled();
+    open();
+    H.hold = null;
+    await waitFor(() => expect(exportButton()).toBeEnabled());
+  });
+
+  it('opens Chemical History on Sales and shows only purchase rows under Purchases', async () => {
+    H.auth.role = 'sales_rep';
+    H.auth.profile = { id: 'rep-1', role: 'sales_rep' };
+    H.functions.get_chemical_history = [
+      { transaction_date: '2026-11-05', transaction_type: 'Purchase', reference_number: 'PO-1', customer_name: 'Nutrien Ag', quantity: 120, unit: 'gal', unit_price: null, total_amount: null, notes: null },
+      { transaction_date: '2026-11-06', transaction_type: 'Sale', reference_number: 'ORD-1', customer_name: 'Farm', quantity: 2, unit: 'gal', unit_price: 20, total_amount: 40, notes: null },
+    ];
+    render(<MemoryRouter><Reports /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Operational' }));
+    // A two-button switch (aria-pressed), not a tablist: no arrow-key tab semantics to promise.
+    expect(await screen.findByRole('button', { name: 'Sales', pressed: true })).toBeInTheDocument();
+    expect(screen.getByText(/from billed \(posted, overdue or paid\) chemical-sale invoices by invoice date/)).toBeInTheDocument();
+    expect(H.rpcCalls.map((c) => c.name)).not.toContain('get_chemical_history');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Purchases', pressed: false }));
+    expect(await screen.findByTestId('rows:Pick a product to see its purchases')).toHaveTextContent('0');
+    fireEvent.change(screen.getByLabelText('Start Date'), { target: { value: '2026-11-01' } });
+    fireEvent.change(screen.getByLabelText('End Date'), { target: { value: '2026-11-30' } });
+    fireEvent.click(screen.getByRole('button', { name: 'pick product' }));
+    const rows = await screen.findByTestId('rows:No purchases in this range');
+    await waitFor(() => expect(rows).toHaveTextContent('1'));
+    expect(JSON.parse(rows.getAttribute('data-last') ?? 'null')).toMatchObject({ transaction_type: 'Purchase', reference_number: 'PO-1' });
+    expect(H.rpcCalls.find((c) => c.name === 'get_chemical_history')?.args).toMatchObject({ p_product_id: 'gly' });
   });
 });

@@ -9,45 +9,31 @@ import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
+import { isDefinitiveRpcRejection } from '../lib/idempotency';
 import {
   parsePurchaseOrderUnitCostDollars,
   purchaseOrderCentsToDollars,
   purchaseOrderLineTotalCents,
   purchaseOrderUnitCostCents,
 } from '../lib/purchaseOrderMoney';
-import { MONEY_PRECISION_MESSAGE } from '../lib/parseCents';
 import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { supabase, assertRpcResult } from '../lib/db';
 import { runCriticalAction } from '../lib/criticalAction';
 import { formatUSD as fmt } from '../lib/money';
-import type { Product } from '../types';
+import type { POItemDraft, Product } from '../types';
 import { Sentry } from '../lib/sentry';
 import { ProductOptionDetails, type ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
 import { ProductSearchResultRow } from '../components/products/ProductSearchResultRow';
 import { PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
-import { costForVendor, fetchPreferredVendorCost, type CostSuggestion } from '../lib/poVendorSuggestion';
+import { costForVendor, fetchPreferredVendorCost } from '../lib/poVendorSuggestion';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
+import { purchaseOrderDraftIdentity, reviewPurchaseOrderCosts, validatePurchaseOrderItems } from '../lib/purchaseOrderDraft';
+import { receiptUnitWarning } from '../lib/usableReceiving';
 
 type PickerProduct = Product & ProductOptionPresentationModel;
 
-interface POItemDraft {
-  key: string;
-  product_id: string;
-  quantity_ordered: number;
-  unit_cost: string;
-  unit_size: string;
-  /** True once unit_cost came from an admin's costed catalog or an admin's typing. */
-  costFromAdmin?: boolean;
-  /** The user typed this line's unit cost, so no suggestion replaces it. */
-  costEdited?: boolean;
-  // The preferred vendor's last cost, applied while the PO is for that vendor.
-  suggestion?: CostSuggestion;
-}
-
 let keyCounter = 0;
-function nextKey() {
-  return `poi_${++keyCounter}`;
-}
+const nextKey = () => `poi_${++keyCounter}`;
 
 export default function NewPurchaseOrder() {
   const navigate = useNavigate();
@@ -65,11 +51,14 @@ export default function NewPurchaseOrder() {
   const [expectedDate, setExpectedDate] = useState('');
   const [notes, setNotes] = useState('');
   const [items, setItems] = useState<POItemDraft[]>([
-    { key: nextKey(), product_id: '', quantity_ordered: 0, unit_cost: '', unit_size: '' },
+    { key: nextKey(), product_id: '', quantity_ordered: '', unit_cost: '', unit_size: '' },
   ]);
   const [products, setProducts] = useState<PickerProduct[]>([]);
   const [vendors, setVendors] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+  const fieldsRef = useRef<HTMLFieldSetElement>(null);
+  const saveInProgress = useRef<Promise<unknown> | null>(null);
+  const pendingWrite = useRef(false);
   const [savedPoId, setSavedPoId] = useState<string | null>(null);
   const [savedPoNumber, setSavedPoNumber] = useState<string | null>(null);
   const [productSearchOpen, setProductSearchOpen] = useState<string | null>(null);
@@ -89,19 +78,7 @@ export default function NewPurchaseOrder() {
   const saveIdem = useIdempotencyKey('save_purchase_order', profile?.id || '');
   const submitIdem = useIdempotencyKey('submit_purchase_order', profile?.id || '');
 
-  // Codex P2 fix (PR #59, 2026-05-16): reset saveIdem when PO intent changes.
-  // Page stays mounted after failed/lost-response submit; without reset,
-  // editing vendor/items and resubmitting would replay the cached po_id.
-  // Hash MUST cover every submitted field (vendor/date/notes/items + po_id
-  // for retry-on-existing-PO). Codex 2026-05-16 follow-up enforcement.
-  const poIntentHash = [
-    vendor, expectedDate, notes, savedPoId || '',
-    items
-      // The parsed cost, so a format-only edit (12.5 -> 12.50) keeps the retry key of a lost-response save.
-      .map((i) => `${i.product_id}:${i.quantity_ordered}:${parsePurchaseOrderUnitCostDollars(i.unit_cost) ?? i.unit_cost}:${i.unit_size || ''}`)
-      .sort()
-      .join(','),
-  ].join('|');
+  const poIntentHash = purchaseOrderDraftIdentity(vendor, expectedDate, notes, savedPoId, items);
   useEffect(() => {
     saveIdem.resetKey();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -167,6 +144,10 @@ export default function NewPurchaseOrder() {
     const catalog = product.current_cost || 0;
     const suggestion = await fetchPreferredVendorCost(product.id);
     if (!suggestion) return;
+    // Applying a new cost while the saved snapshot is in flight can leave it marked clean.
+    await saveInProgress.current;
+    // A lost reply must retry the reviewed costs, even if a suggestion arrived while saving.
+    if (pendingWrite.current) return;
     const unitCost = costForVendor(suggestion, vendorRef.current, catalog); // the vendor on the form now, not at selection
     setItems((prev) => prev.map((i) => (i.key === itemKey && i.product_id === product.id && !i.costEdited && Number(i.unit_cost) === catalog
       ? { ...i, suggestion, unit_cost: String(unitCost || ''), ...(unitCost !== catalog ? { costFromAdmin: true } : {}) } : i)));
@@ -183,7 +164,7 @@ export default function NewPurchaseOrder() {
     if (!prod) return;
     preselectApplied.current = true;
     setItems((prev) => prev.map((i, idx) => (idx === 0
-      ? { ...i, product_id: prod.id, unit_cost: String(prod.current_cost || ''), unit_size: prod.unit_size || '', costFromAdmin: isAdmin } : i)));
+      ? { ...i, product_id: prod.id, unit_cost: String(prod.current_cost || ''), unit_size: prod.inventory_unit?.trim() || prod.unit_size || '', costFromAdmin: isAdmin } : i)));
     if (prod.vendor && !vendorRef.current) setVendor(vendorRef.current = prod.vendor);
     if (isAdmin) void suggestPreferredVendorCost(firstItemKey, prod);
   }, [products, preselectProductId, isAdmin, firstItemKey, suggestPreferredVendorCost]);
@@ -194,7 +175,7 @@ export default function NewPurchaseOrder() {
   const addItem = () => {
     editItems((prev) => [
       ...prev,
-      { key: nextKey(), product_id: '', quantity_ordered: 0, unit_cost: '', unit_size: '' },
+      { key: nextKey(), product_id: '', quantity_ordered: '', unit_cost: '', unit_size: '' },
     ]);
   };
 
@@ -218,7 +199,7 @@ export default function NewPurchaseOrder() {
               ...i,
               product_id: product.id,
               unit_cost: String(product.current_cost || ''),
-              unit_size: product.unit_size || '',
+              unit_size: product.inventory_unit?.trim() || product.unit_size || '',
               costFromAdmin: isAdmin,
               costEdited: false, suggestion: undefined,
             }
@@ -239,12 +220,13 @@ export default function NewPurchaseOrder() {
   };
 
   const totalCostCents = items.reduce(
-    (sum, i) => sum + purchaseOrderLineTotalCents(i.quantity_ordered, parsePurchaseOrderUnitCostDollars(i.unit_cost) ?? 0),
+    (sum, i) => sum + purchaseOrderLineTotalCents(Number(i.quantity_ordered), parsePurchaseOrderUnitCostDollars(i.unit_cost) ?? 0),
     0,
   );
   const totalCost = purchaseOrderCentsToDollars(totalCostCents);
 
   const handleSave = async (submitStatus: 'draft' | 'submitted') => {
+    if (saveInProgress.current) return;
     if (productsLoadFailed) {
       toast('error', 'Products could not be loaded. Use Retry before saving this purchase order.');
       return;
@@ -253,39 +235,30 @@ export default function NewPurchaseOrder() {
       toast('error', 'Please enter a vendor name');
       return;
     }
-    const validItems = items.filter((i) => i.product_id && i.quantity_ordered > 0);
+    const validation = validatePurchaseOrderItems(items, products, fieldsRef.current?.querySelectorAll('input[type="number"]'));
+    if ('error' in validation) {
+      toast('error', validation.error);
+      return;
+    }
+    const { validItems } = validation;
     if (validItems.length === 0) {
       toast('error', 'Add at least one item with a product and quantity');
       return;
     }
 
-    // A line still holding a pre-promotion placeholder waits for the costed catalog.
-    if (isAdmin && validItems.some((i) => !i.costFromAdmin)) {
-      toast('error', 'Unit costs are still loading. Check each unit cost, then save again.');
+    const costs = isAdmin ? reviewPurchaseOrderCosts(validItems, items, products) : {};
+    if (costs.error) {
+      toast('error', costs.error);
       return;
     }
-
-    const invalidCost = isAdmin && validItems.find((item) => parsePurchaseOrderUnitCostDollars(item.unit_cost) === null);
-    if (invalidCost) {
-      const productName = products.find((p) => p.id === invalidCost.product_id)?.product_name;
-      const line = productName ? `"${productName}"` : `line ${items.indexOf(invalidCost) + 1}`;
-      toast('error', invalidCost.unit_cost.trim() === '' ? `Enter a unit cost for ${line} (type 0 if it is free).` : `Check the unit cost for ${line}: it must be a dollar amount of zero or more. ${MONEY_PRECISION_MESSAGE}`);
-      return;
-    }
-
-    // Warn about items with zero cost (an admin enters cost; a rep's lines start without it)
-    const zeroCostItems = validItems.filter((i) => Number(i.unit_cost) === 0);
-    if (isAdmin && zeroCostItems.length > 0) {
-      const prod = products.find((p) => p.id === zeroCostItems[0].product_id);
-      toast('warning', `"${prod?.product_name || 'An item'}" has $0 unit cost — verify this is intentional`);
-    }
+    if (costs.warning) toast('warning', costs.warning);
 
     if (!profile) {
       toast('error', 'Please wait for profile to load');
       return;
     }
 
-    await runCriticalAction({
+    const write = runCriticalAction({
       action: async () => {
         let poId = savedPoId;
         const isFirstSave = !poId;
@@ -315,7 +288,7 @@ export default function NewPurchaseOrder() {
             const line = {
               product_id: i.product_id,
               product_name: products.find((p) => p.id === i.product_id)?.product_name || null,
-              quantity_ordered: i.quantity_ordered,
+              quantity_ordered: Number(i.quantity_ordered),
               unit_size: i.unit_size || null,
               quantity_received: 0,
             };
@@ -329,6 +302,7 @@ export default function NewPurchaseOrder() {
             };
           });
 
+          pendingWrite.current = true;
           const { data, error } = await supabase.rpc('save_purchase_order', {
             // Postgres uses NULL to select the create path; generated RPC types
             // cannot express nullability for a uuid parameter without a default.
@@ -339,13 +313,17 @@ export default function NewPurchaseOrder() {
             p_idempotency_key: idemKey,
           });
 
-          if (error) throw error;
+          if (error) {
+            pendingWrite.current = !isDefinitiveRpcRejection(error);
+            throw error;
+          }
 
           const result = assertRpcResult<{ po_id: string; po_number?: string }>(data, 'save_purchase_order');
           poId = result.po_id;
           if (!poId) throw new Error('Purchase order save did not return an ID');
           if (!result.po_number) throw new Error('Purchase order save did not return its allocated number');
           poNumber = result.po_number;
+          pendingWrite.current = false;
           saveIdem.resetKey();
 
           if (isFirstSave) {
@@ -362,13 +340,18 @@ export default function NewPurchaseOrder() {
 
         if (submitStatus === 'submitted') {
           const submitKey = submitIdem.getKey();
+          pendingWrite.current = true;
           const { data: submitData, error: submitError } = await supabase.rpc('submit_purchase_order', {
             p_po_id: poId,
             p_performed_by: profile.id,
             p_idempotency_key: submitKey,
           });
-          if (submitError) throw submitError;
+          if (submitError) {
+            pendingWrite.current = !isDefinitiveRpcRejection(submitError);
+            throw submitError;
+          }
           assertRpcResult<{ po_id: string; status: string }>(submitData, 'submit_purchase_order');
+          pendingWrite.current = false;
           submitIdem.resetKey();
         }
 
@@ -385,6 +368,8 @@ export default function NewPurchaseOrder() {
       setLoading: setSaving,
       sentryTag: 'save_purchase_order',
     });
+    saveInProgress.current = write;
+    await write.finally(() => { saveInProgress.current = null; });
   };
 
   const filteredProducts = products.filter((p) => {
@@ -419,15 +404,17 @@ export default function NewPurchaseOrder() {
       </button>
 
       {/* Locked while a new record saves: an edit typed then would be neither saved nor warned about. */}
-      <fieldset disabled={saving} className="min-w-0 space-y-4">
+      <fieldset ref={fieldsRef} disabled={saving} className="min-w-0 space-y-4">
       <Card>
         <CardHeader title="New Purchase" accent="Order" />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4">
           <div>
-            <label className="block text-sm font-medium text-secondary mb-1">Vendor</label>
+            <label htmlFor="new-po-vendor" className="block text-sm font-medium text-secondary mb-1">Vendor</label>
             <div className="relative">
               <input
                 type="text"
+                id="new-po-vendor"
+                aria-describedby="new-po-vendor-help"
                 value={vendor}
                 onChange={(e) => changeVendor(e.target.value)}
                 list="vendor-list"
@@ -440,6 +427,7 @@ export default function NewPurchaseOrder() {
                 ))}
               </datalist>
             </div>
+            <p id="new-po-vendor-help" className="mt-1 text-xs text-secondary">Suggestions come from products. To link a bill, use the vendor name shown on the Vendors page.</p>
           </div>
           <Input
             label="Expected Delivery Date"
@@ -450,10 +438,10 @@ export default function NewPurchaseOrder() {
         </div>
         <div className="mt-4">
           <Input
-            label="Notes (optional)"
+            label="Notes printed on the PO (optional)"
             value={notes}
             onChange={(e) => { setIsDirty(true); setNotes(e.target.value); }}
-            placeholder="Internal notes about this PO..."
+            placeholder="Notes for the supplier..."
           />
         </div>
       </Card>
@@ -501,7 +489,7 @@ export default function NewPurchaseOrder() {
                     <th className="px-4 py-3 font-medium min-w-[220px]">Product</th>
                     <th className="px-4 py-3 font-medium w-28">Qty</th>
                     {isAdmin && <th className="px-4 py-3 font-medium w-32">Unit Cost</th>}
-                    <th className="px-4 py-3 font-medium w-24">Unit Size</th>
+                    <th className="px-4 py-3 font-medium w-24">Unit</th>
                     {isAdmin && <th className="px-4 py-3 font-medium w-32">Line Total</th>}
                     <th className="px-4 py-3 font-medium w-10" />
                   </tr>
@@ -523,6 +511,7 @@ export default function NewPurchaseOrder() {
                             >
                               <p className="font-medium text-nav-dark">{prod.product_name}</p>
                               <ProductOptionDetails product={prod} />
+                              <span className="block text-xs text-amber-800">{receiptUnitWarning(item.unit_size, prod.inventory_unit)}</span>
                             </button>
                           ) : (
                             <button
@@ -539,10 +528,9 @@ export default function NewPurchaseOrder() {
                         <td className="px-4 py-3">
                           <input
                             type="number"
-                            value={item.quantity_ordered || ''}
-                            onChange={(e) =>
-                              updateItem(item.key, 'quantity_ordered', parseFloat(e.target.value) || 0)
-                            }
+                            aria-label={`Quantity for ${prod?.product_name || 'line'}`}
+                            value={item.quantity_ordered}
+                            onChange={(e) => updateItem(item.key, 'quantity_ordered', e.target.value)}
                             min="0"
                             step="any"
                             className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-crx-green/30 focus:border-crx-green"
@@ -574,7 +562,7 @@ export default function NewPurchaseOrder() {
                         {isAdmin && (
                         <td className="px-4 py-3 font-mono text-nav-dark">
                           {unitCost === null ? '—' : fmt(purchaseOrderCentsToDollars(
-                            purchaseOrderLineTotalCents(item.quantity_ordered, unitCost)))}
+                            purchaseOrderLineTotalCents(Number(item.quantity_ordered), unitCost)))}
                         </td>
                         )}
                         <td className="px-4 py-3">
@@ -633,7 +621,7 @@ export default function NewPurchaseOrder() {
         </Button>
       </div>
 
-      {productSearchOpen && (
+      {productSearchOpen && !saving && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg">
             <div className="p-5 border-b border-gray-100">

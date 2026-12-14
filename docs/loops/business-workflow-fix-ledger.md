@@ -1,6 +1,6 @@
 # Business-Workflow Fix Loop — Ledger (overnight 2026-07-05/06)
 
-Mission: `docs/loops/business-workflow-fix-mission-2026-07.md` (no longer in the repo; see git history) · Branch: `fix/business-workflow-2026-07` · Orchestrator: Fable.
+Mission findings: [July business-workflow review](../audits/business-workflow-review-2026-07/report.md) · Branch: `fix/business-workflow-2026-07` · Orchestrator: Fable.
 
 ## Pre-flight repairs (not units)
 

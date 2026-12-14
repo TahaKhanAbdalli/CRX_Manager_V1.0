@@ -9,13 +9,13 @@ import {
   TrendingUp,
   Download,
   FileText,
-  Trash2,
+  Undo2,
 } from 'lucide-react';
 import Card from '../ui/Card';
 import DataTable, { type Column } from '../ui/DataTable';
 import Badge from '../ui/Badge';
 import BulkActionBar from '../ui/BulkActionBar';
-import BulkDeleteConfirmModal from '../ui/BulkDeleteConfirmModal';
+import ConfirmModal from '../ui/ConfirmModal';
 import { useRowSelection, createCheckboxColumn } from '../../hooks/useRowSelection';
 import { useToast } from '../ui/Toast';
 import { useAuth } from '../../contexts/AuthContext';
@@ -31,6 +31,9 @@ import { downloadReportPdf } from '../../lib/reportPdf';
 import type { ReceivingRecord, ReceivingSummary, Profile } from '../../types';
 import ReceivingLogMobileCards from './ReceivingLogMobileCards';
 import { LoadFailedState } from '../ui/EmptyState';
+import { applyTableSearchSort } from '../../lib/tableSearchSort';
+
+const SEARCH_KEYS = ['po_number', 'vendor', 'product_name', 'lot_number', 'notes'];
 
 /* ─── Condition badge helpers ─── */
 const conditionVariant = (c: string): 'success' | 'error' | 'warning' | 'default' => {
@@ -57,12 +60,12 @@ export default function ReceivingLogPanel() {
   const [loadFailed, setLoadFailed] = useState(false);
   // A failed totals read says so instead of silently hiding the cards and the damaged-goods alert.
   const [summaryFailed, setSummaryFailed] = useState(false);
-  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const [reverseModalOpen, setReverseModalOpen] = useState(false);
+  const [reversing, setReversing] = useState(false);
   const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
-    if (!isAdmin) setDeleteModalOpen(false);
+    if (!isAdmin) setReverseModalOpen(false);
   }, [isAdmin]);
 
   /* Filters */
@@ -71,7 +74,7 @@ export default function ReceivingLogPanel() {
   const [receivedByFilter, setReceivedByFilter] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
-  const [mobileSearch, setMobileSearch] = useState('');
+  const [search, setSearch] = useState('');
 
   /* Lookup data */
   const [staffProfiles, setStaffProfiles] = useState<Profile[]>([]);
@@ -160,9 +163,18 @@ export default function ReceivingLogPanel() {
     fetchData();
   }, [fetchData]);
 
+  const visibleRecords = useMemo(
+    () => applyTableSearchSort(records, SEARCH_KEYS, search.trim(), null, 'asc'),
+    [records, search]
+  );
+
   /* ─── Bulk selection ─── */
   const { selected, toggleSelect, toggleAll, clearSelection, selectedCount, selectedRows, allSelected } =
-    useRowSelection({ data: records, getId: (r) => r.id });
+    useRowSelection({ data: visibleRecords, pruneTo: loading ? undefined : visibleRecords, getId: (r) => r.id });
+
+  useEffect(() => {
+    if (!selectedCount && !reversing) setReverseModalOpen(false);
+  }, [selectedCount, reversing]);
 
   const checkboxCol = useMemo(
     () => createCheckboxColumn<ReceivingRecord>(selected, toggleSelect, (r) => r.id),
@@ -207,8 +219,8 @@ export default function ReceivingLogPanel() {
     setExporting(false);
   };
 
-  const handleBulkDelete = async () => {
-    if (!isAdmin) return;
+  const handleBulkReverse = async () => {
+    if (!isAdmin || selectedRows.length === 0) return;
     await runCriticalAction({
       action: async () => {
         const ids = selectedRows.map((r) => r.id);
@@ -217,7 +229,7 @@ export default function ReceivingLogPanel() {
         // Direct .delete() bypasses the inventory rollback and leaves phantom stock.
         try {
           for (const id of ids) {
-            const reason = 'Bulk deleted from receiving log';
+            const reason = 'Bulk reversal from receiving log';
             const intentScope = JSON.stringify({ recordId: id, reason });
             const idemKey = reverseRecIdem.getKeyFor(intentScope);
             const { data, error } = await supabase.rpc('reverse_receiving_record', {
@@ -266,13 +278,13 @@ export default function ReceivingLogPanel() {
         }
       },
       toast,
-      setLoading: setDeleting,
-      successMessage: `Deleted ${selectedRows.length} record(s)`,
-      sentryTag: 'bulk_delete_receiving_records',
+      setLoading: setReversing,
+      successMessage: `Reversed ${selectedRows.length} receiving record(s)`,
+      sentryTag: 'bulk_reverse_receiving_records',
       onSuccess: () => {
         clearSelection();
         fetchData();
-        setDeleteModalOpen(false);
+        setReverseModalOpen(false);
       },
     });
   };
@@ -281,7 +293,7 @@ export default function ReceivingLogPanel() {
     { key: 'csv', label: 'Export CSV', icon: <Download className="w-4 h-4" />, onClick: handleExportCSV },
     { key: 'pdf', label: 'Download PDF', icon: <FileText className="w-4 h-4" />, onClick: handleExportPDF, loading: exporting },
     ...(isAdmin ? [
-      { key: 'delete', label: 'Delete', icon: <Trash2 className="w-4 h-4" />, onClick: () => setDeleteModalOpen(true), variant: 'danger' as const },
+      { key: 'reverse', label: 'Reverse Receipts', icon: <Undo2 className="w-4 h-4" />, onClick: () => setReverseModalOpen(true), variant: 'danger' as const },
     ] : []),
   ];
 
@@ -390,15 +402,6 @@ export default function ReceivingLogPanel() {
   ];
 
   const columns = canBulkAction ? [checkboxCol, ...dataColumns] : dataColumns;
-  const mobileRecords = useMemo(() => {
-    const query = mobileSearch.trim().toLowerCase();
-    if (!query) return records;
-    return records.filter((record) =>
-      [record.po_number, record.vendor, record.product_name, record.lot_number, record.notes]
-        .some((value) => String(value ?? '').toLowerCase().includes(query))
-    );
-  }, [mobileSearch, records]);
-
   return (
     <div className="space-y-4">
       {/* Header */}
@@ -488,8 +491,8 @@ export default function ReceivingLogPanel() {
           <input
             id="receiving-log-mobile-search"
             type="search"
-            value={mobileSearch}
-            onChange={(e) => setMobileSearch(e.target.value)}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
             placeholder="Search PO, vendor, product, lot..."
             className="min-h-11 w-full rounded-lg border border-gray-200 px-3 py-2.5 text-base focus:border-crx-green focus:outline-none focus:ring-2 focus:ring-crx-green/20"
           />
@@ -544,7 +547,7 @@ export default function ReceivingLogPanel() {
               className="min-h-11 min-w-0 rounded-lg border border-gray-200 px-2 text-sm"
             />
           </div>
-          {canBulkAction && records.length > 0 && (
+          {canBulkAction && visibleRecords.length > 0 && (
             <button type="button" onClick={toggleAll} className="min-h-11 w-full rounded-lg border border-gray-200 text-sm font-medium text-secondary">
               {allSelected ? 'Deselect All' : 'Select All'}
             </button>
@@ -556,7 +559,7 @@ export default function ReceivingLogPanel() {
             <LoadFailedState title="The receiving log could not be loaded" onRetry={() => { setLoading(true); fetchData(); }} />
           ) : (
           <ReceivingLogMobileCards
-            records={mobileRecords}
+            records={visibleRecords}
             canSelect={canBulkAction}
             selected={selected}
             onToggleSelect={toggleSelect}
@@ -567,11 +570,12 @@ export default function ReceivingLogPanel() {
 
         <div className="hidden p-5 md:block" data-testid="receiving-log-desktop-table">
           <DataTable<ReceivingRecord>
-            data={records}
+            data={visibleRecords}
             columns={columns}
             searchable
             searchPlaceholder="Search by PO#, vendor, product, lot#..."
-            searchKeys={['po_number', 'vendor', 'product_name', 'lot_number', 'notes'] as string[]}
+            searchValue={search}
+            onSearchChange={setSearch}
             onRowClick={(row) => navigate(`/purchase-orders/${row.purchase_order_id}`)}
             emptyTitle="No receiving records"
             emptyDescription="Items received on purchase orders will appear here"
@@ -650,7 +654,7 @@ export default function ReceivingLogPanel() {
                     Clear Filters
                   </button>
                 )}
-                {canBulkAction && records.length > 0 && (
+                {canBulkAction && visibleRecords.length > 0 && (
                   <button
                     onClick={toggleAll}
                     className="px-3 py-2 text-xs font-medium text-secondary hover:text-nav-dark transition-colors"
@@ -664,13 +668,16 @@ export default function ReceivingLogPanel() {
         </div>
       </Card>
 
-      <BulkDeleteConfirmModal
-        open={isAdmin && deleteModalOpen}
-        onClose={() => setDeleteModalOpen(false)}
-        count={selectedCount}
-        entityName="receiving record"
-        onConfirm={handleBulkDelete}
-        loading={deleting}
+      <ConfirmModal
+        open={isAdmin && reverseModalOpen && (selectedCount > 0 || reversing)}
+        onClose={() => setReverseModalOpen(false)}
+        onConfirm={handleBulkReverse}
+        title={reversing ? 'Reversing receipts' : `Reverse ${selectedCount} receiving record${selectedCount === 1 ? '' : 's'}?`}
+        message="Reversing a receipt removes its quantity from stock and adjusts the purchase order. Receipts are reversed one at a time. If a reversal fails, earlier reversals stay applied."
+        confirmLabel={selectedCount === 1 ? 'Reverse Receipt' : 'Reverse Receipts'}
+        cancelLabel="Keep Receipts"
+        icon={Undo2}
+        loading={reversing}
       />
     </div>
   );
