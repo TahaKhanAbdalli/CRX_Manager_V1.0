@@ -110,7 +110,7 @@ describe('BulkPOImport', () => {
         vendor_name: 'Vendor A',
         invoice_number: file.name,
         invoice_date: '2026-07-16',
-        items: [{ product_name: product.product_name, quantity: 2, unit_cost: 10, unit_size: 'GAL' }],
+        items: [{ product_name: product.product_name, quantity: 2, unit_cost_text: '10', extended_total_text: '20.00', hasTotal: true, unit_size: 'GAL' }],
       },
       confidence: 1,
       processing_time_ms: 1,
@@ -164,8 +164,8 @@ describe('BulkPOImport', () => {
         invoice_number: 'NO-PARTIAL',
         invoice_date: '2026-07-16',
         items: [
-          { product_name: product.sku, quantity: 2, unit_cost: 10, unit_size: 'GAL' },
-          { product_name: 'Unknown Product', quantity: 1, unit_cost: 20, unit_size: 'GAL' },
+          { product_name: product.sku, quantity: 2, unit_cost_text: '10', extended_total_text: '20.00', hasTotal: true, unit_size: 'GAL' },
+          { product_name: 'Unknown Product', quantity: 1, unit_cost_text: '20', extended_total_text: '20.00', hasTotal: true, unit_size: 'GAL' },
         ],
       },
       confidence: 1,
@@ -422,7 +422,7 @@ describe('BulkPOImport', () => {
         items: [{
           product_name: product.product_name,
           quantity: 2,
-          unit_cost: 3.334,
+          unit_cost_text: '3.334', extended_total_text: '6.66', hasTotal: true,
           unit_size: 'GAL',
         }],
       },
@@ -446,6 +446,8 @@ describe('BulkPOImport', () => {
     expect(screen.getByText('PO Total').closest('tr')).toHaveTextContent('—');
     expect(screen.getByText('PO Total').closest('tr')).not.toHaveTextContent('$');
 
+    fireEvent.change(costInput, { target: { value: '3.32' } });
+    expect(screen.getByText(/do not match the supplier line total/i)).toBeInTheDocument();
     fireEvent.change(costInput, { target: { value: '3.33' } });
     expect(screen.getByText('PO Total').closest('tr')).toHaveTextContent('$6.66');
     fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
@@ -471,7 +473,7 @@ describe('BulkPOImport', () => {
         vendor_name: 'Vendor A',
         invoice_number: 'INV-REP-FRACTIONAL',
         invoice_date: '2026-07-16',
-        items: [{ product_name: product.product_name, quantity: 2, unit_cost: 3.334, unit_size: 'GAL' }],
+        items: [{ product_name: product.product_name, quantity: 2, unit_cost_text: '3.334', extended_total_text: '6.67', hasTotal: true, unit_size: 'GAL' }],
       },
       confidence: 1,
       processing_time_ms: 1,
@@ -503,7 +505,7 @@ describe('BulkPOImport', () => {
         vendor_name: 'Vendor A',
         invoice_number: 'INV-CLEARED',
         invoice_date: '2026-07-16',
-        items: [{ product_name: product.product_name, quantity: 2, unit_cost: 3.334, unit_size: 'GAL' }],
+        items: [{ product_name: product.product_name, quantity: 2, unit_cost_text: '0.000', extended_total_text: '0.00', hasTotal: true, unit_size: 'GAL' }],
       },
       confidence: 1,
       processing_time_ms: 1,
@@ -533,6 +535,109 @@ describe('BulkPOImport', () => {
     ));
   });
 
+  it('checks a whole-cent supplier line total before saving and after edits', async () => {
+    const row = { product_name: product.product_name, quantity: 2, unit_cost_text: '10.00', hasTotal: true, extended_total_text: '12.00', unit_size: 'GAL' };
+    mocks.processDocumentWithOCR.mockResolvedValue({
+      success: true, parsed_data: { vendor_name: 'Test', invoice_number: 'PAIR', items: [row] },
+    });
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'PAIR.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    const cost = await screen.findByRole('spinbutton', { name: /unit cost for/i });
+    expect(cost).toHaveAccessibleDescription(/do not match the supplier line total/i);
+    expect(screen.getByRole('button', { name: /import 0 pos/i })).toBeDisabled();
+    fireEvent.change(cost, { target: { value: '6.00' } });
+    expect(screen.getByRole('button', { name: /import 1 po/i })).toBeEnabled();
+    fireEvent.change(cost, { target: { value: '6.01' } });
+    expect(screen.getByRole('button', { name: /import 0 pos/i })).toBeDisabled();
+    expect(mocks.rpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
+  });
+
+  it('explains why a removed line no longer agrees with the original supplier subtotal', async () => {
+    const row = { product_name: product.product_name, quantity: 2, unit_cost_text: '10.00', hasTotal: true, extended_total_text: '20.00', unit_size: 'GAL' };
+    mocks.processDocumentWithOCR.mockResolvedValue({
+      success: true, parsed_data: { vendor_name: 'Test', invoice_number: 'SUMMARY', expectedCents: '4000', items: [row, row] },
+    });
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'SUMMARY.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Remove item' }))[0]);
+    expect(screen.getByText(/after removing a line/i)).toHaveTextContent(/manually/i);
+    expect(screen.getByRole('button', { name: /import 0 pos/i })).toBeDisabled();
+    expect(mocks.rpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
+  });
+
+  it.each(['120.00', '10.1234', '45.5', '34.21', '16.91'])('requires verified unit cost for a lone supplier amount %s', async (amount) => {
+    mocks.processDocumentWithOCR.mockResolvedValue({
+      success: true,
+      parsed_data: { vendor_name: 'A', invoice_number: 'LONE', expectedCents: '12000', items: [{
+        product_name: product.product_name, quantity: 12, unit_cost: Number(amount),
+        ...(amount === '45.5' ? {} : { unit_cost_text: amount, hasTotal: ['34.21', '16.91'].includes(amount), extended_total_text: amount === '16.91' ? 'N/C' : undefined }), unit_size: 'CASE',
+      }] },
+    });
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'LONE.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    expect(await screen.findByRole('button', { name: /import 0 pos/i })).toBeDisabled();
+    expect(screen.queryByText('Ready')).toBeNull();
+    expect(screen.getByText('Needs review')).toBeInTheDocument();
+    expect(screen.getByText(/supplier amount/i)).toHaveTextContent(amount);
+    expect(screen.getByText(/enter the verified unit cost/i)).toBeInTheDocument();
+    const cost = screen.getByRole('spinbutton', { name: /unit cost for/i });
+    expect(cost).toHaveValue(null);
+    fireEvent.change(cost, { target: { value: '120.00' } });
+    expect(screen.getByRole('alert')).toHaveTextContent(/supplier subtotal/i);
+    expect(screen.getByRole('button', { name: /import 0 pos/i })).toBeDisabled();
+    fireEvent.change(cost, { target: { value: '10.00' } });
+    fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('save_purchase_order',
+      expect.objectContaining({ p_items: [expect.objectContaining({ quantity_ordered: 12, unit_cost_cents: 1000 })] })));
+  });
+
+  it('keeps an explicit OCR zero when the admin then picks the product (no catalog cost fallback)', async () => {
+    mocks.processDocumentWithOCR.mockResolvedValue({
+      success: true,
+      raw_text: 'parsed',
+      document_type: 'purchase_order',
+      parsed_data: {
+        vendor_name: 'Vendor A',
+        invoice_number: 'INV-PICK',
+        invoice_date: '2026-07-16',
+        items: [{ product_name: 'Unknown Product', quantity: 2, unit_cost: 0, unit_cost_text: '0.00', extended_total_text: '0.00', hasTotal: true, unit_size: 'GAL' }],
+      },
+      confidence: 1,
+      processing_time_ms: 1,
+    });
+
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'INV-PICK.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    await screen.findByRole('button', { name: /import 0 pos/i });
+
+    expect(screen.getByRole('spinbutton', { name: /unit cost for/i })).toHaveValue(0);
+    fireEvent.click(screen.getByRole('button', { name: /select product/i }));
+
+    fireEvent.change(await screen.findByPlaceholderText(/search by name/i), { target: { value: 'atrazine' } });
+    const pickerRows = await screen.findAllByRole('button', { name: /atrazine 4l/i });
+    fireEvent.click(pickerRows[pickerRows.length - 1]);
+    fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
+
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith(
+      'save_purchase_order',
+      expect.objectContaining({
+        p_items: [expect.objectContaining({ unit_cost: 0, unit_cost_cents: 0 })],
+      }),
+    ));
+  });
+
   it('keeps an explicit typed 0 when the admin then picks the product (no catalog cost fallback)', async () => {
     mocks.processDocumentWithOCR.mockResolvedValue({
       success: true,
@@ -542,7 +647,7 @@ describe('BulkPOImport', () => {
         vendor_name: 'Vendor A',
         invoice_number: 'INV-PICK',
         invoice_date: '2026-07-16',
-        items: [{ product_name: 'Unknown Product', quantity: 2, unit_cost: 5, unit_size: 'GAL' }],
+        items: [{ product_name: 'Unknown Product', quantity: 2, unit_cost_text: '5', hasTotal: false, unit_size: 'GAL' }],
       },
       confidence: 1,
       processing_time_ms: 1,
@@ -572,6 +677,10 @@ describe('BulkPOImport', () => {
   });
 
   it('refuses a typed cost whose dollar number cannot carry its exact cents, and saves agreeing dollars and cents otherwise', async () => {
+    const row = { product_name: product.product_name, quantity: 2, unit_cost_text: '1234567.89', hasTotal: true, extended_total_text: '2469135.78', unit_size: 'GAL' };
+    mocks.processDocumentWithOCR.mockResolvedValue({
+      success: true, parsed_data: { vendor_name: 'Test', invoice_number: 'LARGEST', items: [row] },
+    });
     render(<BulkPOImport {...defaultProps} />);
     fireEvent.change(document.querySelector('#po-pdf-upload')!, {
       target: { files: [new File(['one'], 'INV-LARGEST.pdf', { type: 'application/pdf' })] },
@@ -616,6 +725,33 @@ describe('BulkPOImport', () => {
     expect(mocks.rpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
   });
 
+  it('lets a rep review a lone amount without including cost in the saved PO', async () => {
+    mocks.role = 'sales_rep';
+    mocks.processDocumentWithOCR.mockResolvedValue({
+      success: true,
+      parsed_data: { vendor_name: 'A', invoice_number: 'REP-LONE', items: [{
+        product_name: product.product_name, quantity: 12, unit_size: 'CASE', unit_cost_text: '120.00', hasTotal: false,
+      }] },
+    });
+    render(<BulkPOImport {...defaultProps} />);
+    fireEvent.change(document.querySelector('#po-pdf-upload')!, {
+      target: { files: [new File(['one'], 'REP-LONE.pdf', { type: 'application/pdf' })] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 1 file/i }));
+    expect(await screen.findByText(/package size can look like a quantity/i)).toBeInTheDocument();
+    expect(screen.queryByText(/supplier amount/i)).toBeNull();
+    expect(screen.queryByText('Ready')).toBeNull();
+    expect(screen.getByText('Needs review')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /import 1 po/i }));
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('save_purchase_order', expect.anything()));
+    const call = mocks.rpc.mock.calls.find(([name]) => name === 'save_purchase_order')!;
+    const { p_items } = call[1] as { p_items: Array<Record<string, unknown>> };
+    expect(p_items).toHaveLength(1);
+    expect(p_items[0]).toMatchObject({ quantity_ordered: 12 });
+    expect(p_items[0]).not.toHaveProperty('unit_cost');
+    expect(p_items[0]).not.toHaveProperty('unit_cost_cents');
+  });
+
   it('a sales rep import sends no cost and shows no cost columns (purchase cost is admin-only)', async () => {
     mocks.role = 'sales_rep';
     render(<BulkPOImport {...defaultProps} />);
@@ -652,7 +788,7 @@ describe('BulkPOImport', () => {
         items: [{
           product_name: product.product_name,
           quantity: 2,
-          unit_cost: 10,
+          unit_cost_text: '10', extended_total_text: '20.00', hasTotal: true,
           unit_size: 'GAL',
         }],
       },
@@ -690,7 +826,7 @@ describe('BulkPOImport', () => {
         items: [{
           product_name: product.product_name,
           quantity: 2,
-          unit_cost: 10,
+          unit_cost_text: '10', extended_total_text: '20.00', hasTotal: true,
           unit_size: 'GAL',
         }],
       },
@@ -728,7 +864,7 @@ describe('BulkPOImport', () => {
         vendor_name: 'Vendor A',
         invoice_number: file.name,
         invoice_date: '2026-07-16',
-        items: [{ product_name: late.product_name, quantity: 2, unit_cost: 10, unit_size: 'GAL' }],
+        items: [{ product_name: late.product_name, quantity: 2, unit_cost_text: '10', extended_total_text: '20.00', hasTotal: true, unit_size: 'GAL' }],
       },
       confidence: 1,
       processing_time_ms: 1,

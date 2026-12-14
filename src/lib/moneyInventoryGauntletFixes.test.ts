@@ -367,11 +367,14 @@ describe('money and inventory gauntlet fixes', () => {
     ]) {
       const writer = source(path);
       if (path.endsWith('BulkPOImport.tsx')) {
-        // Bulk import takes a typed cost's cents from its exact text (PR #1021), through one helper
-        // that falls back to the same integer-cents conversion for an OCR number.
+        // Recognized and entered prices must both pass the exact text boundary.
         expect(writer).toContain('const unitCostCents = unitCostCentsOf(item);');
-        expect(writer).toContain('const typedCents = parseDollarsToCents(item.unit_cost_text.trim());');
-        expect(writer).toContain('return purchaseOrderUnitCostCents(item.unit_cost);');
+        expect(writer).toContain('if (!typed) return UNIT_COST_REQUIRED_MESSAGE;');
+        expect(writer).toContain('if (!isWholeCentDollarInput(typed)) return MONEY_PRECISION_MESSAGE;');
+        expect(writer).toContain('if (isAdmin && !savedLinesHaveWholeCentCosts(po))');
+        expect(writer).toContain('const cents = parseDollarsToCents(item.unit_cost_text.trim());');
+        expect(writer).toContain('if (cents === null) throw new Error(MONEY_PRECISION_MESSAGE);');
+        expect(writer).not.toContain('purchaseOrderUnitCostCents(item.unit_cost)');
       } else {
         expect(writer).toContain('const unitCostCents = purchaseOrderUnitCostCents(');
       }
