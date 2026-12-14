@@ -2,6 +2,53 @@
 
 Releases of CRX Manager, newest first.
 
+## v0.5.0 (2026-12-15)
+
+#### 🐛 Bug Fixes
+* description edits queue instead of cancelling each other (#3778)
+* replace emoji and symbol icons with Lucide icons (#3822)
+* a quote expires at the end of its own season (#3850)
+
+#### 🧹 Refactors & Chore
+* Impeccable design summary matches Style D, the rulebook and Looks generated (#3936)
+* log the four emoji icons left in Sol-list screens (#3909)
+* name every shared kit piece in DESIGN.md (#3883)
+* new-page skill starts every page in Style D (#3877)
+* record #3850 quote expiry row (#3873)
+* Bump the minor-and-patch group with 8 updates (#3841)
+* record saved role logins for local Docker and staging (#3821)
+* quote PR 6 #3799 merged into staging and checked there (#3820)
+
+#### 🧩 Other
+* Quote Builder: hand-typed quantity keeps $/acre from the rate; Refigure qty/acres (#3943)
+* Document Office read access to delivery remainders (#3665) (#3890)
+* Quote auto-save: a stuck save on one quote no longer turns auto-save off for the next, #3889 (#3955)
+* Sol pre-flight runs the typecheck before spending tokens (#3948)
+* Protect My Day and receiving forms while saves finish (#3714, #3633, #3634) (#3902)
+* Clear cancelled Add User drafts in Settings (#3794) (#3907)
+* Quote line price unit follows the line math, #3582 (#3946)
+* Prevent duplicate Sales Reports PDF downloads from rapid clicks (#3818) (#3905)
+* Supplier PO import — keep incomplete orders in review while complete orders save (#3871)
+* Quote Page Upgrades PR 3b: Sales rep box and the PDF's Prepared by (#3819)
+* Quote builder: Schedule job only for the booking's rep or an admin (screen, #3866) (#3912)
+* Quote builder: lock a new line until a product is picked, #3815 (#3862)
+* Quote PDF: switch to hide section totals and the quote total (#3899)
+* Schedule job only by the booking's rep or an admin, database, #3866 (#3886)
+* Field jobs — enforce Start and Complete permissions, keep completion notes and allow reprints (#3867)
+* UI guidance reminder hook + block new emoji icons and gradients (#3885)
+* Refresh schema registry from live after v0.4.0 (#3881)
+* Quote builder: Schedule job refuses while the quote has unsaved edits, #3816 (#3870)
+* One check, one receipt: screens show the duplicate warning with Record Anyway (#3559 item 1, screens 2 of 2) (#3779)
+* Quote Save-check: refuse sub-cent prices and list both negatives, #3798 #3797 (#3836)
+* One check, one receipt: the database refuses a second receipt of the same check (#3559 item 1, DB 1 of 2) (#3772)
+* Discover CRX skills from everyday requests and preserve review scope (#3844)
+* Check EPA results and retry customer document saves without duplicates (#3829)
+* Sales Reports: check margins, hide masked profit and fix PDF exports and late errors (#3823)
+* Keep one Claude owner per staging PR and avoid saved handoff sessions (#3825)
+* Route plain-English CRX reviews, handoffs and continuation by intent (#3837)
+* Protect reopened Dispatch, keep crew drafts and compare field passes (#3719, #3729, #3728) (#3856)
+* Supplier PO import — keep confirmed orders fixed and recover lost replies (#3809)
+
 ## v0.4.0 (2026-12-14)
 
 #### ✨ New Features
