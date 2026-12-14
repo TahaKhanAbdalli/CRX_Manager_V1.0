@@ -63,6 +63,7 @@ Releases of CRX Manager, newest first.
 * show product cost age on phone cards (#3345)
 
 #### 🧹 Refactors & Chore
+* quote upgrades ledger - PR 3a #3656 merged (cycle 16) (#3785)
 * quote upgrades ledger - PR 5 #3740 merged (cycle 15) (#3770)
 * quote upgrades ledger - #3662 follow-up merged (cycle 13) (#3747)
 * test draft sign-out and older browser support before review (#3741)
