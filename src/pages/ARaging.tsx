@@ -12,7 +12,7 @@
  * position; credits are reflected against AR when applied via payment allocation.
  */
 import { useEffect, useState, useCallback, useRef } from 'react';
-import { DollarSign, FileText, Printer, TrendingDown, TrendingUp, ArrowLeft, Zap, FileStack, Mail, Send, AlertTriangle } from 'lucide-react';
+import { DollarSign, FileText, Printer, TrendingDown, TrendingUp, ArrowLeft, Zap, FileStack, Mail, Send, AlertTriangle, RefreshCw } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import Badge from '../components/ui/Badge';
@@ -20,7 +20,7 @@ import DataTable, { type Column } from '../components/ui/DataTable';
 import { LoadFailedState } from '../components/ui/EmptyState';
 import { useToast } from '../components/ui/Toast';
 import { supabase, checkMutationResult, assertRpcResult } from '../lib/db';
-import { runCriticalAction } from '../lib/criticalAction';
+import { runCriticalAction, CriticalActionHandledError } from '../lib/criticalAction';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { applyTableSearchSort } from '../lib/tableSearchSort';
 import { fetchLastStatementEmailedAt, formatStatementEmailedDate } from '../lib/statementEmailLog';
@@ -35,6 +35,8 @@ import { downloadStatementPdf, downloadBatchStatements, generateStatementPdf } f
 import { sendEmail, pdfToBase64, buildEmailHtml, EmailUnconfirmedError } from '../lib/emailService';
 import { escapeHtml } from '../lib/proofNotification';
 import { buildStatementEmailContent } from '../lib/statementEmail';
+import { sanitizeError } from '../lib/errorSanitizer';
+import { getStatementAccountPosition, reminderCoveredByCredit } from '../lib/statementBalance';
 import { logActivity } from '../lib/activityLogger';
 import { unavailableReasonText } from '../lib/historicalBalanceReasons';
 import ConfirmModal from '../components/ui/ConfirmModal';
@@ -53,6 +55,63 @@ type TabKey = 'aging' | 'statement' | 'season';
 
 // The aging table's search box matches the customer name.
 const AGING_SEARCH_KEYS = ['farm_name'];
+
+type PreparedStatementEmail = { custId: string; stmtData: DetailedStatementData; base64: string; html: string };
+
+// Names the customer for the screen only: it is shown, never sent to Sentry (the cause already went, tagged by id).
+class StatementNotPreparedError extends Error {}
+
+// Fetch, validate and render one customer's statement email. null = nothing to send (no open invoice, so no
+// statement); 'no-email' = no address on file. Any failure names the customer and stops the whole batch.
+async function prepareStatementEmail(
+  custId: string,
+  options: StatementOptions,
+  farmName: string | undefined,
+): Promise<PreparedStatementEmail | 'no-email' | null> {
+  const { data, error } = await supabase.rpc('get_detailed_statement_data', {
+    p_customer_id: custId,
+    p_as_of_date: options.as_of_date,
+    p_mode: options.mode,
+  });
+  if (error) {
+    Sentry.captureException(error, { tags: { source: 'batch_email_statement', customer_id: custId } });
+    throw new StatementNotPreparedError(`The statement for ${farmName ?? 'a selected customer'} could not be loaded, so no emails were sent. ${sanitizeError(error)}`.trim());
+  }
+  if (!data) throw new StatementNotPreparedError(`The statement for ${farmName ?? 'a selected customer'} came back empty, so no emails were sent.`);
+  const stmtData = assertRpcResult<DetailedStatementData>(data, 'get_detailed_statement_data');
+  try {
+    // Check the payload is this customer, date and mode before deciding it has nothing to send.
+    getStatementAccountPosition(stmtData, { customerId: custId, asOfDate: options.as_of_date, mode: options.mode });
+    if (!stmtData.transactions?.length) return null;
+    if (!stmtData.customer.email) return 'no-email';
+    const base64 = pdfToBase64(await generateStatementPdf(stmtData, options));
+    const html = buildEmailHtml(buildStatementEmailContent(stmtData, parseLocalDate(options.as_of_date).toLocaleDateString()));
+    return { custId, stmtData, base64, html };
+  } catch (prepareErr) {
+    Sentry.captureException(prepareErr, { tags: { source: 'batch_email_statement', customer_id: custId } });
+    throw new StatementNotPreparedError(`The statement for ${farmName ?? 'a selected customer'} could not be prepared, so no emails were sent. ${prepareErr instanceof Error ? prepareErr.message : ''}`.trim());
+  }
+}
+
+// Resolve, validate and build the attachment of every recipient's statement before the first email goes: one unsafe
+// historical cutoff or unbuildable statement fails the whole batch before it can become an unreported partial send.
+// In a retry, a recipient now skipped (nothing to show, no email) is returned as unresolved: the earlier email may
+// have reached them.
+async function prepareStatementBatch(recipientIds: string[], options: StatementOptions, farmNames: Map<string, string>, isRetry: boolean) {
+  const queue: PreparedStatementEmail[] = [];
+  const retrySkipped: string[] = [];
+  let noEmail = 0;
+  for (const custId of recipientIds) {
+    const prepared = await prepareStatementEmail(custId, options, farmNames.get(custId));
+    if (prepared && prepared !== 'no-email') {
+      queue.push(prepared);
+      continue;
+    }
+    if (prepared === 'no-email') noEmail++;
+    if (isRetry) retrySkipped.push(custId);
+  }
+  return { queue, noEmail, retrySkipped };
+}
 
 /** "1 statement" / "12 statements". */
 function statementCount(n: number): string {
@@ -77,6 +136,8 @@ function sendProblemsNote(failed: number, unconfirmed: number): string {
 function sendErrorKind(err: unknown): 'failed' | 'unconfirmed' {
   return err instanceof EmailUnconfirmedError ? 'unconfirmed' : 'failed';
 }
+
+const REMINDER_DATE_REASON = 'Reminders use the aging figures for today. Set the As of Date to today to send them.';
 
 export default function ARaging() {
   const { toast } = useToast();
@@ -109,7 +170,14 @@ export default function ARaging() {
 
   // Confirm modals
   const [showARReminderConfirm, setShowARReminderConfirm] = useState(false);
-  const [showEmailStatementsConfirm, setShowEmailStatementsConfirm] = useState(false);
+  // Which email confirm is open: the plain Email (never touches a pending resend) or Send again / Retry.
+  const [emailConfirm, setEmailConfirm] = useState<'email' | 'resend' | null>(null);
+  // A deliberate "send again" press mints one random id; every email of that press carries it, so a retry of the
+  // same press is still de-duplicated while a new press sends a fresh, corrected statement.
+  const [emailResendId, setEmailResendId] = useState<string | null>(null);
+  // Set after a "Send again" run that had failed or unconfirmed sends: the id stays and the customers not confirmed
+  // delivered, with the date, are frozen with it, so a retry goes to them whatever the filter or date now show.
+  const [emailRetry, setEmailRetry] = useState<{ recipients: string[]; names: string[]; date: string } | null>(null);
 
   // Aging
   const [agingData, setAgingData] = useState<ARAgingPricedRow[]>([]);
@@ -233,6 +301,7 @@ export default function ARaging() {
   const visibleAgingRows = applyTableSearchSort(agingData, AGING_SEARCH_KEYS, agingSearch, null, 'asc');
   const searchHidesRows = visibleAgingRows.length !== agingData.length;
   const selectedVisibleIds = visibleAgingRows.filter((r) => selectedCustomers.has(r.customer_id)).map((r) => r.customer_id);
+  const emailRecipientIds = emailRetry?.recipients ?? selectedVisibleIds;
   const allVisibleSelected = visibleAgingRows.length > 0 && selectedVisibleIds.length === visibleAgingRows.length;
   const hiddenTickedCount = agingData.filter((r) => selectedCustomers.has(r.customer_id)).length - selectedVisibleIds.length;
 
@@ -560,6 +629,9 @@ export default function ARaging() {
         if (error) throw error;
 
         const stmtData = assertRpcResult<DetailedStatementData>(data, 'get_detailed_statement_data');
+        // The payload must be this customer, date and mode before "nothing to print" is believed.
+        if (stmtData) getStatementAccountPosition(stmtData, { customerId: printCustomerId, asOfDate: options.as_of_date, mode: options.mode });
+        // No open invoice, no document (a customer with only prepayment gets no statement).
         if (!stmtData || !stmtData.transactions || stmtData.transactions.length === 0) {
           toast('info', `No outstanding balance for ${printCustomerName}`);
           return;
@@ -615,9 +687,11 @@ export default function ARaging() {
             throw error;
           }
           const stmtData = assertRpcResult<DetailedStatementData>(data, 'get_detailed_statement_data');
-          if (stmtData && stmtData.transactions && stmtData.transactions.length > 0) {
-            stmtDataList.push(stmtData);
-          }
+          // Validate before any PDF downloads, empty ones too (a wrong customer, date or mode must not be skipped
+          // as "nothing to print"): one untrustworthy statement aborts the whole batch.
+          if (!stmtData) throw new Error('A selected statement came back empty, so nothing was downloaded.');
+          getStatementAccountPosition(stmtData, { customerId: custId, asOfDate: options.as_of_date, mode: options.mode });
+          if (stmtData.transactions?.length) stmtDataList.push(stmtData);
         }
 
         if (stmtDataList.length === 0) {
@@ -635,9 +709,15 @@ export default function ARaging() {
   };
 
   // === A5: Send AR Reminders to all overdue customers ===
+  // The prepayment hold reads the Aging figures for the date on screen, so reminders only run for today.
+  const remindersAllowedForDate = asOfDate === todayInBusinessTz();
   const handleSendARReminders = async () => {
     if (!profile) return;
     setShowARReminderConfirm(false);
+    if (!remindersAllowedForDate) {
+      toast('error', REMINDER_DATE_REASON);
+      return;
+    }
     await runCriticalAction({
       action: async () => {
         const { data, error } = await supabase.rpc('get_ar_reminder_candidates');
@@ -654,6 +734,7 @@ export default function ARaging() {
           total_balance: number;
           max_days_past_due: number;
           open_credit_cents: number;
+          prepay_balance_cents: number;
           invoices: ARReminderInvoice[];
         };
         const candidates = assertRpcResult<ARReminderCandidate[]>(data, 'get_ar_reminder_candidates');
@@ -679,10 +760,12 @@ export default function ARaging() {
           // cents-consistent total.
           const custTotalCents = cust.invoices.reduce((sum, inv) => sum + inv.balance_cents, 0);
 
-          // Option B (Mason, 2026-07-11): never dun an account whose unapplied
-          // credit-memo balance fully covers the overdue total — hold it so the
-          // office applies the credit instead of emailing a past-due notice.
-          if (custTotalCents > 0 && (cust.open_credit_cents ?? 0) >= custTotalCents) {
+          // Option B (Mason, 2026-07-11; prepayment added 2026-12-13): never dun an account whose unapplied
+          // credit memos plus available prepayment fully cover the overdue total — hold it so the office applies
+          // the credit instead of emailing a past-due notice. Partial cover still reminds for the full amount.
+          // The prepayment is the customer's CURRENT balance returned by the reminder RPC itself (not the page's
+          // Aging load, which can be stale).
+          if (reminderCoveredByCredit(custTotalCents, cust.open_credit_cents ?? 0, cust.prepay_balance_cents ?? 0)) {
             heldForCredit++;
             continue;
           }
@@ -791,8 +874,8 @@ export default function ARaging() {
           }
         }
 
-        logActivity({ event: 'ar_reminders_sent', description: `Sent ${sent} AR reminder(s) to overdue customers (${skipped} skipped/deduped, ${failed} failed, ${unconfirmed} not confirmed, ${heldForCredit} held: credit on file covers balance)`, performedBy: profile.id, entityType: 'system' });
-        const heldNote = heldForCredit > 0 ? `, ${heldForCredit} held (credit on file covers balance — apply it)` : '';
+        logActivity({ event: 'ar_reminders_sent', description: `Sent ${sent} AR reminder(s) to overdue customers (${skipped} skipped/deduped, ${failed} failed, ${unconfirmed} not confirmed, ${heldForCredit} held: credit or prepayment on file covers balance)`, performedBy: profile.id, entityType: 'system' });
+        const heldNote = heldForCredit > 0 ? `, ${heldForCredit} held (credit or prepayment on file covers balance — apply it)` : '';
         const problems = sendProblemsNote(failed, unconfirmed);
         if (problems) {
           toast('error', `Sent ${sent} AR reminder(s)${problems}${skipped > 0 ? `, ${skipped} skipped (already sent today)` : ''}${heldNote}`);
@@ -807,54 +890,39 @@ export default function ARaging() {
   };
 
   // === A6: Email batch statements to selected customers ===
-  const handleEmailBatchStatements = async (options: StatementOptions) => {
+  // After a "Send again" run: keep the id and freeze, with the date, only the customers whose email is not confirmed
+  // delivered; once none are left the resend ends.
+  const settleResend = (unresolved: string[], names: Map<string, string>, date: string) => {
+    setEmailRetry(unresolved.length > 0 ? { recipients: unresolved, names: unresolved.map((id) => names.get(id) ?? 'a customer'), date } : null);
+    if (unresolved.length === 0) setEmailResendId(null);
+  };
+  const handleEmailBatchStatements = async (options: StatementOptions, resendId: string | null = null, recipientIds: string[] = selectedVisibleIds) => {
     setShowBatchStatementDialog(false);
+    // A retry of a "Send again" whose earlier emails to these customers are not confirmed delivered.
+    const isRetry = resendId !== null && emailRetry !== null;
     await runCriticalAction({
       action: async () => {
         let sent = 0;
-        let noEmail = 0;
         const sendProblems = { failed: 0, unconfirmed: 0 };
         let statementsDeduped = 0;
-        const statementQueue: Array<{ custId: string; stmtData: DetailedStatementData }> = [];
 
-        // Resolve every selected statement before sending the first email. If
-        // one historical cutoff is unsafe, fail the action before it can become
-        // an unreported partial send.
-        for (const custId of selectedVisibleIds) {
-          const { data, error } = await supabase.rpc('get_detailed_statement_data', {
-            p_customer_id: custId,
-            p_as_of_date: options.as_of_date,
-            p_mode: options.mode,
-          });
-          if (error) {
-            Sentry.captureException(error, { tags: { source: 'batch_email_statement', customer_id: custId } });
-            throw error;
-          }
-
-          const stmtData = assertRpcResult<DetailedStatementData>(data, 'get_detailed_statement_data');
-          if (stmtData?.transactions?.length) {
-            statementQueue.push({ custId, stmtData });
-          }
+        const farmNames = new Map(agingData.map((r) => [r.customer_id, r.farm_name]));
+        let batch: Awaited<ReturnType<typeof prepareStatementBatch>>;
+        try {
+          batch = await prepareStatementBatch(recipientIds, options, farmNames, isRetry);
+        } catch (prepareErr) {
+          if (!(prepareErr instanceof StatementNotPreparedError)) throw prepareErr;
+          // Shown on screen only; its cause already went to Sentry under the customer id.
+          toast('error', sanitizeError(prepareErr));
+          throw new CriticalActionHandledError('statement not prepared');
         }
+        const { queue: statementQueue, noEmail } = batch;
+        const retrySkipped = batch.retrySkipped.length;
+        // Customers whose email under this resend id is not confirmed delivered: they stay in the retry.
+        const unresolved = [...batch.retrySkipped];
 
-        for (const { custId, stmtData } of statementQueue) {
-
-          const custEmail = stmtData.customer.email;
-          if (!custEmail) {
-            noEmail++;
-            continue;
-          }
-
-          // Generate PDF and convert to base64
-          const doc = await generateStatementPdf(stmtData, options);
-          const base64 = pdfToBase64(doc);
-
-          const html = buildEmailHtml(
-            buildStatementEmailContent(
-              stmtData,
-              parseLocalDate(options.as_of_date).toLocaleDateString(),
-            ),
-          );
+        for (const { custId, stmtData, base64, html } of statementQueue) {
+          const custEmail = stmtData.customer.email as string;
 
           try {
             const emailResult = await sendEmail({
@@ -863,9 +931,10 @@ export default function ARaging() {
               html,
               email_type: 'statement',
               customer_id: custId,
-              // Deterministic key (no Date.now()) so a retried "email all" batch
-              // dedupes per (customer, statement date) instead of double-sending.
-              idempotency_key: `statement-email-${custId}-${options.as_of_date}`,
+              // Deterministic key (no Date.now()) so a retried "email all" batch dedupes per
+              // (customer, statement date) instead of double-sending. "-v2" marks the statement format that
+              // nets prepayment; a deliberate "send again" press adds its own random id.
+              idempotency_key: `statement-email-${custId}-${options.as_of_date}-v2${resendId ? `-r${resendId}` : ''}`,
               attachments: [{
                 filename: `Statement-${stmtData.customer.farm_name.replace(/[^a-zA-Z0-9]/g, '_')}-${options.as_of_date}.pdf`,
                 content: base64,
@@ -880,25 +949,32 @@ export default function ARaging() {
               }
             } else {
               sendProblems.failed++;
+              unresolved.push(custId);
               Sentry.captureMessage(`Statement email send returned failure for customer ${custId}`, { level: 'error', tags: { action: 'email_batch_statements' } });
             }
           } catch (sendErr) {
             // A failed statement email must be counted and reported — a customer
             // who never received their statement was previously undetectable.
             sendProblems[sendErrorKind(sendErr)]++;
+            unresolved.push(custId);
             Sentry.captureException(sendErr, { tags: { action: 'email_batch_statements', customer_id: custId } });
           }
         }
 
         if (profile) {
-          logActivity({ event: 'batch_statements_emailed', description: `Emailed ${sent} statement(s)${statementsDeduped > 0 ? ` (${statementsDeduped} already sent — deduped)` : ''}${noEmail > 0 ? ` (${noEmail} had no email)` : ''}${sendProblemsNote(sendProblems.failed, sendProblems.unconfirmed)}`, performedBy: profile.id, entityType: 'system' });
+          logActivity({ event: 'batch_statements_emailed', description: `Emailed ${sent} statement(s)${resendId ? ' (send again)' : ''}${statementsDeduped > 0 ? ` (${statementsDeduped} already sent — deduped)` : ''}${noEmail > 0 ? ` (${noEmail} had no email)` : ''}${sendProblemsNote(sendProblems.failed, sendProblems.unconfirmed)}`, performedBy: profile.id, entityType: 'system' });
         }
-        const stmtProblems = sendProblemsNote(sendProblems.failed, sendProblems.unconfirmed);
+        const stmtProblems = sendProblemsNote(sendProblems.failed, sendProblems.unconfirmed)
+          + (retrySkipped > 0
+            ? ` — ${retrySkipped} from the earlier send now have nothing to send or no email on file, and the earlier email may have reached them: check the email log`
+            : '');
         if (stmtProblems) {
           toast('error', `Emailed ${sent} statement(s)${stmtProblems}${statementsDeduped > 0 ? `, ${statementsDeduped} already sent` : ''}${noEmail > 0 ? `, ${noEmail} had no email on file` : ''}`);
         } else {
           toast('success', `Emailed ${sent} statement(s)${statementsDeduped > 0 ? ` — ${statementsDeduped} already sent (deduped)` : ''}${noEmail > 0 ? ` — ${noEmail} customer(s) had no email on file` : ''}`);
         }
+        // A clean run ends this "send again"; a partial one keeps its id so "Retry the same send" cannot double-send.
+        if (resendId) settleResend(unresolved, farmNames, options.as_of_date);
       },
       toast,
       setLoading: setEmailingStatements,
@@ -944,12 +1020,27 @@ export default function ARaging() {
                 variant="secondary"
                 size="sm"
                 icon={<Mail className="w-4 h-4" />}
-                onClick={() => setShowEmailStatementsConfirm(true)}
+                onClick={() => setEmailConfirm('email')}
                 loading={emailingStatements}
               >
                 Email {statementCount(selectedVisibleIds.length)}
               </Button>
             </>
+          )}
+          {/* A pending retry stays reachable whatever the search, ticks or date now show. */}
+          {(selectedVisibleIds.length > 0 || emailRetry) && (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<RefreshCw className="w-4 h-4" />}
+              onClick={() => {
+                setEmailResendId((current) => current ?? crypto.randomUUID());
+                setEmailConfirm('resend');
+              }}
+              loading={emailingStatements}
+            >
+              {emailRetry ? 'Retry the same send' : 'Send again'} ({emailRecipientIds.length})
+            </Button>
           )}
           {profile?.role === 'admin' && (
             <>
@@ -958,6 +1049,8 @@ export default function ARaging() {
                 size="sm"
                 icon={<Send className="w-4 h-4" />}
                 onClick={() => setShowARReminderConfirm(true)}
+                disabled={agingFailed || loading || !remindersAllowedForDate}
+                title={remindersAllowedForDate ? undefined : REMINDER_DATE_REASON}
                 loading={sendingReminders}
               >
                 Send AR Reminders
@@ -1008,6 +1101,8 @@ export default function ARaging() {
                 <input
                   type="date"
                   value={asOfDate}
+                  disabled={emailingStatements}
+                  // The resend id is kept across a date change: the email key includes the date, and a half-finished send must retry with the same id.
                   onChange={(e) => setAsOfDate(e.target.value)}
                   className="px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
                 />
@@ -1410,15 +1505,23 @@ export default function ARaging() {
 
       {/* Email Statements Confirm Modal */}
       <ConfirmModal
-        open={showEmailStatementsConfirm}
-        onClose={() => setShowEmailStatementsConfirm(false)}
+        open={emailConfirm !== null}
+        onClose={() => setEmailConfirm(null)}
         onConfirm={() => {
-          setShowEmailStatementsConfirm(false);
-          handleEmailBatchStatements({ mode: 'summary', show_shares: true, as_of_date: asOfDate });
+          setEmailConfirm(null);
+          if (emailConfirm === 'resend') {
+            handleEmailBatchStatements({ mode: 'summary', show_shares: true, as_of_date: emailRetry?.date ?? asOfDate }, emailResendId, emailRecipientIds);
+          } else {
+            handleEmailBatchStatements({ mode: 'summary', show_shares: true, as_of_date: asOfDate });
+          }
         }}
-        title="Email Statements"
-        message={`Email a statement to each of the ${selectedVisibleIds.length} selected customer${selectedVisibleIds.length === 1 ? '' : 's'}? Customers with no email on file or nothing to show are skipped. Only customers shown in the list (after your search) are included.`}
-        confirmLabel={`Email ${statementCount(selectedVisibleIds.length)}`}
+        title={emailConfirm === 'resend' ? 'Send Statements Again' : 'Email Statements'}
+        message={emailConfirm !== 'resend'
+          ? `Email a statement to each of the ${selectedVisibleIds.length} selected customer${selectedVisibleIds.length === 1 ? '' : 's'}? Customers with no email on file or nothing to show are skipped. Only customers shown in the list (after your search) are included.`
+          : emailRetry
+          ? `Retry the earlier Send again for the ${emailRetry.recipients.length} customer${emailRetry.recipients.length === 1 ? '' : 's'} whose statement was not confirmed delivered: ${emailRetry.names.slice(0, 5).join(', ')}${emailRetry.names.length > 5 ? ` and ${emailRetry.names.length - 5} more` : ''}. The statement date stays ${parseLocalDate(emailRetry.date).toLocaleDateString()}, whatever the list or date on screen now show. Customers already confirmed are not emailed again.`
+          : `Email a new statement to each of the ${emailRecipientIds.length} selected customer${emailRecipientIds.length === 1 ? '' : 's'}, even if one was already sent for this date? Use this to send a corrected statement. Customers with no email on file or nothing to show are skipped. Only customers shown in the list (after your search) are included.`}
+        confirmLabel={emailConfirm === 'resend' ? `Send again ${statementCount(emailRecipientIds.length)}` : `Email ${statementCount(selectedVisibleIds.length)}`}
         variant="info"
         loading={emailingStatements}
       />

@@ -52,6 +52,8 @@ const statement = {
   outstanding_balance_cents: 10_000,
   open_credit_cents: 0,
   net_account_position_cents: 10_000,
+  prepay_available_cents: 0,
+  amount_due_cents: 10_000,
   as_of_date: '2026-08-03',
   mode: 'summary',
 } as DetailedStatementData;

@@ -3279,8 +3279,12 @@ export interface DetailedStatementData {
   outstanding_balance_cents: number;
   /** Gross positive invoice balance; open credit memos remain separate by design. */
   open_credit_cents: number;
-  /** Gross open invoices less unapplied credit memos; may be negative. */
+  /** Gross open invoices less unapplied credit memos, BEFORE prepayment; show amountDue via getStatementAccountPosition. May be negative. */
   net_account_position_cents: number;
+  /** Today's unapplied prepayment (sum of prepay_credits.balance_cents, verified equal to customers.prepay_balance_cents); a past-dated call refuses if prepay changed after the cutoff. */
+  prepay_available_cents: number;
+  /** Gross open invoices less unapplied credit memos less available prepayment; may be negative. */
+  amount_due_cents: number;
   as_of_date: string;
   mode: 'summary' | 'detailed';
 }

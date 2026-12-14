@@ -1,0 +1,8 @@
+## 2026-12-13 - Statement screens show available prepayment (#3629)
+
+- Statement PDFs (single, batch print) and statement emails now show the customer's available prepayment and subtract it from the amount due, the same way credit memos already work. The label stays "Net account position".
+- Emailing statements to several customers now builds every selected statement first and sends nothing if any one fails, naming that customer.
+- A new "Send again" button re-sends a corrected statement even when one already went out for that date. The automatic send key changed (adds -v2), so earlier sent emails are left alone.
+- The overdue-reminder hold now also counts available prepayment: a customer whose credit memos plus prepayment cover the whole overdue total is held, partial cover still reminds.
+- After a "Send again" run with failed or unconfirmed sends, the button becomes "Retry the same send" and reuses the same id, so customers already sent are not emailed twice. Reminders are paused (and the button disabled) while the aging list has not loaded, so a prepaid customer is never reminded by mistake. Month-End and statement screens explain a prepayment total that is out of step in plain words.
+- "Retry the same send" goes only to the customers whose email was not confirmed delivered, names them and the frozen statement date in its confirm, and stays until they are confirmed (opening the plain Email dialog no longer drops it). The statement error that names a customer is shown on screen only, never sent to error reporting. Print checks every statement is the right customer, date and mode before skipping an empty one. A farm name longer than three header lines now ends in "...".
