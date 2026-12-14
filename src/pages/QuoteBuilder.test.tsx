@@ -216,7 +216,7 @@ vi.mock('../components/quotes/QuoteCustomerChecks', async (importOriginal) => ({
 vi.mock('../lib/customerTier', () => ({ readAssignedTier: mockReadAssignedTier }));
 
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'user-1', role: authState.role, full_name: 'Test Admin' }, role: authState.role }),
+  useAuth: () => ({ profile: { id: 'user-1', role: authState.role, full_name: 'Test Admin' }, role: authState.role, deniedPages: [] }),
 }));
 
 vi.mock('../components/ui/Toast', () => ({
@@ -596,10 +596,11 @@ describe('QuoteBuilder', () => {
     expect(mockRpc.mock.calls.some(([name]) => name === 'save_quote')).toBe(false);
   });
 
-  it('keeps Schedule job working on another rep’s planned draft without saving the draft', async () => {
+  // #3866: the booking's saved rep (salesman_id) schedules even when someone else created the draft.
+  it('keeps Schedule job working for the booking rep on a draft someone else created, without saving the draft', async () => {
     authState.role = 'sales_rep';
     const fixture = makeQuoteFixture('draft', 7);
-    const quote = { ...fixture.quote, created_by: 'other-user', is_planned: true };
+    const quote = { ...fixture.quote, created_by: 'other-user', salesman_id: 'user-1', is_planned: true };
     const section = { ...fixture.section, field_id: 'field-1' };
     mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote
       : table === 'quote_sections' ? [section] : table === 'quote_items' ? [fixture.item]
@@ -618,6 +619,21 @@ describe('QuoteBuilder', () => {
     })));
     expect(mockRpc.mock.calls.some(([name]) => name === 'save_quote')).toBe(false);
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/jobs/job-1881'));
+  });
+
+  it('hides Schedule job from a rep who is not the booking rep, even its creator (#3866)', async () => {
+    authState.role = 'sales_rep';
+    const fixture = makeQuoteFixture('draft', 7);
+    const quote = { ...fixture.quote, created_by: 'user-1', salesman_id: 'other-user', is_planned: true };
+    const section = { ...fixture.section, field_id: 'field-1' };
+    mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote
+      : table === 'quote_sections' ? [section] : table === 'quote_items' ? [fixture.item]
+        : table === 'products' ? [fixture.product] : table === 'fields' ? [HOME_QUARTER_OF_CUSTOMER_1] : [], error: null }));
+    renderQuoteBuilder(quote.id);
+    expect(await screen.findByRole('combobox', { name: 'Customer' })).toBeInTheDocument();
+    expect(await screen.findByText('Section total')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Schedule job' })).not.toBeInTheDocument();
+    expect(screen.getByText("Only the booking's rep can schedule")).toBeInTheDocument();
   });
 
   it('keeps another rep’s revised booking price edits available', async () => {
