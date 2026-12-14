@@ -747,7 +747,7 @@ Live migration `20260722091359_supplier_pricing_workbook_v2_product_info.sql` up
 The retained Phase 1a `preview_product_pricing_changes` and `apply_product_pricing_change_set` functions are private inner engines after live hardening `20260722100456_revoke_inner_pricing_rpc_access`. Application roles call only the governed cost-basis wrapper pair; SECURITY DEFINER wrappers invoke the inner engines as owner.
 
 ### Custom Application Workflow
-- `create_job_from_quote_section(p_quote_id, p_section_id, p_performed_by, p_idempotency_key)` -> jsonb {job_id} -- Creates scheduled job from planned quote section with pre-filled chemicals and fields
+- `create_job_from_quote_section(p_quote_id, p_section_id, p_performed_by, p_idempotency_key)` -> jsonb {job_id} -- Creates scheduled job from planned quote section with pre-filled chemicals and fields. Only an active admin, or the active sales rep saved as the booking's rep (`quotes.salesman_id`), may call it; anyone else gets `QUOTE_NOT_YOUR_BOOKING` (#3866, 20270428130000; Mason 2026-12-14).
 - `get_program_completion(p_season)` -> jsonb array -- Office-only (active admin or sales rep) browser RPC for Today and Program Tracker. Returns planned and confirmed applied acres per program section and excludes removed quotes. The quote determines the reporting season. The reader counts saved application passes for a field the program's farm owns or pays for and excludes ticket-only acreage.
 
 ### Field Application Workflow V2 / Phase 1 (2026-04-29 rewrite)
