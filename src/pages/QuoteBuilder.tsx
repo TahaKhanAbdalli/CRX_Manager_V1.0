@@ -185,6 +185,16 @@ const CONFIDENCE_LEVELS: { value: BookingConfidence | null; label: string; help:
   { value: null, label: 'Just quoting', help: 'Price only. Nothing is held or bought.' },
 ];
 const FIRM_DRAFT_HELP = 'Holds stock once this booking is sent. Nothing is held while it is a draft.';
+// PR 6 auto-save (#3285): Mason asked for every 30 seconds.
+const AUTO_SAVE_MS = 30_000;
+// What save_quote's reply writes back into the sections (ids, level baselines): not the rep's edits.
+const AUTO_SAVE_BOOKKEEPING = new Set(['id', 'confidence_loaded', 'confidence_set_at_switch_on']);
+// Matches no form, so the quote stays unsaved until the next save.
+const EDITED_DURING_AUTO_SAVE = JSON.stringify(['edited during auto-save']);
+const AUTO_SAVE_BUSY = 'An auto-save is finishing. Try again in a moment.';
+// A save clears each saved level's review tick, so the form it leaves matches the sent one either way.
+const matchesAutoSaved = (sent: string, now: string): boolean => now === sent
+  || now === JSON.stringify(JSON.parse(sent), (key, value) => (key === 'confidence_reviewed' ? undefined : value));
 const confidenceLevel = (value: BookingConfidence | null | undefined) =>
   CONFIDENCE_LEVELS.find((level) => level.value === (value ?? null)) ?? CONFIDENCE_LEVELS[2];
 const CONFIDENCE_BADGE: Record<string, 'success' | 'warning' | 'default'> = { firm: 'success', maybe: 'warning', quote: 'default' };
@@ -636,6 +646,25 @@ export default function QuoteBuilder() {
 
   const [loading, setLoading] = useState(isEditing);
   const [saving, setSaving] = useState(false);
+  // PR 6 auto-save (#3285): one at a time, never with the form locked. A quiet refusal pauses it
+  // until the rep presses Save draft or opens another quote.
+  // The quote an auto-save is running for: it blocks only that quote's saves (keys and row versions are per quote).
+  const [autoSavingFor, setAutoSavingFor] = useState<string | null>(null);
+  const autoSaveInFlightRef = useRef<string | null>(null);
+  const autoSaving = autoSavingFor !== null && autoSavingFor === (id ?? null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const autoSavePausedRef = useRef(false);
+  // Why the last auto-save returned nothing: 'deferred' tries again next tick; anything else pauses it.
+  const autoSaveOutcomeRef = useRef<'deferred' | 'job' | 'refused'>('refused');
+  // Set each render: is an auto-save of this edit snapshot still due right now? Read just before sending.
+  // The edit snapshot on screen now, for the runner's own check when a save answers.
+  const autoSaveLatestEditRef = useRef('');
+  const autoSaveStillDueRef = useRef<(editAtTick: string) => boolean>(() => false);
+  const [autoSaveNote, setAutoSaveNote] = useState<{ kind: 'problems' | 'paused' | 'job' | 'reload' } | { kind: 'saved'; at: Date } | null>(null);
   // Kept locally rather than in generated DB types until post-apply regeneration.
   const quoteRowVersionRef = useRef<number | null>(null);
   // KI-190: the booking version the open Partial Order dialog was prepared from, read from the
@@ -786,6 +815,8 @@ export default function QuoteBuilder() {
   // changed it this session (see src/lib/commissionSplitConcurrency.ts).
   const loadedCommissionSplitRef = useRef<CommissionSplit | null>(null);
   const commissionSplitTouchedRef = useRef(false);
+  // Counts the rep's split edits, so a reply clears the touched flag only for the edit it carried (PR 6).
+  const commissionTouchSerialRef = useRef(0);
   // Where the split came from, or a pending choice to take the customer's (plan 2026-11-18); and the split the app
   // last put there. A split that differs from it was changed by hand, which a customer change must never overwrite
   // (a touch that leaves the same split is not a change: Taha's test, 18 Nov).
@@ -1194,11 +1225,32 @@ export default function QuoteBuilder() {
     [customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned],
   );
   const cleanSnapshotRef = useRef('');
+  // The form without what a save itself writes back (section ids, booking-level baselines), so an
+  // auto-save can tell the rep's edits typed while it ran from its own bookkeeping.
+  const editSnapshot = useMemo(
+    // A save writes "not reviewed" as false where it was unset: the same to the rep, so the same here.
+    () => JSON.stringify(JSON.parse(formSnapshot), (key, value) => (AUTO_SAVE_BOOKKEEPING.has(key)
+      || (key === 'confidence_reviewed' && value !== true) ? undefined : value)),
+    [formSnapshot],
+  );
+  // The edit snapshot an auto-save sent, set when it commits; the quote turns clean only if the form still matches.
+  const autoSaveSentRef = useRef<string | null>(null);
+  // The same while it is in flight: a form typed back to the old saved one must not turn clean meanwhile.
+  const autoSaveInFlightEditRef = useRef<string | null>(null);
 
   // Whatever is on screen when the quote turns clean (loaded, saved, reverted) is "no changes".
   // Declared before the check below so it runs first in the same commit.
   useEffect(() => {
-    if (!isDirty) cleanSnapshotRef.current = formSnapshot;
+    if (isDirty) return;
+    const sent = autoSaveSentRef.current ?? autoSaveInFlightEditRef.current;
+    autoSaveSentRef.current = null;
+    if (sent !== null && !matchesAutoSaved(sent, editSnapshot)) {
+      // Typed while the auto-save ran: not saved yet, even if typed back to the old saved form.
+      cleanSnapshotRef.current = EDITED_DURING_AUTO_SAVE;
+      setIsDirty(true);
+      return;
+    }
+    cleanSnapshotRef.current = formSnapshot;
   // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the quote turns clean, not on every edit
   }, [isDirty]);
 
@@ -2024,6 +2076,7 @@ export default function QuoteBuilder() {
     putSplit(theirs ?? NEW_QUOTE_SPLIT);
     autoSplitRef.current = theirs ?? NEW_QUOTE_SPLIT;
     commissionSplitTouchedRef.current = true;
+    commissionTouchSerialRef.current += 1;
     setSplitNote(theirs ? { kind: 'from', customer: cust.farm_name, split: theirs }
       : { kind: 'none', customer: cust.farm_name, unusable: cust.default_commission_split != null }); // Sol LOW
   };
@@ -2839,7 +2892,15 @@ export default function QuoteBuilder() {
     setJumpCount((n) => n + 1);
   };
 
-  const saveQuote = async (newStatus?: QuoteStatus): Promise<string | null> => {
+  // `auto` (PR 6): the auto-save. Same request and checks, but it never asks, jumps or toasts; a
+  // refusal just returns null (the caller pauses auto-save). A committed save's reprice warning still shows.
+  const saveQuote = async (newStatus?: QuoteStatus, auto = false): Promise<string | null> => {
+    // One save at a time on the one retry key and row version.
+    if (!auto && autoSaveInFlightRef.current !== null && autoSaveInFlightRef.current === id) {
+      toast('warning', AUTO_SAVE_BUSY);
+      return null;
+    }
+    const say: typeof toast = auto ? () => {} : toast;
     // Fail closed when the loaded quote is not the quote the URL names. The
     // skeleton normally hides the form for the whole transition, but a load that
     // ERRORS clears `loading` while deliberately keeping the previous quote's
@@ -2850,35 +2911,35 @@ export default function QuoteBuilder() {
     // A first load that failed leaves `quoteId` equal to the URL's id over an empty
     // form; saving that would replace the real quote's lines (To-Do 10.5).
     if (isEditing && (quoteId !== id || installedQuoteId !== id)) {
-      toast('error', 'This quote has not finished loading. Refresh the page before saving so your changes go to the right quote.');
+      say('error', 'This quote has not finished loading. Refresh the page before saving so your changes go to the right quote.');
       return null;
     }
     if (draftEditLocked) {
-      toast('error', DRAFT_EDIT_PERMISSION_MESSAGE);
+      say('error', DRAFT_EDIT_PERMISSION_MESSAGE);
       return null;
     }
     // Never save a quote whose customer, section fields or product list did not load.
     if (customerId && !selectedCustomer) {
-      toast('error', customerLoadError ?? 'The selected customer could not be loaded. Choose the customer again before saving.');
+      say('error', customerLoadError ?? 'The selected customer could not be loaded. Choose the customer again before saving.');
       return null;
     }
     if (unresolvedFieldIds.length > 0) {
-      toast('error', fieldLoadError ?? 'The fields on this quote are still loading. Try again in a moment.');
+      say('error', fieldLoadError ?? 'The fields on this quote are still loading. Try again in a moment.');
       return null;
     }
     if (productsLoadFailed) {
-      toast('error', 'Products failed to load. Refresh the page before saving this quote.');
+      say('error', 'Products failed to load. Refresh the page before saving this quote.');
       return null;
     }
     if (!referenceDataReady) {
-      toast('error', 'Products are still loading. Try again in a moment.');
+      say('error', 'Products are still loading. Try again in a moment.');
       return null;
     }
     if (!quoteNumber) {
       if (quoteNumberLoading) {
-        toast('error', 'The quote number is still loading. Please wait a moment and try again.');
+        say('error', 'The quote number is still loading. Please wait a moment and try again.');
       } else {
-        toast('error', `A quote number could not be confirmed. ${isEditing ? 'Please refresh and try again.' : 'Use Retry quote number to try again.'}`);
+        say('error', `A quote number could not be confirmed. ${isEditing ? 'Please refresh and try again.' : 'Use Retry quote number to try again.'}`);
       }
       return null;
     }
@@ -2886,16 +2947,18 @@ export default function QuoteBuilder() {
     // Every plain form problem at once (PR 5, E4), before any confirmation question.
     const problems = saveProblemsNow();
     if (problems.length > 0) {
+      if (auto) return null;
       setSaveProblemsFor(saveProblemsScope);
-      toast('error', notSavedMessage(problems.length));
+      say('error', notSavedMessage(problems.length));
       goToProblem(problems[0].target);
       return null;
     }
     // Only a missing customer makes this null, and that is listed above; this narrows the type.
     if (!selectedCustomer) return null;
-    setSaveProblemsFor(null);
+    if (!auto) setSaveProblemsFor(null);
     const checkedAcres = uncheckedAcres(sections);
-    if (!(await confirmAutoAcres())) return null;
+    // The acres check is a question, so only a pressed Save asks it.
+    if (auto ? checkedAcres.size > 0 : !(await confirmAutoAcres())) return null;
 
     if (priceLocked) {
       const unconfirmed = sections.flatMap((sec) => sec.items).find((item) => {
@@ -2903,7 +2966,7 @@ export default function QuoteBuilder() {
         return raise && item.grower_confirmed_cents !== raise.toCents;
       });
       if (unconfirmed) {
-        toast('error', 'A booked price went up. Tick "Grower agreed" under that price once the grower has agreed, then save.');
+        say('error', 'A booked price went up. Tick "Grower agreed" under that price once the grower has agreed, then save.');
         return null;
       }
     }
@@ -2922,11 +2985,12 @@ export default function QuoteBuilder() {
     if (routeQuoteIdRef.current !== routeAtTierRead || quoteLoadSerialRef.current !== loadAtTierRead) return null;
     // The tier, customer or tick changed during the read: this save would send the old ones (Luna, #1605).
     if (tierInputsRef.current !== `${customerId}|${tier}|${tierChoice}`) {
-      toast('error', 'The price tier or customer changed while saving. Save again.');
+      if (auto) autoSaveOutcomeRef.current = 'deferred';
+      say('error', 'The price tier or customer changed while saving. Save again.');
       return null;
     }
     if (currentAssignedTier === null) {
-      toast('error', "The customer's price tier could not be checked. Try again in a moment.");
+      say('error', "The customer's price tier could not be checked. Try again in a moment.");
       return null;
     }
     if (currentAssignedTier !== selectedCustomer.assigned_tier) {
@@ -2934,10 +2998,24 @@ export default function QuoteBuilder() {
       setCustomerRow((row) => (row?.id === customerId ? { ...row, assigned_tier: currentAssignedTier } : row));
     }
     if (tier !== currentAssignedTier && tierChoice !== tierChoiceKey(id, customerId, tier, currentAssignedTier)) {
-      toast('error', customerView
+      say('error', customerView
         ? 'Turn off Customer View and confirm the price tier before saving.'
         : `This customer is assigned Tier ${currentAssignedTier}. Use Tier ${currentAssignedTier}, or tick "Quote at Tier ${tier} anyway", before saving.`);
       return null;
+    }
+
+    if (auto) {
+      // Read last, so a job made from this draft by anyone (reps and admins see every job) stops it:
+      // its save would re-sync that job's stock, and auto-save never touches holds or orders.
+      const jobs = await supabase.from('jobs').select('id', { count: 'exact', head: true })
+        .eq('quote_id', id as string).neq('status', 'cancelled').is('deleted_at', null);
+      if (!jobs.error && jobs.count !== 0) autoSaveOutcomeRef.current = 'job';
+      if (jobs.error || jobs.count !== 0) return null;
+      // Nothing typed or opened since the tick, so the request is the form on screen (Astra).
+      if (!autoSaveStillDueRef.current(editSnapshot)) {
+        autoSaveOutcomeRef.current = 'deferred';
+        return null;
+      }
     }
 
     // Minted before the payload so the frozen clock can be bound to it. `getKey`
@@ -3047,6 +3125,14 @@ export default function QuoteBuilder() {
         }),
     }));
 
+    // What this request sends, so its reply marks as saved only what it carried: an edit typed while an
+    // auto-save runs (the form stays open) keeps its own flags for the next save (PR 6).
+    const commissionTouchAtSend = commissionTouchSerialRef.current;
+    const commissionTouchedAtSend = commissionSplitTouchedRef.current;
+    const acresFilledAtSend = sectionAcresFilled;
+    const tierUndoAtSend = useTierUndoRef.current;
+    const levelSent = (sec: LocalSection) => JSON.stringify([sec.confidence ?? null, sec.confidence_reviewed === true]);
+    const levelsAtSend = new Map(sections.map((sec) => [sec._key, { key: levelSent(sec), confidence: sec.confidence ?? null }]));
     try {
       // Which record, and which editing session of it, this request belongs to —
       // captured BEFORE it is sent. The entry check at the top of this function
@@ -3076,7 +3162,14 @@ export default function QuoteBuilder() {
       // The record this request actually targets — component state, not the route.
       // Null on a create, which has no record to reopen.
       const quoteIdAtSend = (quoteId && isEditing) ? quoteId : null;
-      const { data, error } = await runWithBelowCostApproval((reason) => {
+      // From here the request may reach the database, so the form it carries is what an edit is checked against.
+      if (auto) autoSaveInFlightEditRef.current = editSnapshot;
+      // An auto-save never asks for a below-cost approval: it sends the first attempt only, and a
+      // refusal just stops it (Save draft asks).
+      const runSave: typeof runWithBelowCostApproval = auto
+        ? async (attempt) => attempt(null, null)
+        : runWithBelowCostApproval;
+      const { data, error } = await runSave((reason) => {
         // `reason` is non-null ONLY on the post-approval retry, so this never
         // touches the first send.
         //
@@ -3092,7 +3185,7 @@ export default function QuoteBuilder() {
         // rolls back, and the retry is never sent — so unlike the lost-reply
         // case below, the outcome is known and the message may say so.
         if (reason !== null && editingSessionChanged()) {
-          toast('error', `Quote ${quoteNumberAtSend || 'you were editing'} was not saved. The below-cost approval finished after you left that quote, so it was not applied. Reopen the quote and save again.`);
+          say('error', `Quote ${quoteNumberAtSend || 'you were editing'} was not saved. The below-cost approval finished after you left that quote, so it was not applied. Reopen the quote and save again.`);
           throw new BelowCostApprovalHandledError();
         }
         return supabase.rpc('save_quote', withBelowCostReason('save_quote', {
@@ -3138,10 +3231,12 @@ export default function QuoteBuilder() {
         if (hasRpcCode(error, RpcErrorCodes.IDEMPOTENCY_PAYLOAD_CONFLICT) && quoteIdAtSend) {
           payloadConflictQuoteIdRef.current = quoteIdAtSend;
         }
-        toast('error', `Quote ${quoteNumberAtSend || 'you were editing'} could not be confirmed as saved. Reopen it to check, and save again if your changes are missing.`);
+        say('error', `Quote ${quoteNumberAtSend || 'you were editing'} could not be confirmed as saved. Reopen it to check, and save again if your changes are missing.`);
         return null;
       }
 
+      // Save draft repeats the same request, so it meets the same refusal and shows today's dialog.
+      if (error && auto) return null;
       if (error) {
         if (hasRpcCode(error, RpcErrorCodes.QUOTE_STALE_WRITE)
           || hasRpcCode(error, RpcErrorCodes.COMMISSION_SPLIT_CONFLICT)
@@ -3156,10 +3251,10 @@ export default function QuoteBuilder() {
           return null;
         }
         if (hasRpcCode(error, RpcErrorCodes.QUOTE_PRICE_ONLY_FOR_OTHER_REPS)) {
-          toast('error', 'This is another rep\'s booking, so you can change its prices only. Undo your other changes and save again, or ask the booking\'s rep or an admin to make them.');
+          say('error', 'This is another rep\'s booking, so you can change its prices only. Undo your other changes and save again, or ask the booking\'s rep or an admin to make them.');
           return null;
         }
-        toast('error', error.message || 'Failed to save quote');
+        say('error', error.message || 'Failed to save quote');
         return null;
       }
 
@@ -3190,7 +3285,7 @@ export default function QuoteBuilder() {
         // An EXISTING quote is different: reloading it IS the authoritative
         // resolution, and the reload path releases the key deliberately.
         if (!editingSessionChanged()) {
-          toast('error', saveQuoteIntentScope === 'new'
+          say('error', saveQuoteIntentScope === 'new'
             ? 'The save came back without an ID, so it is unknown whether this quote was created. Press Save Draft again WITHOUT reloading. The retry replays the same request, so the server returns the original result instead of creating a second quote.'
             : 'The quote save came back without an ID, so its outcome is unknown. Reload the quote before making further changes.');
         }
@@ -3245,9 +3340,10 @@ export default function QuoteBuilder() {
         savedLineIdsRef.current = savedLineIds;
         setSavedLineIdByKey(new Map(savedLineIds));
         // A saved fill counts as the rep's acres: the section box no longer refills it.
-        setSectionAcresFilled(new Map());
-        // The save is the new baseline: a later tier change no longer undoes "Use Tier N".
-        useTierUndoRef.current = new Map();
+        setSectionAcresFilled((prev) => new Map([...prev].filter(([key, acres]) =>
+          !sentLineProducts.has(key) || acresFilledAtSend.get(key) !== acres)));
+        // The save is the new baseline: a later tier change no longer undoes "Use Tier N" (one made since stays).
+        if (useTierUndoRef.current === tierUndoAtSend) useTierUndoRef.current = new Map();
         // The save recorded any changed price; read the record the database will check.
         await refreshPriceChanges(result.quote_id);
         if (editingSessionChanged()) return null;
@@ -3268,8 +3364,12 @@ export default function QuoteBuilder() {
       });
       setSections((prev) => prev.map((sec) => {
         const id = sectionIds?.[sec._key];
-        if (typeof id === 'string') return saved({ ...sec, id });
-        return saved(sectionIds ? sec : { ...sec, id: undefined });
+        const withId = typeof id === 'string' ? { ...sec, id } : sectionIds ? sec : { ...sec, id: undefined };
+        // A section added since this request left keeps its level unsaved; one changed since keeps its new
+        // level and review, over the level this request saved.
+        const sent = levelsAtSend.get(sec._key);
+        if (!sent) return withId;
+        return sent.key === levelSent(sec) ? saved(withId) : { ...withId, confidence_loaded: sent.confidence };
       }));
       // The save committed, but conversion and other chained actions must not
       // continue unless this tab can install the exact authoritative token.
@@ -3280,12 +3380,12 @@ export default function QuoteBuilder() {
       // an untouched save keeps the old baseline (still shown in the editor) so a
       // later edit fail-closed-conflicts if another tab changed the split.
       loadedCommissionSplitRef.current = nextLoadedSplitSnapshot({
-        touched: commissionSplitTouchedRef.current,
+        touched: commissionTouchedAtSend,
         prevLoaded: loadedCommissionSplitRef.current,
         echoed: result.commission_split,
         currentValue: { splits: commissionSplit.splits },
       });
-      commissionSplitTouchedRef.current = false;
+      if (commissionTouchSerialRef.current === commissionTouchAtSend) commissionSplitTouchedRef.current = false;
       if (!quoteId || !isEditing) {
         setQuoteId(savedQuoteId);
         setInstalledQuoteId(savedQuoteId);
@@ -3311,7 +3411,8 @@ export default function QuoteBuilder() {
         toast('warning', `The quote was saved, but ${repricedCount} priced at today's catalog price, which changed since this page loaded. Reload the quote to see the saved prices before sending it.`);
         return null;
       }
-      if (isAdmin && savedLineIdsRef.current.size > 0) {
+      // Not after an auto-save: the form stayed open, so it could reprice over a tier changed meanwhile.
+      if (isAdmin && !auto && savedLineIdsRef.current.size > 0) {
         await refreshSavedLineCosts(editingSessionChanged);
       }
       // A rep who moved to another quote meanwhile never checked that quote's acres (Codex, #2713).
@@ -3320,12 +3421,13 @@ export default function QuoteBuilder() {
     } catch (err: unknown) {
       if (isBelowCostApprovalHandledError(err)) return null;
       Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { extra: { context: 'save_quote' } });
-      toast('error', err instanceof Error ? err.message : 'Failed to save quote');
+      say('error', err instanceof Error ? err.message : 'Failed to save quote');
       return null;
     }
   };
 
   const handleSaveDraft = async () => {
+    if (autoSaveInFlightRef.current !== null && autoSaveInFlightRef.current === id) { toast('warning', AUTO_SAVE_BUSY); return; }
     setSaving(true);
     // Always unlock the form (it is locked while saving), whatever the steps below throw.
     try {
@@ -3333,6 +3435,8 @@ export default function QuoteBuilder() {
       const result = await saveQuote(savesAsRevised ? 'revised' : 'draft');
       if (result) {
         setIsDirty(false);
+        autoSavePausedRef.current = false;
+        setAutoSaveNote(null);
         toast('success', savesAsRevised ? 'Changes saved. Send the quote again when it is ready.' : 'Quote saved as draft');
         trackBusinessEvent(isEditing ? 'quote_updated' : 'quote_created', {
           message: `Quote ${quoteNumber} ${isEditing ? 'updated' : 'created'}`,
@@ -3383,6 +3487,8 @@ export default function QuoteBuilder() {
           setTierChoice((choice) => (choice.startsWith('new:') ? `${result}${choice.slice(3)}` : choice));
       keepTierChoiceForRef.current = result;
           keepPdfLayoutForRef.current = result;
+          // #3672: the saved page reloads the quote, so nothing may be typed until it has (the reload would drop it).
+          setLoading(true);
           navigate(`/quotes/${result}`, { replace: true });
         }
       }
@@ -3616,6 +3722,7 @@ export default function QuoteBuilder() {
   // closed via its orders first (parity with the Quotes list bulk-delete skip).
   const setTerminalStatus = async (newStatus: 'declined' | 'cancelled') => {
     if (!id) return;
+    if (autoSaveInFlightRef.current !== null && autoSaveInFlightRef.current === id) { toast('warning', AUTO_SAVE_BUSY); return; }
     const verb = newStatus === 'declined' ? 'decline' : 'cancel';
     setStatusActionLoading(true);
     try {
@@ -4198,6 +4305,7 @@ export default function QuoteBuilder() {
   const handleScheduleJob = async (sectionKey: string) => {
     const sec = sections.find((s) => s._key === sectionKey);
     if (!sec || !quoteId || !profile) return;
+    if (autoSaveInFlightRef.current !== null && autoSaveInFlightRef.current === id) { toast('warning', AUTO_SAVE_BUSY); return; }
     // A section with no saved id (new, or re-created by a save whose reply had no section map) cannot be named.
     if (!sec.id) {
       toast('error', 'This section is not saved yet. Save the quote, then reload it if this message comes back, before scheduling a job from it.');
@@ -4985,7 +5093,7 @@ export default function QuoteBuilder() {
 
   // Save draft's disabled state, shared by the page's Save buttons, the preview's Save quote and Ctrl+S.
   // Also off while a template creates its draft: that draft replaces this page, so a save then would race it.
-  const saveDraftDisabled = (!canEdit && isEditing) || (!isEditing && quoteNumberLoading) || (!isDirty && !saving) || creatingFromTemplate;
+  const saveDraftDisabled = (!canEdit && isEditing) || (!isEditing && quoteNumberLoading) || (!isDirty && !saving) || creatingFromTemplate || autoSaving;
   // Ctrl+S / Cmd+S presses Save draft, only while that button is on screen and can be clicked.
   useSaveShortcut(handleSaveDraft, !loading && !(isEditing && id && installedQuoteId !== id && quoteLoadFailedId === id)
     && (!isEditing || canEdit) && !saveDraftDisabled && !saving && !converting);
@@ -5026,6 +5134,87 @@ export default function QuoteBuilder() {
   // B4 (PR 1): the template and the rollover copy the SAVED quote, so unsaved or in-flight edits would be left out.
   const saveFirstReason = programSaveInProgress ? 'Wait for the save to finish.'
     : isDirty ? 'Save first. Your unsaved changes would be left out.' : null;
+
+  // PR 6 auto-save (#3285): a saved, loaded draft this user may edit, with unsaved edits, while nothing else
+  // saves or asks (so never during Send, Book or Schedule). Never a draft a spray job was made from: its save
+  // re-syncs the job's stock, and auto-save never touches holds or orders.
+  const autoSaveJobOff = isEditing && status === 'draft' && sections.some(hasLiveJob);
+  // A save leaves out a line with no product yet, so auto-save waits rather than mark its typed values saved.
+  const autoSaveEmptyLine = sections.some((sec) => sec.items.some((item) => !item.product_id));
+  const autoSaveDue = (): boolean => {
+    const ready: unknown[] = [isEditing, id, status === 'draft', quoteId === id, installedQuoteId === id, canEdit, isDirty,
+      // Still loading: wait for the next tick rather than stop.
+      referenceDataReady, unresolvedFieldIds.length === 0, quoteNumber];
+    const busy: unknown[] = [loading, customerView, autoSaveJobOff, formLocked, revising, schedulingJobSectionKey,
+      emailingGrower, statusActionLoading, staleSaveOpen, acresCheck, quoteVersionRecoveryRequiredRef.current,
+      productsLoadFailed, customerId && !selectedCustomer, autoSaveEmptyLine,
+      // Any open pop-up (preview and send, book, schedule, below-cost approval, leave-page) waits too.
+      document.querySelector('[aria-modal="true"]')];
+    return ready.every(Boolean) && !busy.some(Boolean);
+  };
+  const runAutoSave = async () => {
+    const quoteAtTick = id;
+    if (!quoteAtTick || autoSaveInFlightRef.current !== null || autoSavePausedRef.current || !autoSaveDue()) return;
+    // PR 5's shared check: problems only show as a quiet line, never a toast, jump or list.
+    if (saveProblemsNow().length > 0) { setAutoSaveNote({ kind: 'problems' }); return; }
+    const routeAtTick = routeQuoteIdRef.current;
+    const loadAtTick = quoteLoadSerialRef.current;
+    // Read through a function: the save sets it while this awaits.
+    const outcome = () => autoSaveOutcomeRef.current;
+    const deferred = () => outcome() === 'deferred';
+    const sameSession = () => mountedRef.current && routeQuoteIdRef.current === routeAtTick && quoteLoadSerialRef.current === loadAtTick;
+    const stop = (kind: 'paused' | 'job') => {
+      autoSavePausedRef.current = true;
+      // A committed save whose reply asks for a reload (repriced lines, unconfirmed row version) says so.
+      setAutoSaveNote({ kind: kind === 'paused' && quoteVersionRecoveryRequiredRef.current ? 'reload' : kind });
+      // A sent request may have reached the database, so a form typed back to the old saved one stays unsaved.
+      if (autoSaveInFlightEditRef.current !== null) cleanSnapshotRef.current = EDITED_DURING_AUTO_SAVE;
+    };
+    autoSaveInFlightRef.current = quoteAtTick;
+    setAutoSavingFor(quoteAtTick);
+    try {
+      autoSaveOutcomeRef.current = 'refused';
+      const saved = await saveQuote('draft', true);
+      if (!sameSession()) return;
+      if (saved && matchesAutoSaved(editSnapshot, autoSaveLatestEditRef.current)) {
+        autoSaveSentRef.current = editSnapshot;
+        setIsDirty(false);
+        setAutoSaveNote({ kind: 'saved', at: new Date() });
+      } else if (saved) {
+        // Typed while it ran: saved up to the request, the rest waits for the next one.
+        cleanSnapshotRef.current = EDITED_DURING_AUTO_SAVE;
+        setAutoSaveNote({ kind: 'saved', at: new Date() });
+      } else if (outcome() === 'job') {
+        stop('job');
+      } else if (!deferred()) {
+        stop('paused');
+      }
+    } catch (err: unknown) {
+      Sentry.captureException(err, { tags: { action: 'quote_auto_save' } });
+      if (sameSession()) stop('paused');
+    } finally {
+      autoSaveInFlightEditRef.current = null;
+      if (autoSaveInFlightRef.current === quoteAtTick) autoSaveInFlightRef.current = null;
+      if (mountedRef.current) setAutoSavingFor((current) => (current === quoteAtTick ? null : current));
+    }
+  };
+  const autoSaveTickRef = useRef(runAutoSave);
+  useLayoutEffect(() => {
+    autoSaveTickRef.current = runAutoSave;
+    autoSaveStillDueRef.current = (editAtTick) => mountedRef.current && editAtTick === editSnapshot && autoSaveDue();
+    autoSaveLatestEditRef.current = editSnapshot;
+  });
+  useEffect(() => {
+    const timer = window.setInterval(() => { void autoSaveTickRef.current(); }, AUTO_SAVE_MS);
+    return () => window.clearInterval(timer);
+  }, []);
+  // Another quote, or a reload of this one, starts fresh.
+  useEffect(() => {
+    autoSavePausedRef.current = false;
+    autoSaveSentRef.current = null;
+    autoSaveInFlightEditRef.current = null;
+    setAutoSaveNote(null);
+  }, [id, quoteLoadCount]);
   const programDisabledReason = otherRepsQuote ? "Only the quote's rep or an admin can add sections from a program."
     : programSaveInProgress ? 'Wait for the save to finish.'
     : !canImportProgram ? 'Loading the quote…' : null;
@@ -5195,13 +5384,13 @@ export default function QuoteBuilder() {
       variant="secondary"
       icon={<Save className="w-4 h-4" />}
       onClick={handleSaveDraft}
-      loading={saving}
+      loading={saving || autoSaving}
       // Nothing to save until something changes: repeated clicks would only resend the same quote.
       disabled={saveDraftDisabled}
       title={!isDirty && !saving ? 'No changes to save' : undefined}
       className={`${tall} ${className}`}
     >
-      {saving ? 'Saving…' : savesAsRevised ? 'Save changes' : 'Save draft'}
+      {saving || autoSaving ? 'Saving…' : savesAsRevised ? 'Save changes' : 'Save draft'}
     </Button>
   );
   // The preview's send panel: an unsaved quote offers Save quote first, and Email says why it is off.
@@ -5233,6 +5422,24 @@ export default function QuoteBuilder() {
     <span className="inline-flex items-center gap-1.5 text-sm text-amber-800">
       <Clock className="w-4 h-4" aria-hidden="true" />
       Unsaved changes
+    </span>
+  );
+  const autoSaveProblemCount = autoSaveNote?.kind === 'problems' && isDirty ? saveProblemsNow().length : 0;
+  const autoSaveText = !isEditing || status !== 'draft' || !canEdit || customerView ? null
+    : autoSaveJobOff || autoSaveNote?.kind === 'job' ? 'Auto-save is off: a job was scheduled from this quote.'
+    : autoSaving ? 'Auto-saving…'
+    : autoSaveNote?.kind === 'reload' ? 'Auto-save stopped: reload the quote.'
+    : autoSaveNote?.kind === 'paused' && isDirty ? 'Auto-save stopped: press Save draft.'
+    : autoSaveProblemCount > 0 ? notSavedMessage(autoSaveProblemCount)
+    : autoSaveEmptyLine && isDirty ? 'Auto-save waits: pick a product for the new line.'
+    : autoSaveNote?.kind === 'saved' && !isDirty ? `Auto-saved ${autoSaveNote.at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+    : null;
+  const autoSaveNeedsAction = (autoSaveNote?.kind === 'paused' && isDirty) || autoSaveNote?.kind === 'reload' || autoSaveProblemCount > 0;
+  // Only a line that asks for something is announced; "Saving…" and "Auto-saved" every 30 s would be noise.
+  const autoSaveLine = (
+    <span data-testid="quote-auto-save" className={`text-sm ${autoSaveNeedsAction ? 'text-amber-800' : 'text-secondary'}`}>
+      <span role="status">{autoSaveNeedsAction || autoSaveText?.startsWith('Auto-save is off') ? autoSaveText : null}</span>
+      <span aria-hidden="true">{autoSaveNeedsAction || autoSaveText?.startsWith('Auto-save is off') ? null : autoSaveText}</span>
     </span>
   );
   // A new quote's number, held until its first save.
@@ -5343,6 +5550,7 @@ export default function QuoteBuilder() {
               {statusBadge}
               {plannedChip}
               {unsavedNote}
+              {autoSaveLine}
               {retryNumber}
             </div>
             {selectedCustomer?.farm_name && <span className="text-base font-semibold text-nav-dark break-words">{selectedCustomer.farm_name}</span>}
@@ -5368,6 +5576,7 @@ export default function QuoteBuilder() {
                 {statusBadge}
                 {plannedChip}
                 {unsavedNote}
+                {autoSaveLine}
               </div>
               <p className="text-secondary">{subline}</p>
             </div>
@@ -5587,6 +5796,7 @@ export default function QuoteBuilder() {
               value={commissionSplit}
               onChange={(val) => {
                 commissionSplitTouchedRef.current = true;
+                commissionTouchSerialRef.current += 1;
                 setSplitNote(null);
                 putSplit(val);
               }}
@@ -7120,11 +7330,11 @@ export default function QuoteBuilder() {
                 variant="primary"
                 icon={<Save className="w-4 h-4" />}
                 onClick={handleSaveDraft}
-                loading={saving}
+                loading={saving || autoSaving}
                 disabled={saveDraftDisabled}
                 className="h-11 w-full"
               >
-                {saving ? 'Saving…' : 'Save quote'}
+                {saving || autoSaving ? 'Saving…' : 'Save quote'}
               </Button>
             )}
             <Button
