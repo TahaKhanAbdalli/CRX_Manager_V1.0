@@ -14,6 +14,7 @@ import {
   findAppliedHistory,
   buildCarryForwardProof,
   codeHealthBeforeSol,
+  typecheckBeforeSol,
   docsCheckBeforeSol,
   buildCodexExecArgs,
   buildCollisionCheckPrompt,
@@ -3170,6 +3171,25 @@ not json
   assert.match(failed.output, /max-lines/, "code health: the refusal carries the check's output");
   const unreadable = codeHealthBeforeSol("root", "base", "head", { git: () => null, spawn: () => ({ status: 0, stdout: "PASS", stderr: "" }) });
   assert.deepEqual([unreadable.ok, unreadable.ran], [true, true], "code health: an unreadable diff runs the check anyway");
+}
+
+{
+  // The typecheck runs before Sol when a .ts/.tsx file changed (or the diff is unreadable), and its failure refuses.
+  const ran = [];
+  const spawn = (bin, args) => {
+    ran.push(args.join(" "));
+    return { status: 2, stdout: "src/lib/x.test.ts(5,1): error TS2345: Argument of type 'A' is not assignable.\nFound 1 error.", stderr: "" };
+  };
+  const skipped = typecheckBeforeSol("root", "base", "head", { git: () => "docs/x.md\nsupabase/migrations/1_x.sql", spawn });
+  assert.deepEqual([skipped.ok, skipped.ran, ran.length], [true, false, 0], "typecheck: no .ts/.tsx change skips it");
+  const failed = typecheckBeforeSol("root", "base", "head", { git: () => "docs/x.md\nsrc/lib/x.test.ts", spawn });
+  assert.deepEqual([failed.ok, ran[0]], [false, "node_modules/typescript/bin/tsc --noEmit -p tsconfig.app.json"], "typecheck: a test-file type error refuses Sol");
+  assert.equal(failed.output, "src/lib/x.test.ts(5,1): error TS2345: Argument of type 'A' is not assignable.", "typecheck: the refusal names the error lines");
+  for (const name of ['"src/R\\303\\251sum\\303\\251.ts"', "tsconfig.app.json", "package.json"]) {
+    assert.equal(typecheckBeforeSol("root", "base", "head", { git: () => name, spawn }).ran, true, `typecheck: ${name} runs it`);
+  }
+  const unreadable = typecheckBeforeSol("root", "base", "head", { git: () => null, spawn: () => ({ status: 0, stdout: "", stderr: "" }) });
+  assert.deepEqual([unreadable.ok, unreadable.ran], [true, true], "typecheck: an unreadable diff runs it anyway");
 }
 
 {

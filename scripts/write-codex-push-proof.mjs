@@ -2240,6 +2240,22 @@ export function codeHealthBeforeSol(root, baseSha, headSha, {
   return { ok: result.status === 0, ran: true, output: `${result.stdout ?? ""}${result.stderr ?? ""}`.trim() };
 }
 
+// Pre-push runs `npm run typecheck` (tsconfig.app.json, test files included); a type error found
+// there after Sol means a fix and a second Sol run (PR #3943, 2026-12-14: a test-only error found
+// at push cost a round). Run it first when a .ts/.tsx file (git may quote the name) or a tsconfig or
+// package file changed; an unreadable diff runs it anyway.
+export function typecheckBeforeSol(root, baseSha, headSha, {
+  git = (args) => runGit(args, { cwd: root, fallback: null }),
+  spawn = spawnSync,
+} = {}) {
+  const changed = git(["diff", "--name-only", `${baseSha}...${headSha}`]);
+  if (changed !== null && !/(\.tsx?"?|(^|\/)tsconfig[^/\n]*\.json|^package(-lock)?\.json)$/m.test(changed)) return { ok: true, ran: false, output: "" };
+  const result = spawn(process.execPath, ["node_modules/typescript/bin/tsc", "--noEmit", "-p", "tsconfig.app.json"], { cwd: root, encoding: "utf8" });
+  const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+  const errors = output.split(/\r?\n/).filter((line) => /error TS\d+/.test(line)).slice(0, 20).join("\n");
+  return { ok: result.status === 0, ran: true, output: errors || output.trim() };
+}
+
 // CI's "Documentation consistency" check failing after Sol means a docs-only fix
 // that voids the proof and a second Sol run (PR #1650, 2026-11-08: the manual
 // "Last verified" stamps a new migration requires; sixth time). It takes about a
@@ -4011,6 +4027,14 @@ export function run(argv = process.argv.slice(2)) {
     process.stderr.write(
       "SOL PRE-FLIGHT: src/ fails the code-health check that pre-push runs, so no Sol tokens were spent.\n" +
       `${health.output}\nFix it (node scripts/check-code-health.mjs), commit, then re-run this command.\n`,
+    );
+    return 1;
+  }
+  const types = typecheckBeforeSol(root, baseBefore, headBefore);
+  if (!types.ok) {
+    process.stderr.write(
+      "SOL PRE-FLIGHT: the typecheck pre-push runs fails, so no Sol tokens were spent.\n" +
+      `${types.output}\nFix it (npm run typecheck), commit, then re-run this command.\n`,
     );
     return 1;
   }
