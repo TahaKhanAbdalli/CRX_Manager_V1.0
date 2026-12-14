@@ -3176,6 +3176,24 @@ describe('QuoteBuilder', () => {
       expect(screen.getByRole('button', { name: 'Mark as presented' })).toBeDisabled();
     });
 
+    it('hides the PDF totals only for this quote: redraws the preview, locks during an email, resets on another quote', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [fixture.section] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', email: 'grower@example.com', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
+      mockRpc.mockImplementation((name: string) => (name === 'create_quote_version' ? new Promise(() => {}) : Promise.resolve({ data: null, error: null })));
+      renderQuoteBuilderWithQuoteSwitch(fixture.quote.id, 'quote-b');
+      const lastPdf = () => (mockGenerateQuotePdf.mock.calls.at(-1) as unknown as [{ hide_totals?: boolean }])[0];
+      fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+      await waitFor(() => expect(lastPdf().hide_totals).toBe(false));
+      fireEvent.click(screen.getByRole('switch', { name: /Hide totals on the PDF/ }));
+      await waitFor(() => expect(lastPdf().hide_totals).toBe(true));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Email to grower' })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: 'Email to grower' }));
+      await waitFor(() => expect(screen.getByRole('switch', { name: /Hide totals on the PDF/ })).toBeDisabled());
+      fireEvent.click(screen.getByText('Jump to quote B'));
+      // The open panel stays; the other quote starts with totals shown.
+      await waitFor(() => expect(screen.getByRole('switch', { name: /Hide totals on the PDF/ })).not.toBeChecked());
+    });
+
     it('drops an older holds read that answers after a newer one (Sol r3 HIGH 2)', async () => {
       const fixture = makeQuoteFixture('sent', 7);
       const section = { ...fixture.section, confidence: 'firm' };
@@ -7806,7 +7824,7 @@ describe('QuoteBuilder', () => {
         mockGenerateQuotePdf.mockImplementationOnce(() => Promise.reject(new Error('boom')) as never);
         fireEvent.click(within(dialog).getByRole('button', { name: 'Category' }));
         await advance(200);
-        expect(screen.getByText('Preview could not update. Download and email use the columns you picked.')).toBeInTheDocument();
+        expect(screen.getByText('Preview could not update. Download and email use the columns and totals setting you picked.')).toBeInTheDocument();
         expect(screen.getByTestId('pdf-preview')).toHaveAttribute('data-tag', 'A');
 
         mockGenerateQuotePdf.mockImplementationOnce(() => tagged('D'));
