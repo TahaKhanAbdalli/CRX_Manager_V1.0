@@ -109,7 +109,7 @@ describe('quote crop program amounts', () => {
     expect(drafts(tier2(10, null))[0].items[0]).toMatchObject({ price_per_unit: 10, total_price: 200 });
     expect(drafts(tier2(10, 0))[0].items[0]).toMatchObject({ price_per_unit: 0, total_price: 0 });
     expect(tier2(null, null).passes[0].rows).toEqual([
-      { number: 1, productId: liquid.id, productName: liquid.product_name, reason: "No price for this customer's tier" },
+      { number: 1, productId: liquid.id, productName: liquidRow.product_name, reason: "No price for this customer's tier" },
     ]);
   });
 
@@ -298,6 +298,21 @@ describe('quote crop program drafts', () => {
     }
   });
 
+  it.each(['0.0199999999999999999', '80.000000000000001', '1e-9999', '9007199254740990.5'])(
+    'refuses acres that change before calculation: %s', (text) => {
+      expect(parseQuoteProgramAcres(text)).toEqual({ acres: null, error: 'Enter acres with fewer significant digits.' });
+    },
+  );
+
+  it('allows equivalent decimal spellings without discarding significant digits', () => {
+    for (const text of ['-0', '-0.0', '080', '80.50', '.5', '5.', '1E2', '1e+2', '5e-324']) {
+      expect(parseQuoteProgramAcres(text)).toEqual({ acres: Number(text) });
+    }
+    expect(parseQuoteProgramAcres('000080.0100000000000000000')).toEqual({ acres: 80.01 });
+    expect(parseQuoteProgramAcres('0.00000010')).toEqual({ acres: 1e-7 });
+    expect(parseQuoteProgramAcres('8.001e+1')).toEqual({ acres: 80.01 });
+  });
+
   it('skips every preview row with an acres error when acres are negative', () => {
     const programRows = [
       liquidRow,
@@ -310,7 +325,7 @@ describe('quote crop program drafts', () => {
     expect(rows).toEqual(programRows.map((row, index) => ({
       number: index + 1,
       productId: row.product_id,
-      productName: [liquid, dry, seed].find((product) => product.id === row.product_id)?.product_name,
+      productName: row.product_name,
       reason: 'Enter acres as a number of 0 or more.',
     })));
   });
@@ -370,6 +385,31 @@ describe('quote crop program drafts', () => {
     ]) {
       expect(quoteProgramPreviewChanged(before, changed)).toBe(true);
     }
+  });
+
+  it('checks conversions even when the price and quantity are zero', () => {
+    const options = { acres: null, products: [{ ...liquid, tier1_price: 0 }] };
+    const before = preview([liquidRow], options);
+    const changed = conversions.map((unit) => unit.unit === 'Gal' ? { ...unit, factor_oz: 64 } : unit);
+    expect(quoteProgramPreviewChanged(before, preview([liquidRow], { ...options, conversions: changed }))).toBe(true);
+  });
+
+  it('requires review for a per-acre price change alone', () => {
+    const before = preview([liquidRow], { acres: null });
+    const after = structuredClone(before);
+    const row = after.passes[0].rows[0];
+    if (!('line' in row)) throw new Error('Expected accepted line');
+    row.line.price_per_acre = 3.63;
+    expect(quoteProgramPreviewChanged(before, after)).toBe(true);
+  });
+
+  it('requires review for a price unit change alone with blank acres', () => {
+    const before = preview([liquidRow], { acres: null });
+    const after = structuredClone(before);
+    const row = after.passes[0].rows[0];
+    if (!('line' in row)) throw new Error('Expected accepted line');
+    row.line.price_unit = 'fl oz';
+    expect(quoteProgramPreviewChanged(before, after)).toBe(true);
   });
 
   it('compares raw sub-cent prices, exponent totals and quantities at zero price', () => {

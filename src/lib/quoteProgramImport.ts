@@ -1,5 +1,5 @@
 import type { Product, UnitConversion } from '../types';
-import { isTierPriceMissing, recalcItem, type CalcItem } from './quoteCalc';
+import { getConversionFactor, isTierPriceMissing, recalcItem, type CalcItem } from './quoteCalc';
 import { assignQuoteProduct } from './quoteProductLine';
 import { FORM_UNIT_RULES, isWholeItemUnit, rateUnitOptionsForProduct } from './units';
 
@@ -83,14 +83,28 @@ export function parseQuotePrograms(settingValue: string | null): ParsedPrograms 
 
 const ACRES_ERROR = 'Enter acres as a number of 0 or more.';
 
+// quoteCalc and the save payload use String(number). Compare decimal values without expanding exponents.
+function decimalKey(text: string) {
+  const [mantissa, exponent = '0'] = text.split(/e/i);
+  const [whole, fraction = ''] = mantissa.replace(/^-/, '').split('.');
+  const digits = (whole + fraction).replace(/^0+/, '');
+  if (!digits) return '0';
+  const significant = digits.match(/^\d*[1-9]/)?.[0];
+  return `${significant}e${digits.length - fraction.length + Number(exponent)}`;
+}
+
 export function parseQuoteProgramAcres(value: string): { acres: number | null; error?: string; incomplete?: true } {
   if (value === '') return { acres: null };
   if (value === '.') return { acres: null, incomplete: true };
   // Accept number-input values and keep a trailing decimal point valid while typing.
   const acres = Number(value);
-  return /^-?(?:\d*\.\d+|\d+\.?)(?:e[+-]?\d+)?$/i.test(value) && Number.isFinite(acres) && acres >= 0
-    ? { acres }
-    : { acres: null, error: ACRES_ERROR };
+  if (!/^-?(?:\d*\.\d+|\d+\.?)(?:e[+-]?\d+)?$/i.test(value) || !Number.isFinite(acres) || acres < 0) {
+    return { acres: null, error: ACRES_ERROR };
+  }
+  if (decimalKey(value) !== decimalKey(String(acres))) {
+    return { acres: null, error: 'Enter acres with fewer significant digits.' };
+  }
+  return { acres };
 }
 
 function findConversion(unit: string, conversions: UnitConversion[]) {
@@ -149,7 +163,10 @@ function buildLine(product: Product, tier: number, rate: number, unit: string, a
 }
 
 type ProgramLine = ReturnType<typeof buildLine>;
-type AcceptedRow = { number: number; line: ProgramLine; stockUnit: string; staffNote: string; wholeItemWarning: string | null };
+type AcceptedRow = {
+  number: number; line: ProgramLine; stockUnit: string; staffNote: string; wholeItemWarning: string | null;
+  rateFactor: number; stockFactor: number;
+};
 type SkippedRow = { number: number; productId: string | null; productName: string; reason: string };
 type ProgramPass = { name: string; rows: (AcceptedRow | SkippedRow)[] };
 
@@ -176,7 +193,7 @@ const AMOUNT_TOO_LARGE = 'Amount too large; check the rate and acres';
 
 function checkRow(row: SavedRow, product: Product | undefined, inputs: PreviewInputs): AcceptedRow | SkippedRow {
   const skip = (reason: string): SkippedRow => ({
-    number: row.number, productId: row.productId, productName: product?.product_name || row.savedName, reason,
+    number: row.number, productId: row.productId, productName: row.savedName, reason,
   });
   if (!row.readable) return skip('Could not be read');
   if (!product) return skip('Product no longer active or not found');
@@ -208,7 +225,11 @@ function checkRow(row: SavedRow, product: Product | undefined, inputs: PreviewIn
   const wholeItemWarning = quantity !== null && isWholeItemUnit(stockUnit) && !Number.isInteger(quantity)
     ? `${product.product_name} is sold by the whole item, so ${quantity} can't be saved. Change the acres or rate after adding.`
     : null;
-  return { number: row.number, line, stockUnit, staffNote: row.staffNote, wholeItemWarning };
+  return {
+    number: row.number, line, stockUnit, staffNote: row.staffNote, wholeItemWarning,
+    rateFactor: getConversionFactor(rateUnit.unit, inputs.conversions),
+    stockFactor: getConversionFactor(stockUnit, inputs.conversions),
+  };
 }
 
 export function previewQuoteProgram(program: SavedProgram, inputs: PreviewInputs): QuoteProgramPreview {
@@ -236,7 +257,8 @@ function reviewValues(row: AcceptedRow | SkippedRow) {
   const packageValue = product.packaging_variant || product.unit_size || container;
   return [
     row.number, line.product_id, product.product_name, packageValue, line.actual_rate, line.rate_unit,
-    stockUnit, line.total_units_needed, line.price_per_unit, line.total_price, staffNote,
+    stockUnit, row.rateFactor, row.stockFactor, line.total_units_needed, line.price_per_unit,
+    line.price_unit, line.price_per_acre, line.total_price, staffNote,
   ];
 }
 
