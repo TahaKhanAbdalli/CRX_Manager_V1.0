@@ -1610,7 +1610,7 @@
     },
     "get_detailed_statement_data": {
       "chain": "smoke-detailed-statement-balance-disclosure.sql",
-      "description": "Detailed and batch statement consistency: an overdue-only synthetic customer is included in the month-end batch; a finance-charge invoice exposes linked charge metadata without adding it twice to net_due_cents; gross open invoices, unapplied credit memos, and net account position reconcile exactly; forged actors and a non-admin empty-result probe raise their exact authorization errors. Synthetic fixtures and candidate function replacements roll back.",
+      "description": "Detailed and batch statement consistency: an overdue-only synthetic customer is included in the month-end batch; a finance-charge invoice exposes linked charge metadata without adding it twice to net_due_cents; gross open invoices, unapplied credit memos, and net account position reconcile exactly; available prepayment and amount due after prepayment (#3629, full cases in prove-statement-prepay-local.mjs) are 0 and equal to net for a customer with no prepay; forged actors and a non-admin empty-result probe raise their exact authorization errors. Synthetic fixtures and candidate function replacements roll back.",
       "covers": [
         "get_detailed_statement_data",
         "generate_batch_statements"

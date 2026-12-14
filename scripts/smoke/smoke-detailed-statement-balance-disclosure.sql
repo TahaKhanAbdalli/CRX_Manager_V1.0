@@ -218,6 +218,12 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: net account position = % (expected -6500)',
       v_detail->>'net_account_position_cents';
   END IF;
+  -- #3629: a customer with no prepayment shows 0 and the amount due equals the net position.
+  IF (v_detail->>'prepay_available_cents')::bigint IS DISTINCT FROM 0
+     OR (v_detail->>'amount_due_cents')::bigint IS DISTINCT FROM -6500 THEN
+    RAISE EXCEPTION 'SMOKE_FAIL: prepay/amount due = %/% (expected 0/-6500)',
+      v_detail->>'prepay_available_cents', v_detail->>'amount_due_cents';
+  END IF;
 
   v_batch := public.generate_batch_statements(
     DATE '1900-01-01',

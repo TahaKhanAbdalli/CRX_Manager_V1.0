@@ -194,6 +194,22 @@ deliveries at `RETURN_SOURCE_NOT_DELIVERED`):
 node scripts/smoke/prove-supplier-pricing-phase3-return-policy-real-schema.mjs
 ```
 
+## Disposable statement prepayment proof (#3629)
+
+`get_detailed_statement_data` returns `prepay_available_cents` and `amount_due_cents`. The rolled-back chain above only
+covers a customer with no prepay. The full cases (prepay and memo netting, partial application, drift refusal, past-date
+refusals after a later credit, application, payment, void, refund or returned check, boundary amounts) run on a private
+local test copy as real signed-in callers:
+
+```bash
+node scripts/local-app/walkthrough.mjs start
+node scripts/smoke/prove-statement-prepay-local.mjs   # prints STATEMENT_PREPAY_PROOF_PASS
+node scripts/local-app/walkthrough.mjs stop
+```
+
+The live drift report (P13b: cached prepay equals the sum of credit balances for every customer) is a separate read-only
+query run by an authorized person before the migration is applied.
+
 ## Adding a chain when shipping a migration
 
 For every RPC the migration creates or modifies:
