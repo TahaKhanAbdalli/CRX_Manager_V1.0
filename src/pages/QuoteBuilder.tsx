@@ -122,6 +122,7 @@ import { quoteBadgeVariant, quoteStatusLabel } from '../lib/quoteStatusLabel';
 import CommissionSplitEditor from '../components/ui/CommissionSplitEditor';
 import QuoteSplitNote, { type SplitNote } from '../components/quotes/QuoteSplitNote';
 import { customerSplit, sameSplit } from '../lib/commissionSplitSource';
+import { customerRepDefault, NO_REP, preparedByName, quoteRepErrorMessage, repOptions, useStaffDirectory } from '../lib/quoteSalesRep';
 import { useStaleQuoteCheck } from '../hooks/useGuardrails';
 import GuardrailBanner from '../components/ui/GuardrailBanner';
 import { FullToteOnlyBadge, PolicyBadge, normalizeReturnPolicy, productPackageText, type ProductOptionPresentationModel } from '../components/products/ProductOptionPresentation';
@@ -271,9 +272,9 @@ interface LocalItem {
 // The picked customer's tier and default commission split set the quote's; the contact columns
 // feed the PDF and email.
 const QUOTE_CUSTOMER_SELECT =
-  `${CUSTOMER_SEARCH_SELECT}, assigned_tier, default_commission_split, email, phone, billing_address, contact_name`;
+  `${CUSTOMER_SEARCH_SELECT}, assigned_tier, default_commission_split, email, phone, billing_address, contact_name, assigned_sales_rep`;
 type QuoteCustomer = CustomerSearchResult
-  & Pick<Customer, 'assigned_tier' | 'default_commission_split' | 'email' | 'phone' | 'billing_address' | 'contact_name'>;
+  & Pick<Customer, 'assigned_tier' | 'default_commission_split' | 'email' | 'phone' | 'billing_address' | 'contact_name' | 'assigned_sales_rep'>;
 
 // A section's field supplies its acres (override → measured → legacy total).
 const QUOTE_FIELD_SELECT = `${FIELD_SEARCH_SELECT}, measured_acres, override_acres`;
@@ -572,8 +573,26 @@ function reportUntrustworthyQuoteVersions(unreadable: UnreadableQuoteVersion[], 
 
 // What a new quote's commission split starts as before a customer with a split is picked.
 const NEW_QUOTE_SPLIT: CommissionSplit = { splits: [{ recipient: '', percentage: 100 }] };
+// Matches no quote id: what a closed screen's route refs hold.
+const LEFT_SCREEN = 'left-screen';
 
-export default function QuoteBuilder() {
+// Every arrival at a new quote (the top bar's New, a link, also from an unsaved new quote) starts a fresh screen, so
+// nothing of the quote left behind (its id, rep, lines, sections or send target) carries over (Mason 2026-12-14,
+// Sol r7-r10). A new quote's first save, which opens its saved page, keeps the same screen so an edit typed
+// meanwhile stays (#3672).
+export default function QuoteBuilderPage() {
+  const { id } = useParams();
+  const { key } = useLocation();
+  const [shown, setShown] = useState({ id, key });
+  const [screen, setScreen] = useState(0);
+  if (id !== shown.id || key !== shown.key) {
+    setShown({ id, key });
+    if (!id) setScreen((n) => n + 1);
+  }
+  return <QuoteBuilder key={screen} />;
+}
+
+function QuoteBuilder() {
   const { id } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
@@ -827,6 +846,11 @@ export default function QuoteBuilder() {
   // the ref they compare it to (Sol MED, 19 Nov). Every write goes through putSplit.
   const splitNowRef = useRef<CommissionSplit>(NEW_QUOTE_SPLIT);
   const putSplit = (v: CommissionSplit) => { splitNowRef.current = v; setCommissionSplit(v); };
+  // Sales rep (PR 3b): the rep saved on the quote, and the box's value once changed (null = unchanged, so the key is
+  // not sent and the server's default or the saved rep stands). An admin's own pick survives a customer change.
+  // The saved rep travels with the loaded quote's owner (below); a pick belongs to the load it was made on.
+  const [pickedRep, setPickedRep] = useState<{ id: string | null; load: number; status: string } | null>(null);
+  const { staff, load: staffLoad, retry: retryStaff } = useStaffDirectory(Boolean(profile?.id));
   const [quoteNumber, setQuoteNumber] = useState('');
   // Only a new quote allocates a number; an existing quote's number arrives with its row.
   const [quoteNumberLoading, setQuoteNumberLoading] = useState(!id);
@@ -1152,6 +1176,13 @@ export default function QuoteBuilder() {
     routeQuoteIdRef.current = id ?? null;
     rolloverOpeningRef.current += 1;
   }, [id]);
+  // A screen closed by New (QuoteBuilderPage starts a fresh one) has left its quote: every late reply it still
+  // awaits (tier check, save, below-cost approval, auto-save tick, draw) sees the route and load move, and stops.
+  useLayoutEffect(() => () => {
+    routeQuoteIdRef.current = LEFT_SCREEN;
+    currentQuoteIdRef.current = LEFT_SCREEN;
+    quoteLoadSerialRef.current += 1;
+  }, []);
   // Set right before a navigate() that follows a committed save, so the router's
   // stale "dirty" check cannot show a false Unsaved Changes prompt (see useUnsavedChanges).
   const skipUnsavedPromptRef = useRef(false);
@@ -1227,13 +1258,51 @@ export default function QuoteBuilder() {
   const canRevert = isEditing && isAdmin && ['accepted', 'declined', 'expired', 'cancelled'].includes(currentStatus);
   const revertLabel = currentStatus === 'accepted' ? 'Un-accept' : 'Reopen';
 
+  // Sales rep box (PR 3b). A new quote shows what the server will store when the box is left alone: a rep's own
+  // name, or for an admin the customer's assigned rep if active. A saved quote shows its saved rep.
+  const self = profile?.id ? { id: profile.id, name: profile.full_name || '' } : null;
+  const savedRepId = loadedQuoteOwner?.salesmanId ?? null;
+  // A pick made before the quote (re)loaded, or before its status changed without a save (Decline, Close), is gone
+  // for good: hidden in that same render so the quote never looks clean with an unsaved pick (Sol r5), and discarded
+  // so a later Reopen or Revise back to the old status can never bring it back (Sol r6; Mason 2026-12-14).
+  const pickStale = !!pickedRep && (pickedRep.load !== quoteLoadCount || pickedRep.status !== status);
+  if (pickStale) setPickedRep(null);
+  const pick = pickedRep && !pickStale ? pickedRep : null;
+  const repDefault = quoteId ? savedRepId
+    : profile?.role === 'sales_rep' ? profile.id
+      : customerRepDefault(customerRow?.id === customerId ? customerRow?.assigned_sales_rep : null, staff);
+  const pickId = pick?.id ?? null;
+  const shownRepId = pick ? pickId : repDefault;
+  // An admin picks anyone eligible; a rep may only put their own name on their own saved quote that names nobody
+  // (the server also refuses a rolled-over one).
+  const repEditable = canEdit && (isAdmin
+    || (profile?.role === 'sales_rep' && !!quoteId && savedRepId === null && loadedQuoteOwner?.createdBy === profile.id));
+  const pickRep = (value: string) => setPickedRep({ id: value === NO_REP ? null : value, load: quoteLoadCount, status });
+  // "Prepared by" needs the staff names; a PDF made before they load would leave the row out without saying so.
+  const pdfWaitsForStaff = () => {
+    // Only when the name it needs is not known yet: the signed-in person's own name always is (Sol r2 MED). A new
+    // admin quote left alone waits too while its customer has a rep, who can't be checked until the list loads.
+    const customerRep = !quoteId && !pick && profile?.role !== 'sales_rep' && customerRow?.id === customerId
+      ? customerRow?.assigned_sales_rep : null;
+    const needed = shownRepId ?? customerRep ?? (quoteId ? (loadedQuoteOwner?.createdBy ?? null) : (profile?.id ?? null));
+    if (staffLoad === 'ready' || !needed || needed === profile?.id) return false;
+    toast('warning', staffLoad === 'failed'
+      ? "The sales reps couldn't load, so the PDF can't name its rep. Use Retry under Sales rep, then try again."
+      : 'The sales reps are still loading. Try again in a moment.');
+    return true;
+  };
+  const preparedBy = preparedByName(shownRepId, quoteId ? (loadedQuoteOwner?.createdBy ?? null) : (profile?.id ?? null), staff, self);
+
   // The form compared as one value, so an edit typed back to what was saved makes the quote clean
   // again (Save turns off, no "Unsaved changes") instead of staying changed.
   const formSnapshot = useMemo(
     // rate_note is a screen hint, not part of the quote.
-    () => JSON.stringify([customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned],
-      (key, value) => (key === 'rate_note' ? undefined : value)),
-    [customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned],
+    // The rep counts once changed (a new quote's default follows its customer, which already counts).
+    () => JSON.stringify([customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned,
+      // On a new quote any pick counts (even "No sales rep" over a blank default); on a saved one, picking the saved rep back is clean.
+      quoteId ? (pick ? pickId : savedRepId) : (pick ? ['picked', pickId] : null)],
+    (key, value) => (key === 'rate_note' ? undefined : value)),
+    [customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned, pick, pickId, savedRepId, quoteId],
   );
   const cleanSnapshotRef = useRef('');
   // The form without what a save itself writes back (section ids, booking-level baselines), so an
@@ -2047,6 +2116,7 @@ export default function QuoteBuilder() {
     } else if (!newQuoteNumberRequestedRef.current) {
       newQuoteNumberRequestedRef.current = true;
       setDraftInstanceId(`new-quote-${nextKey()}`);
+      setPickedRep(null);
       generateQuoteNumber().then(() => {
         // Allow a tick for state to settle before tracking changes
         setTimeout(() => { initialLoadDone.current = true; }, 0);
@@ -2121,6 +2191,7 @@ export default function QuoteBuilder() {
       return false;
     }
     const customerChanged = !!customerId && customerId !== cust.id;
+    // A saved quote keeps its rep when its customer changes; the admin changes the box by hand (Mason 2026-12-13).
     customerPickedSinceLoadRef.current = true;
     setCustomerId(cust.id);
     setCustomerRow(cust);
@@ -3046,6 +3117,7 @@ export default function QuoteBuilder() {
       saveQuoteAttemptClockRef.current.set(saveQuoteIntentScope, { key: idemKey, atMs: saveAttemptAtMs });
     }
 
+    const repSent = pick;
     const quotePayload = {
       quote_number: quoteNumber,
       customer_id: customerId,
@@ -3072,6 +3144,9 @@ export default function QuoteBuilder() {
       is_planned: isPlanned,
       // The server keeps each section's id (and the jobs scheduled from it) only when told the screen sends them.
       section_ids_v1: true,
+      // Only a changed box is sent; left alone, the server's default (new quote) or the saved rep stands.
+      // A pick back to the saved rep is no change, so a retry after a lost reply sends the same payload (Sol r2 MED).
+      ...(repSent && (!quoteId || pickId !== savedRepId) ? { salesman_id: pickId } : {}),
       ...(newStatus === 'sent' ? { sent_at: new Date(saveAttemptAtMs).toISOString() } : {}),
     };
 
@@ -3269,6 +3344,11 @@ export default function QuoteBuilder() {
           say('error', 'This is another rep\'s booking, so you can change its prices only. Undo your other changes and save again, or ask the booking\'s rep or an admin to make them.');
           return null;
         }
+        const repMessage = quoteRepErrorMessage(error);
+        if (repMessage) {
+          say('error', repMessage);
+          return null;
+        }
         say('error', error.message || 'Failed to save quote');
         return null;
       }
@@ -3401,12 +3481,24 @@ export default function QuoteBuilder() {
         currentValue: { splits: commissionSplit.splits },
       });
       if (commissionTouchSerialRef.current === commissionTouchAtSend) commissionSplitTouchedRef.current = false;
+      // The rep the database stored is what the box shows. An answer without it (a database before 20270426170000)
+      // cannot confirm a changed rep, so the quote must be reloaded rather than reported saved.
+      if (result.salesman_id !== undefined) {
+        setLoadedQuoteOwner((o) => (o && o.quoteId === savedQuoteId ? { ...o, salesmanId: result.salesman_id ?? null } : o));
+        // Only the pick this save sent is settled; one made while it ran stays changed.
+        setPickedRep((now) => (now === repSent ? null : now));
+      } else if (repSent && quoteIdAtSend) {
+        // (A create has no saved page to reload; Save Draft opens it, which loads the stored rep.)
+        quoteVersionRecoveryRequiredRef.current = true;
+        staleSaveConflictScopeRef.current = NON_SAVE_RECOVERY;
+        setStaleSaveOpen(true);
+        say('warning', 'The quote was saved, but its sales rep could not be confirmed. Reload the quote to check it.');
+        return null;
+      }
       if (!quoteId || !isEditing) {
         setQuoteId(savedQuoteId);
         setInstalledQuoteId(savedQuoteId);
         setLoadedQuoteOwner({ quoteId: savedQuoteId, createdBy: profile.id, salesmanId: result.salesman_id ?? null });
-      } else if (result.salesman_id !== undefined) {
-        setLoadedQuoteOwner((o) => (o && o.quoteId === savedQuoteId ? { ...o, salesmanId: result.salesman_id ?? null } : o));
       }
       // The database priced a line from the catalog as it is now, which changed since this page
       // loaded, so the lines and totals shown are not the saved ones. The save stands, but no
@@ -3592,7 +3684,9 @@ export default function QuoteBuilder() {
     const changedByHand = typed(formSnapshot) !== typed(cleanSnapshotRef.current)
       || (assignedTier !== null && tier !== assignedTier)
       || !sameSplit(splitNowRef.current, autoSplitRef.current);
-    if (isDirty && changedByHand) setTemplateToConfirm({ templateId, customerId });
+    // A sales rep picked by hand is a choice too, and the template's draft takes the default, so it always asks
+    // (even while a slow load still holds the form clean; Sol r1 HIGH, r2 MED).
+    if ((isDirty && changedByHand) || pick !== null) setTemplateToConfirm({ templateId, customerId });
     else void createFromTemplate(templateId);
   };
 
@@ -3648,7 +3742,8 @@ export default function QuoteBuilder() {
     customer_email: selectedCustomer?.email || undefined,
     customer_phone: selectedCustomer?.phone || undefined,
     customer_address: selectedCustomer?.billing_address || undefined,
-    sales_rep_name: profile?.full_name || 'Sales Rep',
+    // The quote's rep, else its creator, else nothing (Mason 2026-12-10); the same as the screen's box.
+    sales_rep_name: preparedBy,
     created_at: dates?.created_at ?? new Date().toISOString(),
     expires_at: dates?.expires_at ?? parseLocalDate(chosenExpiryDate ?? seasonEnd).toISOString(),
     tier,
@@ -3698,6 +3793,7 @@ export default function QuoteBuilder() {
       return;
     }
     if (isDirty) { toast('warning', 'You have unsaved changes. Save the quote before downloading the PDF.'); return; }
+    if (pdfWaitsForStaff()) return;
     if (!(await confirmAutoAcres())) return;
     await runCriticalAction({
       action: async () => {
@@ -3959,13 +4055,14 @@ export default function QuoteBuilder() {
   };
 
   const handlePreviewQuote = async () => {
+    if (pdfWaitsForStaff()) return;
     await runCriticalAction({
       action: async () => {
         const columns = customColumns || getTemplateColumns(selectedTemplateId);
         const run = ++previewRunRef.current;
         const doc = await generateQuotePdf(buildQuotePdfData(), columns);
         if (run !== previewRunRef.current) return;
-        previewColumnsKeyRef.current = `${columns.join(',')}|${quoteLoadCount}|${hidePdfTotals}`;
+        previewColumnsKeyRef.current = `${columns.join(',')}|${quoteLoadCount}|${hidePdfTotals}|${preparedBy ?? ''}`;
         setPreviewBuiltKey(previewColumnsKeyRef.current);
         setPreviewPdfBlob(doc.output('blob'));
         setShowPreviewModal(true);
@@ -3990,6 +4087,7 @@ export default function QuoteBuilder() {
     // emailed PDF would render local edits the DB + version history don't have —
     // the grower would get an unreproducible quote. Block until saved.
     if (isDirty) { toast('warning', 'You have unsaved changes. Save the quote before emailing it.'); return; }
+    if (pdfWaitsForStaff()) return;
     if (!selectedCustomer?.email) { toast('error', 'This customer has no email address on file.'); return; }
     if (!profile) { toast('error', 'You must be signed in to send a quote.'); return; }
     setEmailingGrower(true);
@@ -4201,7 +4299,8 @@ export default function QuoteBuilder() {
   // Line notes print only in a Notes column; the default layout has none.
   const lineNotesPrint = activePdfColumns.includes('notes');
   // Saving from the preview reloads the saved quote, whose prices can differ: that rebuilds it too.
-  const activePreviewKey = `${activePdfColumnsKey}|${quoteLoadCount}|${hidePdfTotals}`;
+  // The Prepared-by name is in the key, so a rep saved while the preview is open redraws it.
+  const activePreviewKey = `${activePdfColumnsKey}|${quoteLoadCount}|${hidePdfTotals}|${preparedBy ?? ''}`;
   const buildQuotePdfDataRef = useLatestRef(buildQuotePdfData);
   useEffect(() => {
     if (!showPreviewModal || previewColumnsKeyRef.current === activePreviewKey) {
@@ -5823,6 +5922,27 @@ export default function QuoteBuilder() {
                 disabled={editLocked}
               />
             )}
+          </div>
+          <div data-testid="sales-rep-field">
+            <Dropdown
+              label="Sales rep"
+              value={staffLoad === 'ready' ? (shownRepId ?? NO_REP) : null}
+              placeholder={staffLoad === 'failed' ? 'Sales reps unavailable' : 'Loading…'}
+              onChange={pickRep}
+              options={repOptions({ staff, currentIds: [shownRepId, quoteId ? savedRepId : null], isAdmin, self })}
+              // The same wording and Retry link as New Order's Sales rep.
+              helper={staffLoad === 'failed'
+                ? (
+                  <span className="flex items-center gap-x-2">
+                    <span className="text-red-600">Couldn&apos;t load the sales reps.</span>
+                    <button type="button" className="font-medium text-crx-green hover:underline focus-visible:underline focus-visible:outline-none" onClick={retryStaff}>Retry</button>
+                  </span>
+                )
+                : staffLoad === 'loading' ? 'Loading sales reps…'
+                  : canEdit && !isAdmin && !repEditable ? 'Only an admin can change the sales rep.'
+                    : !shownRepId && (preparedBy ? `The PDF says prepared by ${preparedBy}.` : 'The PDF names no one.')}
+              disabled={editLocked || !repEditable || staffLoad !== 'ready'}
+            />
           </div>
         </div>
         <div className="mt-3 grid grid-cols-1 gap-x-5 gap-y-4 border-t border-cream-dark pt-4 lg:grid-cols-2">
@@ -7606,7 +7726,7 @@ export default function QuoteBuilder() {
             await handleRestoreVersion(lastSentVersion.id, lastSentVersion.version_number);
           }}
           title={`Rewind to version ${lastSentVersion.version_number}?`}
-          message={`Put this quote back to version ${lastSentVersion.version_number}, the version last sent to the customer? Changes made since then, saved or not, are discarded, and every section's Timing and Confidence are cleared.`}
+          message={`Put this quote back to version ${lastSentVersion.version_number}, the version last sent to the customer? Changes made since then, saved or not, are discarded, and every section's Timing and Confidence are cleared. The sales rep stays as it is now.`}
           confirmLabel={`Rewind to version ${lastSentVersion.version_number}`}
           variant="info"
           icon={RotateCcw}
@@ -7680,7 +7800,7 @@ export default function QuoteBuilder() {
           if (picked && !id && picked.customerId === customerId) void createFromTemplate(picked.templateId);
         }}
         title="Start from this template?"
-        message="The template makes a new draft at the price tier and split set for this customer. What you changed on this page (lines, notes, expiry, tier, split or Planned) will not be kept."
+        message="The template makes a new draft at the price tier and split set for this customer. What you changed on this page (lines, notes, expiry, tier, split, sales rep or Planned) will not be kept."
         confirmLabel="Use template"
         cancelLabel="Keep editing"
         variant="warning"

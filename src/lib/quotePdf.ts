@@ -60,7 +60,8 @@ interface PdfQuoteData {
   customer_email?: string;
   customer_phone?: string;
   customer_address?: string;
-  sales_rep_name: string;
+  /** "Prepared by": the quote's rep, else its creator; the row is left out when there is neither. */
+  sales_rep_name?: string;
   created_at: string;
   expires_at: string;
   tier: number;
@@ -103,7 +104,7 @@ function quoteDetails(data: PdfQuoteData): [string, string][] {
     ['Quote #', data.quote_number],
     ['Quote date', new Date(data.created_at).toLocaleDateString()],
     ['Valid until', new Date(data.expires_at).toLocaleDateString()],
-    ['Prepared by', data.sales_rep_name],
+    ...(data.sales_rep_name ? [['Prepared by', data.sales_rep_name] as [string, string]] : []),
   ];
 }
 
