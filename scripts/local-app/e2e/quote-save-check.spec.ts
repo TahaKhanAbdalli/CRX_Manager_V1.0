@@ -121,3 +121,38 @@ for (const viewport of [{ name: 'desktop', width: 1280, height: 800 }, { name: '
     await shot(page, `${viewport.name}-saved`);
   });
 }
+
+// #3798 and #3797: a sub-cent price is refused on screen (never sent to the database), and a line's
+// negative rate and negative acres are listed together.
+test('Save refuses a sub-cent price and lists both negatives on a line', async ({ page }) => {
+  let saveRequests = 0;
+  page.on('request', (request) => { if (request.url().endsWith('/rpc/save_quote')) saveRequests += 1; });
+  await signIn(page);
+  await page.goto('/quotes/new');
+  await page.getByRole('combobox', { name: 'Customer', exact: true }).fill(farm);
+  await page.getByRole('option', { name: new RegExp(`^${farm}`) }).click();
+  await expect(async () => {
+    await page.getByRole('button', { name: 'Add one' }).click({ timeout: 1000 });
+    await expect(page.getByRole('button', { name: 'Select product', exact: true })).toBeVisible({ timeout: 1000 });
+  }).toPass();
+  await chooseProduct(page);
+  await page.getByLabel('Price per unit').fill('10.005');
+  await page.getByLabel('Actual rate').fill('-2');
+  await page.getByLabel('Acres', { exact: true }).fill('-40');
+
+  await page.getByRole('button', { name: 'Save draft', exact: true }).first().click();
+  const problems = page.getByRole('region', { name: 'Problems to fix before saving' });
+  await expect(problems.getByRole('listitem')).toHaveText([
+    `"${product.name}" in "Section 1" has a price with more than two decimal places. Enter an amount with no more than two decimal places.`,
+    `"${product.name}" in "Section 1" has a negative rate.`,
+    `"${product.name}" in "Section 1" has negative acres.`,
+  ]);
+  await expect(page.getByLabel('Price per unit')).toBeFocused();
+  await shot(page, 'sub-cent-price-and-negatives');
+
+  await page.getByLabel('Price per unit').fill('10.01');
+  await page.getByLabel('Actual rate').fill('2');
+  await page.getByLabel('Acres', { exact: true }).fill('40');
+  await expect(problems).toHaveCount(0);
+  expect(saveRequests).toBe(0);
+});
