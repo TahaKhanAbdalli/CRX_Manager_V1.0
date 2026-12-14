@@ -9,12 +9,13 @@ process.env.CRX_LOCAL_APP_PROFILE = 'screen-walk';
 process.env.CRX_LOCAL_APP_LANE = createHash('sha256').update(lanePath).digest('hex').slice(0, 8);
 
 const { localSql } = await import('../local-app/e2e/local-db.ts');
-const sql = readFileSync(new URL('smoke-online-phone-job-completion-version.sql', import.meta.url), 'utf8');
-
-try {
-  localSql(sql);
-  throw new Error('Phone job completion smoke finished without its rollback sentinel.');
-} catch (error) {
-  if (!/^ERROR:\s+SMOKE_PASS_ROLLBACK\s*$/m.test(String(error.stderr ?? ''))) throw error;
-  console.log('Phone job completion smoke passed and rolled back its local fixture.');
+for (const file of ['smoke-online-phone-job-completion-version.sql', 'smoke-field-job-authority.sql']) {
+  const sql = readFileSync(new URL(file, import.meta.url), 'utf8');
+  try {
+    localSql(sql);
+    throw new Error(`${file} finished without its rollback sentinel.`);
+  } catch (error) {
+    if (!/^ERROR:\s+SMOKE_PASS_ROLLBACK\s*$/m.test(String(error.stderr ?? ''))) throw error;
+    console.log(`${file} passed and rolled back its local fixture.`);
+  }
 }

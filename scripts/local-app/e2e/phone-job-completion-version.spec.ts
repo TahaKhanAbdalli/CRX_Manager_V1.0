@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { localSql } from './local-db';
 
-test('a stale online phone completion leaves the edited job and stock untouched', async ({ page }) => {
+test('a phone completion refuses an acreage edit but survives an office reprint', async ({ page }) => {
   test.setTimeout(75_000);
   await provePhoneCompletion(page, false);
 });
@@ -21,6 +21,7 @@ async function provePhoneCompletion(page: Page, loseReply: boolean) {
   const fieldName = `Invented Phone Field ${tag}`;
   const adminEmail = process.env.LOCAL_TEST_EMAIL?.replaceAll("'", "''");
   expect(adminEmail).toBeTruthy();
+  // Office-side printing uses an admin account, independent of the billing-only Office role.
   const office = localSql(`SELECT id FROM public.profiles WHERE email = '${adminEmail}' AND role = 'admin';`);
   expect(office).toMatch(/^[0-9a-f-]{36}$/i);
 
@@ -110,6 +111,8 @@ async function provePhoneCompletion(page: Page, loseReply: boolean) {
     const sent = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/rpc/complete_job'));
     await confirm.getByRole('button', { name: 'Complete', exact: true }).click();
     const response = await sent;
+    // Check the temporary warning before waiting for a separate Docker query.
+    await expect(page.getByText(/Cancel this form, tap Reload my jobs/)).toBeVisible();
     const result = JSON.parse(localSql(`SELECT jsonb_build_object(
       'status', (SELECT status FROM public.jobs WHERE id = '${job}'),
       'acresRecorded', (SELECT total_acres FROM public.application_records WHERE source_type = 'job' AND source_id = '${job}'),
@@ -124,7 +127,6 @@ async function provePhoneCompletion(page: Page, loseReply: boolean) {
       field_acres: [{ field_id: field, acres_applied: 80 }],
     });
     expect(result).toEqual({ status: 'in_progress', acresRecorded: null, stock: 1000, stockWrites: 0, invoices: 0 });
-    await expect(page.getByText(/Cancel this form, tap Reload my jobs/)).toBeVisible();
 
     // Follow the recovery steps without reloading the whole app.
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -143,6 +145,17 @@ async function provePhoneCompletion(page: Page, loseReply: boolean) {
     await expect(page.getByText('Whole job assigned to you', { exact: true })).toBeVisible();
     await page.getByRole('button', complete).click();
     await expect(page.getByRole('heading', complete)).toBeVisible();
+    if (!loseReply) {
+      await page.getByLabel('Notes', { exact: true }).fill('Stopped at the creek');
+      const printed = localSql(`BEGIN;
+        SET LOCAL ROLE authenticated;
+        SET LOCAL request.jwt.claims = '{"sub":"${office}","role":"authenticated"}';
+        SELECT public.stamp_job_printed('${job}');
+        COMMIT;`);
+      expect(JSON.parse(printed).success).toBe(true);
+      expect(localSql(`SELECT printed_at IS NOT NULL AND last_printed_by = '${office}' AND updated_at = '${wholeJobVersion}'::timestamptz
+        FROM public.jobs WHERE id = '${job}';`)).toBe('t');
+    }
     await page.getByRole('button', complete).last().click();
     if (loseReply) {
       await completeAfterLostReply(page, job, wholeJobVersion);
@@ -151,6 +164,9 @@ async function provePhoneCompletion(page: Page, loseReply: boolean) {
       await confirm.getByRole('button', { name: 'Complete', exact: true }).click();
       const freshResponse = await freshSent;
       expect(freshResponse.ok(), await freshResponse.text()).toBe(true);
+      expect(localSql(`SELECT r.notes FROM public.application_records r JOIN public.jobs j ON j.id = r.source_id
+        WHERE r.source_type = 'job' AND j.id = '${job}' AND j.last_printed_by = '${office}' AND j.printed_at IS NOT NULL;`))
+        .toBe('Stopped at the creek');
       expect(freshResponse.request().postDataJSON().p_applied_info).toMatchObject({
         expected_job_updated_at: wholeJobVersion,
         field_acres: [],
