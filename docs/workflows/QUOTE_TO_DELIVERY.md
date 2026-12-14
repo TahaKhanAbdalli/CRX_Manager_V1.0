@@ -101,6 +101,7 @@ Quote sections and quote items are RPC-owned: browser roles may read them but mu
 - `src/pages/Orders.tsx` — order list
 - `src/pages/OrderDetail.tsx` — order detail with status transitions
 - `src/pages/NewOrder.tsx` — direct order creation (bypasses quote)
+- Rule (#2826): one New Order draft is one sale. After a create gets no answer, Create Order is disabled and "Finish previous order" resends the same saved request and key; edits go to a new draft, never into a second sale.
 
 ### Status values
 `confirmed`, `partially_fulfilled`, `fulfilled`, `cancelled`, `voided` — a list of allowed values, not a transition chain.

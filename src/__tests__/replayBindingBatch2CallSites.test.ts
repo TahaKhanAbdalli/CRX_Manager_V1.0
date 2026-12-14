@@ -13,12 +13,13 @@
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { isDefinitiveRpcRejection } from '../lib/idempotency';
 
 // File -> number of batch-2 call sites in it.
 const SITES: Record<string, number> = {
   'src/pages/InventoryPage.tsx': 3, // release_inventory_hold, manual_inventory_add, retire_inventory_item
   'src/pages/BlendTicketDetail.tsx': 2, // create_application_record_from_blend_ticket, reverse_application_record (Undo Filing)
-  'src/pages/NewOrder.tsx': 2, // create_rush_order, create_direct_order
+  // NewOrder (#2826) keeps its key in the saved-request hook instead: pinned below.
   'src/pages/QuoteBuilder.tsx': 3, // create_planned_holds, close_quote_as_applied, close_quote_as_short
   'src/pages/Deliveries.tsx': 1, // batch_cancel_deliveries
   'src/pages/CycleCounts.tsx': 1, // reverse_completed_cycle_count
@@ -76,55 +77,94 @@ describe('replay-binding batch 2 call sites keep the key on a receipt refusal', 
   // An edited retry under a key whose first attempt already created an order is refused as
   // 'intent' with that order's receipt; the order screens open it rather than let the next click,
   // with a fresh key, create a second order (Codex P1 on PR #951).
-  // NewOrder runs inside runCriticalAction, so it must exit with the handled signal (a plain return
-  // would add the generic success toast); BlendTicketDetail shows its own toasts and returns.
-  const HANDLED_EXIT = '//[^\\n]*\\n\\s*throw new CriticalActionHandledError\\(';
+  // NewOrder no longer runs inside runCriticalAction (#2826): it reports its own outcome, so no generic
+  // success toast can follow the recovery. The recovery goes through the same finish path as a success.
   const ORDER_RECOVERY: Array<[string, string, string]> = [
-    ['src/pages/NewOrder.tsx', 'create_rush_order', HANDLED_EXIT],
-    ['src/pages/NewOrder.tsx', 'create_direct_order', HANDLED_EXIT],
+    ['create_rush_order', 'rush', 'create_rush_order'],
+    ['create_direct_order', 'direct', 'create_direct_order_with_credit_notice'],
   ];
-  for (const [file, rpc, exit] of ORDER_RECOVERY) {
-    it(`${file}: a ${rpc} intent refusal opens the order already created`, () => {
-      const source = read(file);
-      expect(source).toMatch(new RegExp(
-        `const committedOrderId = getCommittedOrderIdFromMismatch\\(error, '${rpc}'\\);\\s*\\n\\s*if \\(committedOrderId\\) \\{[\\s\\S]{0,600}?navigate\\(\`/orders/\\$\\{committedOrderId\\}\`\\);\\s*\\n\\s*${exit}`,
-      ));
+  for (const [rpc, mode, called] of ORDER_RECOVERY) {
+    it(`src/pages/NewOrder.tsx: a ${rpc} intent refusal opens the order already created`, () => {
+      const source = read('src/pages/NewOrder.tsx');
+      expect(source).not.toContain('runCriticalAction');
+      // The refusal is read under the RPC's own receipt name, which the saved request carries per mode.
+      expect(source).toContain(`mode: '${mode}', operation: '${rpc}', rpc: '${called}'`);
+      expect(source).toMatch(/const committedOrderId = getCommittedOrderIdFromMismatch\(reply\.error, request\.operation\);\s*\n\s*if \(committedOrderId\) \{\s*\n\s*await finishAfterCreate\(request, hook, \{ order_id: committedOrderId \}, \{ startSignature, idemKey, viaMismatch: true \}\);\s*\n\s*return;/);
+      // finishAfterCreate -> completeOrder, which opens the order (Direct with a future delivery date: its delivery page).
+      const complete = source.slice(source.indexOf('const completeOrder = async'), source.indexOf('// The order exists once the reply is in'));
+      expect(complete).toContain('navigate(`/orders/${orderId}`);');
+      expect(complete).toContain("toast('warning', 'An earlier attempt with this request already created an order. Nothing new was created — opening that order now.');");
     });
   }
 
-  // An intent refusal means the current form differs from the order that committed, so the
-  // recovery must keep the draft: clearing it would lose edits that are in no order (Sol, 2026-10-18).
+  // The recovery must never lose edits that are in no order (Sol, 2026-10-18). NewOrder (#2826) sends the
+  // SAVED request, not the form, and the recovery shares the success path: the draft is cleared only when the
+  // stored draft is this request's and the latest form (not the click-time snapshot) is exactly what was sent;
+  // anything else is kept as a new draft. The draft is written before the first send (CodeRabbit).
   it('NewOrder: the order recovery keeps the edited form as a draft', () => {
     const source = read('src/pages/NewOrder.tsx');
-    const blocks = source.match(/if \(committedOrderId\) \{[\s\S]*?throw new CriticalActionHandledError\(/g) ?? [];
-    expect(blocks).toHaveLength(2);
-    for (const block of blocks) {
-      expect(block).not.toContain('clearDraft');
-      // The debounced save may not have run yet, so the recovery writes the draft before leaving
-      // (CodeRabbit), from the latest form state rather than the click-time snapshot (Codex).
-      expect(block).toMatch(/flushLatestDraft\(\);[\s\S]*navigate\(/);
-      expect(block).not.toMatch(/flush\w*\(draftState\)/);
-    }
+    const recovery = source.match(/if \(committedOrderId\) \{[\s\S]*?\n\s*\}/g) ?? [];
+    expect(recovery).toHaveLength(1);
+    expect(recovery[0]).not.toContain('clearDraft');
+    const settle = source.slice(source.indexOf('const settleSale = async'), source.indexOf('const runCreatedEffects = async'));
+    expect(settle).toContain('const live = liveFormRef.current;');
+    expect(settle).toContain('const liveSignature = newOrderFormSignature(live);');
+    expect(settle.match(/clearDraft\(\)/g)).toHaveLength(1);
+    // Only the exact sold form is cleared, and only when this request's own stored draft is that form too; it is never
+    // re-saved under a new id, where the finished check could not see it (Sol r2 HIGH). Other edits saved under the
+    // sale are kept under a new id (Sol r3).
+    expect(settle).toMatch(/if \(liveSignature === request\.formSignature\) \{[^}]*?if \(storedDraftId === request\.draftId && readStoredDraftSignature\(\) === request\.formSignature\) \{\s*\n\s*clearDraft\(\);/);
+    expect(settle).toMatch(/\} else if \(storedDraftId === request\.draftId\) \{\s*\n\s*rekeyStoredDraft\(crypto\.randomUUID\(\)\);/);
+    expect(settle).toMatch(/\} else \{\s*\n\s*keepAsNewSale\(request\);/);
+    const keep = source.slice(source.indexOf('const keepAsNewSale = '), source.indexOf('const settleSale = async'));
+    expect(keep).toContain('flushDraftNow({ ...liveFormRef.current, draftId: nextDraftId });');
+    // An edit typed during the post-save work is kept the same way before any navigation (Sol r3).
+    const complete = source.slice(source.indexOf('const completeOrder = async'), source.indexOf('// The order exists once the reply is in'));
+    expect(complete).toMatch(/if \(newOrderFormSignature\(liveFormRef\.current\) !== sent\.startSignature\) \{\s*\n\s*keepAsNewSale\(request\);[\s\S]*?return;[\s\S]*navigate\(/);
+    expect(source).toMatch(/flushLatestDraft\(\);\s*\n\s*await sendRequest\(claimed, hook, 'first', pressSignature\);/);
   });
 
-  // Each key is scoped to exactly its RPC's arguments: the intent is the argument object the call
-  // sends, JSON-encoded by fingerprintIntentPayload. A delimiter join let two different forms keep one
-  // key (Sol), and a field the RPC never sees must not retire a key whose attempt may have committed
-  // (CodeRabbit). Scoping, not a reset on change, also keeps form A's key if the user edits away and back (KI-11).
-  // The direct order goes through its credit-notice wrapper; the key intent stays create_direct_order's.
-  const ORDER_INTENT: Array<[string, string, string, string, string]> = [
-    ['create_direct_order', 'directOrderArgs', 'directOrderScope', 'createOrderIdem', 'create_direct_order_with_credit_notice'],
-    ['create_rush_order', 'rushOrderArgs', 'rushOrderScope', 'rushOrderIdem', 'create_rush_order'],
+  // Each key belongs to exactly one saved request, and the call sends exactly that request's arguments: the
+  // key never changes because the form changed (KI-11) and a retry never sends different arguments (#2826).
+  // The direct order goes through its credit-notice wrapper; the key's receipt name stays create_direct_order's.
+  const ORDER_INTENT: Array<[string, string, string]> = [
+    ['create_direct_order', 'buildDirectArgs', 'create_direct_order_with_credit_notice'],
+    ['create_rush_order', 'buildRushArgs', 'create_rush_order'],
   ];
-  for (const [rpc, args, scope, idem, called] of ORDER_INTENT) {
+  for (const [rpc, builder, called] of ORDER_INTENT) {
     it(`NewOrder: ${rpc} sends exactly the arguments its key's intent hashes`, () => {
       const source = read('src/pages/NewOrder.tsx');
-      expect(source).toContain(`const ${scope} = fingerprintIntentPayload(${args});`);
-      expect(source).toContain(`${idem}.getKeyFor(${scope})`);
-      expect(source).not.toMatch(new RegExp(`${idem}\\.(?:getKey|resetKey)\\(\\)`));
-      expect(source).toMatch(new RegExp(`supabase\\.rpc\\('${called}', withBelowCostReason\\('${rpc}', \\{\\s*\\.\\.\\.${args},\\s*p_performed_by: profile\\.id,\\s*p_idempotency_key: (\\w+),\\s*\\}, belowCostReasonFor\\(\\1, reason\\)\\)`));
+      // No form-scoped key that could be retired or re-minted on the page.
+      expect(source).not.toMatch(/useIdempotencyKey|getKeyFor|resetKey|getIdempotencyBindingRejection/);
+      expect(source).toMatch(new RegExp(`useUncertainMutationIntent<NewOrderRequest>\\(\\{\\s*operation: '${rpc}',\\s*userId: profile\\?\\.id \\|\\| '',\\s*surface: 'new-order',\\s*getIntentIdentity: \\(intent\\) => intent\\.draftId,\\s*\\}\\)`));
+      expect(source).toContain(`args: ${builder}(form, profileId) }`);
+      // The key is the saved request's own, read just before the send; only it is added to the saved arguments.
+      expect(source).toContain('const idemKey = hook.getIdempotencyKey();');
+      expect(source).toMatch(new RegExp(`supabase\\.rpc\\('${called}', withBelowCostReason\\('${rpc}', \\{\\s*\\.\\.\\.request\\.args,\\s*p_idempotency_key: idemKey,\\s*\\}, belowCostReasonFor\\(idemKey, reason\\)\\)`));
+      // A retry claims and sends the saved request, never the edited form.
+      expect(source).toMatch(/if \(phase === 'retry'\) request = await hook\.beginIntent\(saved, hook\.reviewedRequest\);\s*\n\s*await submitFrozen\(request, hook, startSignature\);/);
+      const builders = read('src/lib/newOrderIntent.ts');
+      const body = builders.slice(builders.indexOf(`export function ${builder}(`));
+      expect(body.slice(0, body.indexOf('\n}'))).toContain('p_performed_by: performedBy,');
     });
   }
+
+  // NewOrder (#2826) never retires a key itself: every refusal goes to the saved-request hook, which deletes the
+  // request only on a definitive refusal. A receipt refusal (and an intent refusal with no order in it) is not
+  // definitive, so the key is kept for an exact replay; an actor refusal on a first send retires it. A refusal on a
+  // RETRY is never taken as proof the first send failed, so it keeps the request too.
+  it('NewOrder: the saved-request hook keeps the key on a receipt refusal and retires it on an actor refusal', () => {
+    const source = read('src/pages/NewOrder.tsx');
+    expect(BARE_HELPER_RESET.test(source)).toBe(false);
+    expect(source).toMatch(/if \(phase === 'retry' && isDefinitiveRpcRejection\(error\)\) \{[\s\S]{0,400}?return;\s*\n\s*\}\s*\n\s*const disposition = await hook\.classifyFailure\(error\);/);
+    const hook = read('src/hooks/useUncertainMutationIntent.ts');
+    const classify = hook.slice(hook.indexOf('const classifyFailure = useCallback('));
+    expect(classify).toMatch(/^[\s\S]{0,700}?if \(isDefinitiveRpcRejection\(error\)\) \{/);
+    for (const message of ['IDEMPOTENCY_RESULT_INVALID', 'IDEMPOTENCY_RECEIPT_MISSING', 'IDEMPOTENCY_INTENT_MISMATCH']) {
+      expect(isDefinitiveRpcRejection({ code: 'P0001', message })).toBe(false);
+    }
+    expect(isDefinitiveRpcRejection({ code: 'P0001', message: 'IDEMPOTENCY_ACTOR_MISMATCH' })).toBe(true);
+  });
 
   it('the reconcile screen keeps its exact-intent key on any refusal', () => {
     const source = read('src/components/integrity/IntegrityCleanupPanel.tsx');

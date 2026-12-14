@@ -72,10 +72,9 @@ test('New Order recovers lost save and notice replies without a duplicate alert'
     await confirmCredit.click();
     await create.click();
     await expect.poll(() => localSql(`SELECT count(*) FROM public.orders WHERE customer_id='${farm}'`)).toBe('1');
-    await expect(create).toBeEnabled();
-    await create.click();
-    await confirmCredit.click();
-    await create.click();
+    // After a lost reply Create stays off and Finish previous order resends the saved request (#2826).
+    await expect(create).toBeDisabled();
+    await page.getByRole('button', { name: 'Finish previous order' }).filter({ visible: true }).first().click();
     await expect(page).toHaveURL(/\/orders\/[0-9a-f-]{36}$/i);
     expect(orderKeys).toHaveLength(2);
     expect(noticeKeys).toEqual(orderKeys);
