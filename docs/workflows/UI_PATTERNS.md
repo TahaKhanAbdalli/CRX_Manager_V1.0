@@ -50,7 +50,7 @@ UI polish keeps saving, permissions, totals and other app behaviour unchanged.
 
 Follow `.claude/skills/new-page/SKILL.md` — it is the maintained step-by-step source. In short:
 
-1. **Create the page component** in `src/pages/` as a `default` export (required for lazy loading).
+1. **Create the page component** in `src/pages/` as a `default` export (required for lazy loading), starting from the skill's Style D starter for its kind: list page, settings or record page, or phone screen.
 2. **Add the lazy import** in `src/appPages.tsx`, the shared page list:
 
    ```typescript

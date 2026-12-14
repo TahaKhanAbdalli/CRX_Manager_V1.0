@@ -25,20 +25,240 @@ Ask the user (skip if they already described it):
 
 ## Step 2: Create the Page Component
 
-Create `src/pages/<PageName>.tsx`. Start minimal and import only what the page actually
-uses — unused imports fail `npm run lint`:
+Create `src/pages/<PageName>.tsx` from the starter below that matches the page, so it starts in
+the app-wide Style D look (`docs/workflows/UI_PATTERNS.md` › Style D, `DESIGN.md`). Rename it,
+swap in the page's own table, columns and words, and delete what the page does not use (unused
+imports fail `npm run lint`). Never start from a bare `<h1>` or a hand-styled box.
+
+Pick the starter:
+- **A. List page** (office): customers, invoices, orders. `PageHeader large`, one green action,
+  `DataTable` inside a `Card`, which draws the loading, empty and "Couldn't load" states itself.
+- **B. Settings or record page** (office): sections the person edits. `PageHeader large`,
+  `SectionJumpBar` when there are more than about three sections, one `SectionCard` per section,
+  label-left rows, a Save per sub-part that stays disabled until it changes.
+- **C. Phone screen** (driver, applicator): `PhoneHeader`, one white list, `PinnedAction` at the
+  bottom, wrapped in `.phone-touch`.
+
+All three compile against the real kit (checked 2026-12-14 with `tsc` and a render test).
+
+### A. List page
 
 ```tsx
-export default function PageName() {
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Plus } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import PageHeader from '../components/ui/PageHeader';
+import Card from '../components/ui/Card';
+import Button from '../components/ui/Button';
+import DataTable, { type Column } from '../components/ui/DataTable';
+import { filteredEmptyProps } from '../components/ui/filteredEmpty';
+import { supabase } from '../lib/db';
+import { fetchAllRows, pageWithList } from '../lib/pagedRead';
+import { Sentry } from '../lib/sentry';
+
+interface Row {
+  id: string;
+  farm_name: string;
+  assigned_tier: number | null;
+}
+
+export default function CustomerAccounts() {
+  const navigate = useNavigate();
+  const [rows, setRows] = useState<Row[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [search, setSearch] = useState('');
+
+  // Only the newest read may change the list: a slow older read must not overwrite a newer one.
+  const loadSeqRef = useRef(0);
+
+  const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    setLoading(true);
+    setLoadError(false);
+    // A plain read stops at 1,000 rows; a list the person searches must be read completely.
+    // pageWithList: a page with no list is a failed read, never "no customers".
+    const { data, error } = await fetchAllRows<Row>((from, to) => pageWithList(supabase
+      .from('customers')
+      .select('id, farm_name, assigned_tier', { count: 'exact' })
+      .eq('is_active', true)
+      .order('farm_name')
+      .order('id')
+      .range(from, to)));
+    if (seq !== loadSeqRef.current) return;
+    if (error) {
+      Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_customers' } });
+      setLoadError(true);
+    } else {
+      setRows(data ?? []);
+    }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const columns: Column<Row>[] = [
+    { key: 'farm_name', header: 'Customer', sortable: true },
+    { key: 'assigned_tier', header: 'Tier', className: 'text-right tabular-nums', render: (r) => r.assigned_tier ?? '' },
+  ];
+
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-gray-900">Page Title</h1>
-      </div>
+      <PageHeader
+        large
+        title="Customer"
+        accent="Accounts"
+        subtitle="Active customers and their pricing tier"
+        actions={
+          <Button icon={<Plus className="w-4 h-4" />} onClick={() => navigate('/customers/new')}>
+            New customer
+          </Button>
+        }
+      />
+      <Card>
+        <DataTable
+          data={rows}
+          columns={columns}
+          searchable
+          searchKeys={['farm_name']}
+          searchPlaceholder="Search customers"
+          searchValue={search}
+          onSearchChange={setSearch}
+          loading={loading}
+          loadError={loadError}
+          onRetry={() => void load()}
+          onRowClick={(r) => navigate(`/customers/${r.id}`)}
+          mobileRow={(r) => (
+            <button
+              type="button"
+              onClick={() => navigate(`/customers/${r.id}`)}
+              className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2 text-left"
+            >
+              <span className="font-medium">{r.farm_name}</span>
+              {r.assigned_tier != null && <span className="text-sm text-gray-600">Tier {r.assigned_tier}</span>}
+            </button>
+          )}
+          {...(rows.length > 0 ? filteredEmptyProps('customers', () => setSearch('')) : {
+            emptyTitle: 'No customers yet',
+            emptyDescription: 'Customers you add show up here with their pricing tier.',
+          })}
+        />
+      </Card>
+    </div>
+  );
+}
+```
 
-      <div className="bg-white rounded-lg shadow p-6">
-        <p className="text-gray-500">Page content goes here.</p>
+### B. Settings or record page
+
+```tsx
+import { useState } from 'react';
+import { Building2, Receipt } from 'lucide-react';
+import PageHeader from '../components/ui/PageHeader';
+import SectionCard from '../components/ui/SectionCard';
+import SectionJumpBar from '../components/ui/SectionJumpBar';
+import Button from '../components/ui/Button';
+import Input from '../components/ui/Input';
+import Dropdown from '../components/ui/Dropdown';
+
+const TERMS = [
+  { value: 'net30', label: 'Net 30' },
+  { value: 'season_end', label: 'Season end' },
+];
+
+export default function CompanySettings() {
+  const [legalName, setLegalName] = useState('');
+  const [savedLegalName, setSavedLegalName] = useState('');
+  const [terms, setTerms] = useState<string | null>('net30');
+  const [savedTerms, setSavedTerms] = useState<string | null>('net30');
+  const businessDirty = legalName !== savedLegalName;
+  const termsDirty = terms !== savedTerms;
+
+  return (
+    <div className="space-y-6">
+      <PageHeader large title="Company" accent="Settings" subtitle="Applies to every quote, invoice and PDF" />
+      <SectionJumpBar
+        sections={[
+          { id: 'company', label: 'Company' },
+          { id: 'invoices', label: 'Invoice defaults' },
+        ]}
+      />
+      <SectionCard id="company" icon={<Building2 className="w-5 h-5" />} title="Company">
+        <div className="flex items-center justify-between border-b border-gray-200 pb-2">
+          <h3 className="text-lg font-semibold">Business details</h3>
+          <Button size="sm" disabled={!businessDirty} onClick={() => setSavedLegalName(legalName)}>
+            Save
+          </Button>
+        </div>
+        <div className="divide-y divide-gray-100">
+          <div className="flex flex-col gap-1 py-2 sm:flex-row sm:items-center sm:gap-3">
+            <span className="text-sm font-medium text-gray-600 sm:w-[220px] sm:shrink-0">Legal name</span>
+            <Input aria-label="Legal name" value={legalName} onChange={(e) => setLegalName(e.target.value)} />
+          </div>
+        </div>
+      </SectionCard>
+      <SectionCard id="invoices" icon={<Receipt className="w-5 h-5" />} title="Invoice defaults">
+        <div className="flex items-center justify-between border-b border-gray-200 pb-2">
+          <h3 className="text-lg font-semibold">Terms</h3>
+          <Button size="sm" disabled={!termsDirty} onClick={() => setSavedTerms(terms)}>
+            Save
+          </Button>
+        </div>
+        <div className="flex flex-col gap-1 py-2 sm:flex-row sm:items-center sm:gap-3">
+          <span className="text-sm font-medium text-gray-600 sm:w-[220px] sm:shrink-0">Payment terms</span>
+          <Dropdown aria-label="Payment terms" value={terms} onChange={setTerms} options={TERMS} />
+        </div>
+      </SectionCard>
+    </div>
+  );
+}
+```
+
+Each Save here only copies its sub-part's values so the template runs; a real page saves through an RPC or
+`.update()` with `checkMutationResult()`, shows "Saving…" on the button, then a toast saying
+what changed, and warns before leaving with unsaved changes (`UI_PATTERNS.md` › Controls and
+feedback).
+
+### C. Phone screen
+
+```tsx
+import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import PhoneHeader from '../components/ui/PhoneHeader';
+import PinnedAction from '../components/ui/PinnedAction';
+
+const LINES = [
+  { id: '1', name: 'Roundup PowerMax 3', unit: '2.5 gal jugs', qty: 12 },
+  { id: '2', name: 'Class Act NG', unit: 'Bulk gal', qty: 240 },
+];
+
+export default function DeliveryStopScreen() {
+  const navigate = useNavigate();
+  const [step, setStep] = useState(1);
+  return (
+    <div className="phone-touch flex min-h-screen flex-col bg-cream">
+      <PhoneHeader
+        title="Henderson Farms"
+        eyebrow="DEL-00412 · Stop 3 of 8"
+        back={{ label: 'My route', onClick: () => navigate('/my-route') }}
+        steps={{ labels: ['Arrive', 'Unload', 'Sign', 'Done'], current: step }}
+      />
+      <div className="flex-1 p-4">
+        <ul className="divide-y divide-gray-100 overflow-hidden rounded-xl border border-gray-200 bg-white">
+          {LINES.map((l) => (
+            <li key={l.id} className="flex items-center justify-between gap-3 px-4 py-3">
+              <div>
+                <p className="font-medium">{l.name}</p>
+                <p className="text-sm text-gray-600">{l.unit}</p>
+              </div>
+              <span className="text-2xl font-bold tabular-nums">{l.qty}</span>
+            </li>
+          ))}
+        </ul>
       </div>
+      <PinnedAction onClick={() => setStep(2)}>Next: signature</PinnedAction>
     </div>
   );
 }
@@ -48,11 +268,15 @@ Add `useState`/`useEffect`, `supabase`/`checkMutationResult` from `../lib/db`, o
 from `../contexts/AuthContext` **only when the page uses them**.
 
 Key rules:
-- Use Tailwind CSS only (brand color: `crx-green` / `#1A7A50`; see `DESIGN.md`)
-- Lucide React icons only
+- Use Tailwind CSS only (brand color: `crx-green` / `#1A7A50`; see `DESIGN.md`), the shared kit
+  in `src/components/ui/`, and never a native `<select>` or date input (`Dropdown`, `DatePicker`)
+- Lucide React icons only, never emoji; follow `DESIGN.md` › Looks generated: avoid
+- Every data read has loading, empty and "Couldn't load" states (`DataTable`, `Skeleton`,
+  `EmptyState`, `LoadFailedState`); report read errors to Sentry, never `console.error`
 - Export as `default` function (required for lazy loading)
 - `src/lib/db.ts` is the only Supabase client; call `assertRpcResult()` after RPCs and
   `checkMutationResult()` after `.update()` / `.delete()`
+- Before opening the PR, run the UI rulebook checklist at the top of `docs/workflows/UI_PATTERNS.md`
 
 ## Step 3: Wire Up the Route
 
