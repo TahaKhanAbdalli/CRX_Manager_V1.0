@@ -1,0 +1,3 @@
+## 2026-12-14 - DESIGN.md names every shared kit piece
+
+Twenty pieces of `src/components/ui/` were not described in `DESIGN.md`, so agents could miss them and rebuild them by hand: `UnsavedChangesModal`, `RecordVersionConflictDialog`, `BulkDeleteConfirmModal`, `confirmTones`, `BelowCostApprovalModal`, `GuardrailBanner`, `OfflineBanner`, `OfflineWorkPanel`, `EnvBanner`, `SplitHeading`, `Breadcrumbs`, `CommandPalette`, `BulkActionBar`, `MineToggle`, `filteredEmptyProps`, `PhoneSection`, `TransactionThread`, `PrivatePhoto`, `CommissionSplitEditor` and `WhatsNewDialog`. A new "More shared pieces (reuse before building)" list under Components says what each is for, written from its code. Docs only; no app behaviour changes.
