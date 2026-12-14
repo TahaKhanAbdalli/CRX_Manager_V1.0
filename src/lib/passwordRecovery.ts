@@ -3,7 +3,8 @@ import { Sentry } from './sentry';
 
 type ReadyRecovery = { state: 'ready'; userId: string; accessToken: string };
 type RecoverySnapshot =
-  | { state: 'waiting' | 'none' | 'interrupted' }
+  | { state: 'waiting' | 'none' }
+  | { state: 'interrupted'; sent: boolean }
   | ReadyRecovery
   | { state: 'complete' | 'unconfirmed'; userId: string };
 type RecoveryResult = { kind: 'ok' | 'expired' | 'unknown' | 'busy' } | { kind: 'rejected'; message: string };
@@ -11,7 +12,7 @@ type RecoveryResult = { kind: 'ok' | 'expired' | 'unknown' | 'busy' } | { kind: 
 const hash = new URLSearchParams(window.location.hash.slice(1));
 let hashToken = window.location.pathname.replace(/\/+$/, '') === '/reset-password' && hash.get('type') === 'recovery' ? hash.get('access_token') : null;
 let snapshot: RecoverySnapshot = { state: hashToken ? 'waiting' : 'none' };
-let inFlight = false;
+let inFlight: false | 'checking' | 'sending' = false;
 let pageMounts = 0;
 const listeners = new Set<() => void>();
 
@@ -37,7 +38,7 @@ if (snapshot.state === 'waiting') {
   supabase.auth.onAuthStateChange((event, session) => {
     if (event === 'SIGNED_OUT' || ('userId' in snapshot && session?.user && session.user.id !== snapshot.userId)) {
       if (snapshot.state === 'complete' || snapshot.state === 'unconfirmed' || (snapshot.state === 'ready' && inFlight)) {
-        setSnapshot({ state: 'interrupted' });
+        setSnapshot({ state: 'interrupted', sent: inFlight !== 'checking' });
       } else if (snapshot.state !== 'interrupted') {
         endRecoveryAttempt();
       }
@@ -75,7 +76,7 @@ export async function updateRecoveryPassword(password: string): Promise<Recovery
   if (inFlight) return { kind: 'busy' };
   if (snapshot.state !== 'ready') return { kind: 'expired' };
   const attempt = snapshot;
-  inFlight = true;
+  inFlight = 'checking';
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     let sessionUserId: string | undefined;
@@ -93,12 +94,13 @@ export async function updateRecoveryPassword(password: string): Promise<Recovery
     }
     if (snapshot !== attempt) return { kind: 'expired' };
     if (sessionUserId !== attempt.userId) {
-      setSnapshot({ state: 'interrupted' });
+      setSnapshot({ state: 'interrupted', sent: false });
       return { kind: 'expired' };
     }
     const controller = new AbortController();
     timer = setTimeout(() => controller.abort(), 20000);
     // Bind the write to the recovery token, not the shared client's potentially switched session.
+    inFlight = 'sending';
     const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/auth/v1/user`, {
       method: 'PUT',
       headers: { apikey: import.meta.env.VITE_SUPABASE_ANON_KEY, Authorization: `Bearer ${attempt.accessToken}`, 'Content-Type': 'application/json' },

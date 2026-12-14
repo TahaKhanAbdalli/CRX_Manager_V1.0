@@ -419,7 +419,7 @@ export default function SettingsPage() {
   const [preNoticeTemplate, setPreNoticeTemplate] = useState<PreNotificationTemplate>(DEFAULT_PRE_NOTIFICATION_TEMPLATE);
   const [postNoticeTemplate, setPostNoticeTemplate] = useState<PostNotificationTemplate>(DEFAULT_POST_NOTIFICATION_TEMPLATE);
   const [savingNotices, setSavingNotices] = useState(false);
-  const [users, setUsers] = useState<Profile[]>([]);
+  const [users, setUsers] = useState<Profile[] | null>(null);
   const [savingCompany, setSavingCompany] = useState(false);
   const [savingDefaults, setSavingDefaults] = useState(false);
   const [userModalOpen, setUserModalOpen] = useState(false);
@@ -534,6 +534,7 @@ export default function SettingsPage() {
 
   const fetchUsers = async () => {
     const seq = ++usersLoadSeqRef.current;
+    setUsers(null);
     // Codex P2 (PR #59, 2026-05-16): exclude entity_recipient service profiles
     // (CMCTW LLC, Crop Rx Solutions) from the user-management table — they
     // can't log in and showing them in the Edit/Set-Password UI risks an
@@ -1115,7 +1116,7 @@ export default function SettingsPage() {
       {settingsReady && (
         <SectionJumpBar
           sections={[
-            { id: 'settings-users', label: 'Users', count: users.length },
+            { id: 'settings-users', label: 'Users', count: users?.length },
             { id: 'settings-billing', label: 'Billing' },
             { id: 'settings-field', label: 'Field jobs' },
             { id: 'settings-company', label: 'Company' },
@@ -1126,6 +1127,8 @@ export default function SettingsPage() {
       <SectionCard id="settings-users" icon={<Users className="w-5 h-5" />} title="Users" action={addUserButton}>
         {usersLoadError ? (
           <LoadFailedState title="Users could not be loaded" onRetry={() => void fetchUsers()} />
+        ) : users === null ? (
+          <p role="status" className="text-sm text-secondary">Refreshing users…</p>
         ) : users.length === 0 ? (
           <EmptyState
             icon={<Users className="w-6 h-6 text-gray-500" />}
@@ -1645,7 +1648,7 @@ export default function SettingsPage() {
         </div>
       </Modal>
 
-      <Modal open={editModalOpen} onClose={() => { if (!savingUser) setEditModalOpen(false); }} closeDisabled={savingUser} title="Edit" accent="User" size="large">
+      <Modal open={editModalOpen} onClose={() => setEditModalOpen(false)} closeDisabled={savingUser || editConfirmOpen} title="Edit" accent="User" size="large">
         <fieldset disabled={savingUser} className="m-0 min-w-0 space-y-4 border-0 p-0">
           {editingUser && (
             <p className="text-sm text-secondary">

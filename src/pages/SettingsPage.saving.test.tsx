@@ -446,6 +446,40 @@ describe('SettingsPage — concurrent edits and retries', () => {
     mockRpc.mockResolvedValue({ data: { success: true }, error: null });
   });
 
+  it('hides stale edits until a delayed refresh succeeds, including after a retry', async () => {
+    await renderPage();
+    const refresh = Promise.withResolvers<{ data: null; error: Error }>();
+    mockFrom.mockImplementationOnce(() => Object.assign(chain([]), { order: () => refresh.promise }));
+    changePhone(openUser('Sam Rep'), '555-0200');
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', 'User updated successfully'));
+    expect(screen.queryAllByRole('button', { name: 'Edit Sam Rep' })).toHaveLength(0);
+
+    refresh.resolve({ data: null, error: new Error('offline') });
+    const retry = await screen.findByRole('button', { name: /try again/i });
+    expect(screen.queryAllByRole('button', { name: 'Edit Sam Rep' })).toHaveLength(0);
+    mockFrom.mockImplementationOnce(() => chain([{ ...USERS[0], phone: '555-0200' }]));
+    fireEvent.click(retry);
+    await screen.findAllByRole('button', { name: 'Edit Sam Rep' });
+    expect(openUser('Sam Rep').getByLabelText('Phone')).toHaveValue('555-0200');
+    expect(mockRpc).toHaveBeenCalledTimes(1);
+  });
+
+  it('Escape closes only the confirmation and returns focus to the draft save button', async () => {
+    await renderPage();
+    const draft = openUser('Sam Rep');
+    fireEvent.click(draft.getByLabelText('Active (can sign in)'));
+    const save = draft.getByRole('button', { name: 'Save Changes' });
+    save.focus();
+    fireEvent.click(save);
+    const confirmation = screen.getByRole('alertdialog');
+    await waitFor(() => expect(confirmation).toContainElement(document.activeElement as HTMLElement));
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(save).toHaveFocus();
+    expect(draft.getByLabelText('Active (can sign in)')).not.toBeChecked();
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
   it('keeps the stale user draft, reloads the list, and uses the new version after reopening', async () => {
     const latest = { ...USERS[0], is_active: false, updated_at: '2026-12-02T11:00:00Z' };
     const profiles = vi.fn().mockReturnValueOnce(USERS).mockReturnValue([latest, USERS[1]]);

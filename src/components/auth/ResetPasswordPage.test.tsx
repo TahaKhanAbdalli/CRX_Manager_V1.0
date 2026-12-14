@@ -4,7 +4,7 @@ import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-d
 import ResetPasswordPage from './ResetPasswordPage';
 
 const recovery = vi.hoisted(() => ({
-  snapshot: { state: 'none' } as { state: string },
+  snapshot: { state: 'none' } as { state: string; sent?: boolean },
   update: vi.fn(),
   listeners: new Set<() => void>(),
 }));
@@ -32,7 +32,7 @@ beforeEach(() => {
 });
 
 function publish(state: string) {
-  recovery.snapshot = { state };
+  recovery.snapshot = { state, sent: true };
   recovery.listeners.forEach((listener) => listener());
 }
 
@@ -111,6 +111,15 @@ describe('ResetPasswordPage', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Update Password' })).toBeEnabled());
     expect(screen.queryByText('Password Updated')).not.toBeInTheDocument();
   });
+  it('says an interrupted save was never sent and keeps both exits', () => {
+    recovery.snapshot = { state: 'interrupted', sent: false };
+    show();
+    expect(screen.getByText(/your new password was not sent/i)).toBeInTheDocument();
+    expect(screen.queryByText(/may have been saved/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Request New Link' })).toHaveAttribute('href', '/forgot-password');
+    expect(screen.getByRole('link', { name: 'Back to Sign In' })).toHaveAttribute('href', '/login');
+  });
+
   it.each(['ok', 'unknown', 'rejected'])('keeps the interrupted screen after a late %s result', async (kind) => {
     const pending = Promise.withResolvers<{ kind: string; message?: string }>();
     recovery.update.mockReturnValue(pending.promise);
@@ -122,6 +131,7 @@ describe('ResetPasswordPage', () => {
     expect(screen.getByRole('link', { name: 'Back to Home' })).toHaveAttribute('href', '/');
     expect(screen.queryByText('Password Updated')).not.toBeInTheDocument();
     expect(screen.queryByText('Check your new password')).not.toBeInTheDocument();
+    expect(screen.getByText(/may have been saved/i)).toBeInTheDocument();
     expect(screen.queryByText('Old request error')).not.toBeInTheDocument();
   });
 

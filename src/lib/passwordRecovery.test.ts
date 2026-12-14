@@ -44,7 +44,19 @@ describe('recovery attempt', () => {
     auth.getSession.mockResolvedValue({ data: { session: { user: { id: 'two' } } } });
     const fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock);
     expect(await recovery.updateRecoveryPassword('password1')).toEqual({ kind: 'expired' });
-    expect(recovery.getSnapshot()).toEqual({ state: 'interrupted' });
+    expect(recovery.getSnapshot()).toEqual({ state: 'interrupted', sent: false });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('records no send when sign-out interrupts the session check', async () => {
+    const recovery = await load('#type=recovery&access_token=recovery-token');
+    auth.callback?.('PASSWORD_RECOVERY', session);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const result = recovery.updateRecoveryPassword('password1');
+    auth.callback?.('SIGNED_OUT', null);
+    expect(await result).toEqual({ kind: 'expired' });
+    expect(recovery.getSnapshot()).toEqual({ state: 'interrupted', sent: false });
     expect(fetchMock).not.toHaveBeenCalled();
   });
   it('aborts a save after 20 seconds and reports unknown', async () => {
@@ -70,10 +82,10 @@ describe('recovery attempt', () => {
     const result = recovery.updateRecoveryPassword('password1');
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     auth.callback?.(event, nextSession);
-    expect(recovery.getSnapshot()).toEqual({ state: 'interrupted' });
+    expect(recovery.getSnapshot()).toEqual({ state: 'interrupted', sent: true });
     pending.resolve({ ok: status === 200, status });
     expect(await result).toEqual({ kind: 'expired' });
-    expect(recovery.getSnapshot()).toEqual({ state: 'interrupted' });
+    expect(recovery.getSnapshot()).toEqual({ state: 'interrupted', sent: true });
   });
 
   it('keeps an account change while reading a rejected response body', async () => {
@@ -87,7 +99,7 @@ describe('recovery attempt', () => {
     auth.callback?.('SIGNED_IN', { user: { id: 'two' }, access_token: 'other' });
     pending.resolve({ msg: 'weak password' });
     expect(await result).toEqual({ kind: 'expired' });
-    expect(recovery.getSnapshot()).toEqual({ state: 'interrupted' });
+    expect(recovery.getSnapshot()).toEqual({ state: 'interrupted', sent: true });
   });
 
   it.each([
@@ -102,7 +114,7 @@ describe('recovery attempt', () => {
     auth.callback?.('TOKEN_REFRESHED', { ...session, access_token: 'refreshed' });
     expect(recovery.getSnapshot()).toEqual({ state: 'complete', userId: 'one' });
     auth.callback?.(event, nextSession);
-    expect(recovery.getSnapshot()).toEqual({ state: 'interrupted' });
+    expect(recovery.getSnapshot()).toEqual({ state: 'interrupted', sent: true });
   });
   it('ends on leaving but survives an immediate remount', async () => {
     vi.useFakeTimers();

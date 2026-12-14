@@ -58,7 +58,7 @@ export default function ResetPasswordPage() {
     if (result.kind === 'rejected' && getSnapshot().state === 'ready') setError(result.message);
   };
 
-  if (recovery.state === 'interrupted') return <RecoveryExpired interrupted />;
+  if (recovery.state === 'interrupted') return <RecoveryExpired interrupted={recovery.sent ? 'sent' : 'unsent'} />;
   if (keepCheckOpen || recovery.state === 'unconfirmed') {
     return <RecoveryUnknown onSignOutStarting={() => setKeepCheckOpen(true)} />;
   }
@@ -187,7 +187,7 @@ function RecoveryWaiting() {
   );
 }
 
-function RecoveryExpired({ interrupted = false }: { interrupted?: boolean }) {
+function RecoveryExpired({ interrupted }: { interrupted?: 'sent' | 'unsent' }) {
   const { session } = useAuth();
   return (
     <div className="min-h-screen bg-cream flex items-center justify-center px-6">
@@ -197,9 +197,11 @@ function RecoveryExpired({ interrupted = false }: { interrupted?: boolean }) {
           {interrupted ? 'Your sign-in changed' : 'Link Expired'}
         </h2>
         <p className="text-secondary text-sm mb-6">
-          {interrupted
-            ? 'If you submitted a new password, it may have been saved for the account you were resetting.'
-            : 'This password reset link is invalid or has expired. Please request a new one.'}
+          {interrupted === 'unsent'
+            ? 'Your new password was not sent. Request a new link to try again.'
+            : interrupted === 'sent'
+              ? 'Your new password may have been saved for the account you were resetting.'
+              : 'This password reset link is invalid or has expired. Please request a new one.'}
         </p>
         <Link
           to="/forgot-password"
