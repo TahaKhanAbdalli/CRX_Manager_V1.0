@@ -303,3 +303,45 @@ test('auto-save: waits while a new line has no product, whose boxes stay locked 
   expect(localSql(`SELECT count(*) FROM public.quote_items qi JOIN public.quote_sections qs ON qs.id = qi.section_id WHERE qs.quote_id = '${quoteId}'`)).toBe('2');
   watch.stop();
 });
+
+test('auto-save: one quote\'s save that never answers does not stop auto-save on the next quote opened (#3889)', async ({ page }) => {
+  test.setTimeout(240_000);
+  await startDraft(page, 2);
+  const quoteA = await saveNew(page);
+  await startDraft(page, 2);
+  const quoteB = await saveNew(page);
+  await page.goto(`/quotes/${quoteA}`);
+  await expect(qty(page)).toHaveValue('2');
+  // Quote A's auto-save request never gets a reply.
+  let hang = true;
+  await page.route('**/rest/v1/rpc/save_quote', async (route) => {
+    if (hang) return; // left unanswered
+    await route.continue();
+  });
+  await qty(page).fill('5');
+  await page.waitForRequest((request) => request.url().endsWith('/rpc/save_quote'), { timeout: TICK + 15_000 });
+  await expect(line(page)).toHaveText('Auto-saving…');
+  hang = false;
+  // Open quote B in the same editor (no page reload), as an in-app link does.
+  await page.evaluate((to) => { window.history.pushState({}, '', to); window.dispatchEvent(new PopStateEvent('popstate')); }, `/quotes/${quoteB}`);
+  const leave = page.getByRole('button', { name: /^(Leave|Discard|Leave without saving)/ });
+  if (await leave.first().isVisible({ timeout: 3_000 }).catch(() => false)) await leave.first().click();
+  await expect(page).toHaveURL(new RegExp(`/quotes/${quoteB}$`));
+  await expect(qty(page)).toHaveValue('2');
+  await qty(page).fill('4');
+  await expect(line(page)).toHaveText(/^Auto-saved /, { timeout: TICK + 15_000 });
+  expect(savedQty(quoteB)).toBe('4');
+  expect(savedQty(quoteA)).toBe('2');
+  await shot(page, '3889-autosave-after-switch');
+
+  // Back on quote A, its first request is still unanswered: no second save overlaps it (Luna r2).
+  await page.evaluate((to) => { window.history.pushState({}, '', to); window.dispatchEvent(new PopStateEvent('popstate')); }, `/quotes/${quoteA}`);
+  await expect(page).toHaveURL(new RegExp(`/quotes/${quoteA}$`));
+  await expect(qty(page)).toHaveValue('2');
+  const watch = watchSaves(page);
+  await qty(page).fill('6');
+  await page.waitForTimeout(TICK);
+  expect(watch.statuses).toEqual([]);
+  expect(savedQty(quoteA)).toBe('2');
+  watch.stop();
+});
