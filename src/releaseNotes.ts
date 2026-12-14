@@ -9,6 +9,8 @@ export const releaseNotes: ReleaseNotes = {
   "version": "0.4.0",
   "date": "2026-12-14",
   "items": [
+    "Statements (PDF and email): a new \"Available prepayment\" line, and the amount due after it, in the header, totals and payment stub.",
+    "AR Aging: a \"Send again\" / \"Retry the same send\" button next to Email statements; reminders paused when the As of Date is not today; plain-word messages when a prepayment balance is out of step.",
     "Admins verify ambiguous supplier prices before saving a bulk import.",
     "If New Order loses its connection while creating an order, it now offers \"Finish previous order\" instead of letting you create the same sale twice.",
     "None from this PR alone (the screens PR shows the prepayment line on statements).",
