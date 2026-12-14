@@ -33,7 +33,7 @@ Any unallowlisted sweep violation found here is a real finding: fix or report it
 
 Filename: `docs/audits/<YYYY-MM-DD>-codex-<short-slug>-prompt.md`
 
-Date is today in local time (America/Chicago, Mason's business timezone — check Bash `TZ='America/Chicago' date +%F` if unsure; never UTC, which crosses midnight during evening sessions).
+Use today's Chicago date from a real clock (`node -p "new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'})"`).
 Slug is kebab-case, under 50 chars, e.g. `post-b10-followup` or `rls-secdef-sweep-v2`.
 
 Structure (the template below is authoritative; `docs/audits/2026-06-09-codex-foundation-audit-remediation-prompt.md` is a real worked example if you want one):

@@ -35,7 +35,7 @@ Current code, migrations, tests, grants, and live read-only evidence outrank his
 | Database, migration, or RLS | `docs/workflows/DATABASE_CHANGE_CHECKLIST.md`, `docs/workflows/RLS_SECURITY_GUIDE.md`, `.claude/schema-registry.json` |
 | Quote-to-cash or inventory | `docs/workflows/QUOTE_TO_DELIVERY.md` or `docs/workflows/INVENTORY_RULES.md` |
 | Frontend/UI | `docs/workflows/UI_PATTERNS.md` |
-| Delegation, agent collaboration, or agent-surface changes | `docs/workflows/AGENT_COLLABORATION.md` and relevant sections of `docs/reference/agent-guardrails.md` (search by tool or rule) |
+| Delegation, agent collaboration, or agent-surface changes | `docs/workflows/AGENT_COLLABORATION.md` (handoff, resume, second opinion, closeout) and relevant `docs/reference/agent-guardrails.md` sections |
 | Choosing a Codex model or effort | `docs/reference/codex-model-tuning.md` |
 | Push, PR finalization, merge, release, or a live migration apply | `.claude/commands/ship.md` |
 | Settled decisions, known problems, or current status | `docs/manual/DECISION_LOG.md` + `decision-log.d/`, `docs/manual/KNOWN_ISSUES.md` + `known-issues.d/`; `docs/manual/CURRENT_STATE.md` |
@@ -44,7 +44,7 @@ Current code, migrations, tests, grants, and live read-only evidence outrank his
 
 ## Engineering Principles
 
-Choose the simplest complete implementation preserving business rules: existing patterns, focused functions, clarity, not cleverness. Keep the diff in scope; follow routed coding guidelines.
+Choose the simplest complete implementation preserving business rules: existing patterns, focused functions, clarity, not cleverness. Stay in scope and follow coding guidelines.
 
 ## CRX Hard Rules
 
