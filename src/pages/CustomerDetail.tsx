@@ -2122,8 +2122,8 @@ export default function CustomerDetail() {
 
       {/* key remounts on customer switch — see the CustomerPrepCard note above */}
       {!isNew && <FoldBand section={FOLD_BY_ID.documents} open={openSections.has('documents')} onToggle={() => toggleSection('documents')} />}
-      {openSections.has('documents') && !isNew && id && profile && (
-        <CustomerDocuments key={id} customerId={id} userId={profile.id} />
+      {!isNew && id && profile && (
+        <CustomerDocuments key={`${id}:${profile.id}`} customerId={id} userId={profile.id} open={openSections.has('documents')} />
       )}
 
       {!isNew && <FoldBand section={FOLD_BY_ID.timeline} open={openSections.has('timeline')} onToggle={() => toggleSection('timeline')} />}

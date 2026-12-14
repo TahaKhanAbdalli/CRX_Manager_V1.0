@@ -141,6 +141,119 @@ describe('EpaLookupPanel', () => {
     expect(screen.queryByRole('button', { name: 'Run lookup again' })).toBeNull();
   });
 
+  const pending = { id: 'l1', epa_registration: '100-1', requested_by: 'u1', requested_at: new Date().toISOString(), status: 'pending' };
+  const saved = {
+    ...empty, lookups: [{ ...pending, status: 'recorded' }],
+    failures: [{ lookup_id: 'l1', epa_registration: '100-1', reason: 'upstream_error', created_at: pending.requested_at }],
+  };
+
+  it('checks a lost reply and continues only the same pending ID', async () => {
+    mocks.start.mockResolvedValue({ lookup_id: 'l1' });
+    mocks.record.mockImplementationOnce(() => {
+      mocks.fetchState.mockResolvedValue({ ...empty, lookups: [pending] });
+      throw new Error('lost');
+    }).mockImplementationOnce(() => {
+      mocks.fetchState.mockResolvedValue(saved);
+      return { lookup_id: 'l1', outcome: 'failure', reason: 'upstream_error' };
+    });
+    panel();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Run lookup' }))[0]);
+    const resume = await screen.findByRole('button', { name: 'Continue lookup' });
+    fireEvent.click(resume);
+    expect(await screen.findByText(/EPA could not be reached/)).toBeVisible();
+    expect(mocks.start).toHaveBeenCalledTimes(1);
+    expect(mocks.record).toHaveBeenLastCalledWith('l1', expect.any(Function));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('never replaces a pending lookup from another admin, including in Look up all', async () => {
+    mocks.fetchState.mockResolvedValue({ ...empty, lookups: [{ ...pending, requested_by: 'u2' }] });
+    panel();
+    fireEvent.click(await screen.findByRole('button', { name: 'Look up all' }));
+    await waitFor(() => expect(mocks.start).toHaveBeenCalledWith('par1', '100-1-200', expect.any(String)));
+    expect(mocks.start).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Continue lookup' })).toBeNull();
+    expect(mocks.record).not.toHaveBeenCalled();
+  });
+
+  it('keeps a refusal over an old result until a newer outcome for that number is visible', async () => {
+    mocks.fetchState.mockResolvedValue(saved);
+    mocks.start.mockRejectedValue({ code: 'P0001', message: 'EPA_REGISTRATION_MISSING' });
+    panel();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Run lookup' }))[0]);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/has not been added/);
+    const newer = { ...pending, id: 'l2', requested_at: new Date(Date.now() + 1000).toISOString() };
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Check status' })).toBeEnabled());
+    mocks.fetchState.mockResolvedValue({ ...saved, lookups: [newer, ...saved.lookups] });
+    fireEvent.click(screen.getByRole('button', { name: 'Check status' }));
+    await screen.findByRole('button', { name: 'Continue lookup' });
+    expect(screen.getByRole('alert')).toHaveTextContent(/has not been added/);
+    mocks.fetchState.mockResolvedValue({
+      ...saved, lookups: [{ ...newer, status: 'recorded' }, ...saved.lookups],
+      failures: [{ ...saved.failures[0], lookup_id: 'l2', reason: 'not_found' }, ...saved.failures],
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Check status' }));
+    await screen.findByText(/EPA has no record of this number/);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(mocks.start).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the refusal through another start and lost reply until that request has an answer', async () => {
+    mocks.start.mockRejectedValueOnce({ code: 'P0001', message: 'EPA_REGISTRATION_MISSING' })
+      .mockImplementationOnce(() => {
+        mocks.fetchState.mockResolvedValue({ ...empty, lookups: [pending] });
+        return { lookup_id: pending.id };
+      });
+    let loseReply!: () => void;
+    mocks.record.mockReturnValueOnce(new Promise((_, reject) => { loseReply = () => reject(new Error('lost')); }));
+    panel();
+    const [run] = await screen.findAllByRole('button', { name: 'Run lookup' });
+    fireEvent.click(run);
+    await screen.findByRole('alert');
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.record).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('alert')).toHaveTextContent(/has not been added/);
+    loseReply();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Continue lookup' })).toBeEnabled());
+    expect(screen.getByRole('alert')).toHaveTextContent(/has not been added/);
+    mocks.fetchState.mockResolvedValue(saved);
+    fireEvent.click(screen.getByRole('button', { name: 'Check status' }));
+    await screen.findByText(/EPA could not be reached/);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('stops a stale Run click when another admin has just started the same number', async () => {
+    panel();
+    const [run] = await screen.findAllByRole('button', { name: 'Run lookup' });
+    mocks.fetchState.mockResolvedValue({ ...empty, lookups: [{ ...pending, requested_by: 'u2' }] });
+    fireEvent.click(run);
+    expect(await screen.findByText(/Another admin/)).toBeVisible();
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(mocks.record).not.toHaveBeenCalled();
+  });
+
+  it('does not replay a lost start key when explicitly replacing the discovered expired lookup', async () => {
+    mocks.start.mockImplementationOnce(() => {
+      mocks.fetchState.mockResolvedValue({ ...empty, lookups: [{ ...pending, requested_at: '2020-01-01T00:00:00Z' }] });
+      throw new Error('lost');
+    }).mockResolvedValueOnce({ lookup_id: 'l2' });
+    panel();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Run lookup' }))[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Replace expired lookup' }));
+    await waitFor(() => expect(mocks.record).toHaveBeenCalledWith('l2', expect.any(Function)));
+    expect(mocks.start.mock.calls[0][2]).not.toBe(mocks.start.mock.calls[1][2]);
+  });
+
+  it('starts nothing when the status check fails', async () => {
+    panel();
+    const [run] = await screen.findAllByRole('button', { name: 'Run lookup' });
+    mocks.fetchState.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(run);
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringMatching(/No lookup started/)));
+    expect(mocks.start).not.toHaveBeenCalled();
+  });
+
   it('says chemistry can be typed only when the database gate allows it', async () => {
     panel(null);
     expect(await screen.findByText('EPA has no record of these numbers, so chemistry can be typed.')).toBeInTheDocument();

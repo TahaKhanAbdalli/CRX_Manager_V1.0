@@ -13,6 +13,37 @@ import {
 } from '../../lib/epaProposals';
 import EpaProposalModal from './EpaProposalModal';
 
+interface LookupError {
+  message: string;
+  lookupId: string | null;
+  previousId?: string;
+  refusal: boolean;
+}
+
+function newestLookup(state: ParentEpaState, number: string) {
+  return state.lookups.find((row) => row.epa_registration === number && row.status !== 'abandoned');
+}
+
+function canRun(state: ParentEpaState, number: string, profileId: string, resumeId?: string) {
+  const { latest } = summarizeNumber(state, number, Date.now());
+  if (latest.kind === 'running') return latest.lookup.id === resumeId && latest.lookup.requested_by === profileId;
+  // A stale Continue click must never turn into a replacement, even just after expiry.
+  return !resumeId;
+}
+
+function hasAnswer(state: ParentEpaState, number: string, error: LookupError) {
+  // Newest first. A later pending request must not bring an already resolved warning back.
+  const recorded = new Set([...state.proposals, ...state.failures].map((row) => row.lookup_id));
+  const latest = state.lookups.find((row) => row.epa_registration === number && row.status === 'recorded' && recorded.has(row.id));
+  if (!latest) return false;
+  const baseline = error.lookupId ?? error.previousId;
+  if (baseline && latest.id !== error.lookupId) {
+    const index = state.lookups.findIndex((row) => row.id === baseline);
+    if (index <= state.lookups.indexOf(latest)) return false;
+  }
+  return true;
+}
+
 function lookupFailureMessage(error: unknown, lookupId: string | null): string {
   switch (refusalCode(error)) {
     case 'EPA_REGISTRATION_MISSING':
@@ -29,6 +60,12 @@ function lookupFailureMessage(error: unknown, lookupId: string | null): string {
         ? 'The EPA lookup failed. Try again.'
         : 'The EPA lookup result could not be confirmed. Check the status before trying again.';
   }
+}
+
+function actionLabel(summary: NumberSummary, busy: boolean) {
+  if (busy) return 'Looking up…';
+  if (summary.latest.kind === 'running') return 'Continue lookup';
+  return summary.latest.kind === 'expired' ? 'Replace expired lookup' : 'Run lookup';
 }
 
 function LatestText({ summary }: { summary: NumberSummary }) {
@@ -87,7 +124,7 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
   // `key`: which read they came from; while a newer read is on its way, lookups wait for it.
   const [loaded, setLoaded] = useState<{ state: ParentEpaState; at: number; key: string } | 'failed' | null>(null);
   const [running, setRunning] = useState<ReadonlySet<string>>(new Set());
-  const [lookupErrors, setLookupErrors] = useState<Partial<Record<string, { message: string; lookupId: string | null }>>>({});
+  const [lookupErrors, setLookupErrors] = useState<Partial<Record<string, LookupError>>>({});
   const [reviewing, setReviewing] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const loadSeq = useRef(0);
@@ -98,7 +135,7 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
   // The newest lookup per number: a reply for any other lookup is ignored (sheet 5, request ownership).
   const latestLookup = useRef(new Map<string, string>());
   // A start whose reply was lost keeps its key, so a retry replays it instead of starting a second lookup.
-  const startKeys = useRef(new Map<string, string>());
+  const startKeys = useRef(new Map<string, { key: string; previousId?: string }>());
   const mounted = useRef(true);
   // Ticks and unconfirmed-save keys per proposal version, kept across closing and reopening the review.
   const [drafts] = useState(() => new Map<string, EpaProposalDraft>());
@@ -112,7 +149,8 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
   useEffect(() => {
     const seq = ++loadSeq.current;
     fetchParentEpaState(parentId).then((next) => {
-      if (seq === loadSeq.current) setLoaded({ state: next, at: Date.now(), key: loadKey });
+      if (seq !== loadSeq.current) return;
+      setLoaded({ state: next, at: Date.now(), key: loadKey });
     }).catch((error: unknown) => {
       Sentry.captureException(error, { extra: { context: 'fetchParentEpaState' } });
       if (seq === loadSeq.current) setLoaded('failed');
@@ -124,29 +162,60 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
     setRunning(new Set(inFlight.current));
   };
 
-  const run = async (epaNumber: string) => {
-    if (inFlight.current.has(epaNumber)) return;
+  const start = async (number: string, previousId?: string) => {
+    const prior = startKeys.current.get(number);
+    const key = prior && prior.previousId === previousId ? prior.key : generateIdempotencyKey('start_epa_lookup', profileId);
+    startKeys.current.set(number, { key, previousId });
+    const started = await startEpaLookup(parentId, number, key);
+    return started.lookup_id;
+  };
+
+  const checkBeforeRun = async (state: ParentEpaState, number: string, resumeId?: string) => {
+    let fresh: ParentEpaState;
+    try {
+      fresh = await fetchParentEpaState(parentId);
+    } catch (error) {
+      Sentry.captureException(error, { extra: { context: 'EPA status before start' } });
+      toast('error', 'Could not check EPA status. No lookup started.');
+      return false;
+    }
+    if (!mounted.current || lockedNow.current) return false;
+    const previous = newestLookup(state, number);
+    const current = newestLookup(fresh, number);
+    if (current?.id !== previous?.id || current?.status !== previous?.status) {
+      startKeys.current.delete(number);
+      onLookupRecorded();
+      return false;
+    }
+    if (!fresh.numbers.includes(number)) throw new Error('EPA_NUMBER_NOT_ON_PARENT');
+    return canRun(fresh, number, profileId, resumeId);
+  };
+
+  const run = async (epaNumber: string, resumeId?: string) => {
+    if (!loaded || loaded === 'failed' || inFlight.current.size) return;
     setBusy(epaNumber, true);
-    setLookupErrors((previous) => ({ ...previous, [epaNumber]: undefined }));
+    const previousId = newestLookup(loaded.state, epaNumber)?.id;
     let lookupId: string | null = null;
     try {
-      const key = startKeys.current.get(epaNumber) ?? generateIdempotencyKey('start_epa_lookup', profileId);
-      startKeys.current.set(epaNumber, key);
-      const started = await startEpaLookup(parentId, epaNumber, key);
+      if (!await checkBeforeRun(loaded.state, epaNumber, resumeId)) return;
+      lookupId = resumeId ?? await start(epaNumber, previousId);
       startKeys.current.delete(epaNumber);
-      lookupId = started.lookup_id;
       latestLookup.current.set(epaNumber, lookupId);
+      setLookupErrors((errors) => errors[epaNumber]?.refusal ? errors : { ...errors, [epaNumber]: undefined });
       reload();
       const record = await runRecordedEpaLookup(lookupId, () => !mounted.current);
       if (!record || latestLookup.current.get(epaNumber) !== lookupId) return;
       if (record.outcome === 'proposal') toast('success', `EPA answered for ${epaNumber}. Review the proposal.`);
       else toast('warning', `${epaNumber}: ${FAILURE_LABEL[record.reason as keyof typeof FAILURE_LABEL] ?? 'the lookup failed'}.`);
     } catch (error) {
-      if (lookupId === null && isDefinitiveRpcRejection(error)) startKeys.current.delete(epaNumber);
+      const refusal = lookupId === null && (isDefinitiveRpcRejection(error) || refusalCode(error) === 'EPA_NUMBER_NOT_ON_PARENT');
+      if (refusal) startKeys.current.delete(epaNumber);
       if (mounted.current && (lookupId === null || latestLookup.current.get(epaNumber) === lookupId)) {
-        setLookupErrors((previous) => ({
-          ...previous, [epaNumber]: { message: lookupFailureMessage(error, lookupId), lookupId },
-        }));
+        setLookupErrors((errors) => {
+          const prior = errors[epaNumber];
+          if (prior?.refusal && !refusal && !hasAnswer(loaded.state, epaNumber, prior)) return errors;
+          return { ...errors, [epaNumber]: { message: lookupFailureMessage(error, lookupId), lookupId, previousId, refusal } };
+        });
       }
     } finally {
       setBusy(epaNumber, false);
@@ -157,6 +226,7 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
   const runAll = async (numbers: string[]) => {
     for (const epaNumber of numbers) {
       if (!mounted.current || lockedNow.current) return;
+      if (loaded && loaded !== 'failed' && newestLookup(loaded.state, epaNumber)?.status === 'pending') continue;
       await run(epaNumber);
     }
   };
@@ -179,11 +249,6 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
     return drafts.get(id) as EpaProposalDraft;
   };
 
-  const recordedLookups = new Set([...state.proposals, ...state.failures].map((result) => result.lookup_id));
-  const visibleErrors: Partial<Record<string, string>> = {};
-  for (const [number, error] of Object.entries(lookupErrors)) {
-    if (error && (error.lookupId === null || !recordedLookups.has(error.lookupId))) visibleErrors[number] = error.message;
-  }
   // A removed number can still have an outcome from this screen or a waiting proposal to review.
   const waiting = state.proposals.filter((p) => p.status === 'proposed' || p.status === 'held');
   const attemptedNumbers = Object.keys(lookupErrors).filter((number) => lookupErrors[number]);
@@ -211,8 +276,10 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
         {[...state.numbers, ...unlinked].map((epaNumber) => {
           const summary = summarizeNumber(state, epaNumber, now);
           const linked = state.numbers.includes(epaNumber);
-          const lookupId = lookupErrors[epaNumber]?.lookupId;
-          const recordedOutcome = lookupId != null && recordedLookups.has(lookupId);
+          const error = lookupErrors[epaNumber];
+          const recordedOutcome = error && hasAnswer(state, epaNumber, error);
+          const pending = summary.latest.kind === 'running' ? summary.latest.lookup : null;
+          const canContinue = pending?.requested_by === profileId;
           return (
             <li key={epaNumber} className="py-2">
               <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
@@ -229,16 +296,21 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
                       {summary.open.status === 'held' ? 'Review (on hold)' : 'Review proposal'}
                     </Button>
                   )}
-                  {linked && (
+                  {(pending || (error && !recordedOutcome)) && (
+                    <Button size="sm" variant="secondary" disabled={lookupsBlocked}
+                      onClick={() => { reload(); onLookupRecorded(); }}>Check status</Button>
+                  )}
+                  {linked && (!pending || canContinue) && (
                     <Button size="sm" variant="secondary" icon={<Search className="h-4 w-4" />} disabled={lookupsBlocked}
-                      onClick={() => { void run(epaNumber); }}>
-                      {running.has(epaNumber) ? 'Looking up…' : 'Run lookup'}
+                      onClick={() => { void run(epaNumber, pending?.id); }}>
+                      {actionLabel(summary, running.has(epaNumber))}
                     </Button>
                   )}
                 </div>
               </div>
-              {visibleErrors[epaNumber] && (
-                <p role="alert" className="mt-1 text-sm text-red-600">{visibleErrors[epaNumber]}</p>
+              {pending && !canContinue && <p className="text-sm text-secondary">Another admin started this lookup. Check again within 30 minutes.</p>}
+              {error && !recordedOutcome && (
+                <p role="alert" className="mt-1 text-sm text-red-600">{error.message}</p>
               )}
               <KeptDifferences summary={summary} />
             </li>
@@ -249,7 +321,7 @@ export default function EpaLookupPanel({ parentId, profileId, reloadKey, epaRefu
         <EpaProposalModal key={`${reviewed.id}:${reviewed.proposal_version}`} proposal={reviewed} draft={draftFor(reviewed)} profileId={profileId}
           onClose={() => setReviewing(null)}
           onSettled={() => { setReviewing(null); reload(); onCommitted(); }}
-          onRunAgain={state.numbers.includes(reviewed.epa_registration) && !lookupsBlocked ? (epaNumber) => { setReviewing(null); void run(epaNumber); } : undefined} />
+          onRunAgain={state.numbers.includes(reviewed.epa_registration) && newestLookup(state, reviewed.epa_registration)?.status !== 'pending' && !lookupsBlocked ? (epaNumber) => { setReviewing(null); void run(epaNumber); } : undefined} />
       )}
     </section>
   );
