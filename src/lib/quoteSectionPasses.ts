@@ -4,7 +4,7 @@
  * Nothing here talks to the server: every change is local until the normal save_quote save.
  */
 import type { Product, UnitConversion } from '../types';
-import { computeQuoteTotals, exactRound2, rateUnitOf, stockUnitOf, type CalcItem } from './quoteCalc';
+import { computeQuoteTotals, exactRatePerAcreSum, rateUnitOf, stockUnitOf, type CalcItem } from './quoteCalc';
 
 /** E3: the section-name suggestions (Mason, 2026-12-07). Free typing stays allowed. */
 export const SECTION_NAME_SUGGESTIONS = [
@@ -287,13 +287,22 @@ export function lineIsComplete(item: CalcItem, product: Product | undefined, con
 export type PassPerAcre = { kind: 'per_acre'; dollars: number } | { kind: 'mixed' } | { kind: 'incomplete' } | null;
 
 /**
- * F2: a pass's selling price per acre: the pass total divided once by the common acres (exactRound2).
- * "mixed" for unequal acres; "incomplete" for common acres with a line `incomplete` flags (not
- * countable, or missing its tier price); nothing for blank acres or no lines. Never uses cost.
+ * F2: a pass's selling price per acre: the sum of every line's exact price × rate, rounded once
+ * (exactRatePerAcreSum). Never the total ÷ acres: a bought quantity (50 gal for 47.9 needed) or a
+ * rounded billed quantity must not move it (Mason, 2026-12-14).
+ * "mixed" for unequal acres; "incomplete" for common acres with a line `incomplete` flags (not countable,
+ * or missing its tier price) or with no usable rate; nothing for blank acres or no lines. Never uses cost.
  */
-export function passPerAcre<I extends CalcItem>(items: I[], incomplete: (item: I) => boolean): PassPerAcre {
+export function passPerAcre<I extends CalcItem>(
+  items: I[],
+  incomplete: (item: I) => boolean,
+  productOf: (item: I) => Product | undefined,
+  conversions: UnitConversion[],
+): PassPerAcre {
   const acres = passAcres(items);
   if (acres?.kind !== 'common') return acres;
-  if (productLines(items).some(incomplete)) return { kind: 'incomplete' };
-  return { kind: 'per_acre', dollars: exactRound2([passTotal(items)], [acres.acres]) };
+  const lines = productLines(items);
+  if (lines.some(incomplete)) return { kind: 'incomplete' };
+  const dollars = exactRatePerAcreSum(lines.map((item) => ({ item, product: productOf(item) })), conversions);
+  return dollars == null ? { kind: 'incomplete' } : { kind: 'per_acre', dollars };
 }

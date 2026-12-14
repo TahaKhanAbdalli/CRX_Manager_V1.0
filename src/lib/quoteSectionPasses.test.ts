@@ -250,58 +250,93 @@ describe('section acres fill', () => {
 });
 
 describe('pass $/acre', () => {
-  const priced = (over: Record<string, unknown>) => line({ product: undefined as Product | undefined, ...over });
+  const gal = { id: 'p1', inventory_unit: 'gal', unit_size: '2.5 gal', product_form: 'liquid' } as Product;
+  const lbs = { id: 'p2', inventory_unit: 'lb', unit_size: '50 lb', product_form: 'dry' } as Product;
+  const conv = [
+    { unit: 'gal', factor_oz: 128, unit_type: 'liquid' },
+    { unit: 'fl oz', factor_oz: 1, unit_type: 'liquid' },
+    { unit: 'lb', factor_oz: 16, unit_type: 'dry' },
+  ] as UnitConversion[];
+  const productOf = (item: { product_id: string }) => [gal, lbs].find((p) => p.id === item.product_id);
+  const rate = (over: Record<string, unknown>) => line({ rate_unit: 'fl oz', acres: 10, ...over });
   const none = () => false;
+  const perAcre = (items: ReturnType<typeof line>[], incomplete: (i: ReturnType<typeof line>) => boolean = none) =>
+    passPerAcre(items, incomplete, productOf, conv);
 
-  it('divides the exact-cents total once, half away from zero', () => {
-    expect(passPerAcre([priced({ acres: 100, total_price: 1000.01 }), priced({ acres: 100, total_price: 234.55 })], none))
-      .toEqual({ kind: 'per_acre', dollars: 12.35 });
-    expect(passPerAcre([priced({ acres: 8, total_price: 1 })], none)).toEqual({ kind: 'per_acre', dollars: 0.13 });
-    expect(passPerAcre([priced({ acres: 2, total_price: 0.29 })], none)).toEqual({ kind: 'per_acre', dollars: 0.15 });
-    // A float trap: 2.01 / 2 is 1.0049999... in binary, so plain Math.round gives 1.00.
-    expect(passPerAcre([priced({ acres: 2, total_price: 2.01 })], none)).toEqual({ kind: 'per_acre', dollars: 1.01 });
-    // Summed in cents, not floats: 0.1 + 0.2 + 0.7 is exactly 1.00.
-    expect(passPerAcre([0.1, 0.2, 0.7].map((total_price) => priced({ acres: 1, total_price })), none)).toEqual({ kind: 'per_acre', dollars: 1 });
+  it('sums every line\'s exact price x rate and rounds once (Sol: $0.625 + $0.625 is $1.25, not $1.26)', () => {
+    // $10/gal at 8 fl oz/acre is $0.625/acre on both lines, hand-typed or rate x acres.
+    expect(perAcre([rate({ price_per_unit: 10, actual_rate: 8 }),
+      rate({ _key: 'b', price_per_unit: 10, actual_rate: 8, calc_mode: 'units_direct' })])).toEqual({ kind: 'per_acre', dollars: 1.25 });
+    // A float trap: $2.01 x 64/128 is 1.005, half away from zero is $1.01.
+    expect(perAcre([rate({ price_per_unit: 2.01, actual_rate: 64 })])).toEqual({ kind: 'per_acre', dollars: 1.01 });
+  });
+
+  it('never moves with the quantity bought or billed (Sol: 1.125 gal billed as 1.13)', () => {
+    // 14.4 fl oz x 10 acres is 1.125 gal, billed 1.13 at $88.89 = $100.45; the pass still shows $10.00, rate x price.
+    const rated = rate({ price_per_unit: 88.89, actual_rate: 14.4, total_units_needed: 1.13, total_price: 100.45 });
+    const typed = rate({ ...rated, calc_mode: 'units_direct', total_units_needed: 50, total_price: 4444.5 });
+    expect(perAcre([rated])).toEqual({ kind: 'per_acre', dollars: 10 });
+    expect(perAcre([typed])).toEqual(perAcre([rated]));
+  });
+
+  it('is incomplete for a line with no usable rate: blank, unknown unit, liquid on dry stock, or no product', () => {
+    for (const bad of [{ actual_rate: null }, { actual_rate: 0 }, { rate_unit: 'bag' }, { rate_unit: null },
+      { product_id: 'p2', rate_unit: 'gal' }, { product_id: 'gone' }, { calc_mode: 'units_direct', actual_rate: null },
+      // Astra: a unit the rate x acres line math reads differently (stray space), or a rate or price that is no number.
+      { rate_unit: 'fl oz ' }, { actual_rate: Infinity }, { price_per_unit: Infinity }]) {
+      expect(perAcre([rate({ price_per_unit: 10, actual_rate: 8 }), rate({ _key: 'b', price_per_unit: 10, actual_rate: 8, ...bad })]))
+        .toEqual({ kind: 'incomplete' });
+    }
+    // A plain "oz" rate on dry stock is weight ounces (KI-114): 16 oz at $3/lb is $3.00/acre.
+    const ozConv = [...conv, { unit: 'oz', factor_oz: 1, unit_type: 'liquid' }] as UnitConversion[];
+    expect(passPerAcre([rate({ product_id: 'p2', rate_unit: 'oz', actual_rate: 16, price_per_unit: 3 })], none, productOf, ozConv))
+      .toEqual({ kind: 'per_acre', dollars: 3 });
+  });
+
+  it('with the screen\'s own completeness check, a hand-typed line with no quantity keeps the pass incomplete', () => {
+    const notComplete = (i: ReturnType<typeof line>) => !lineIsComplete(i, productOf(i), conv);
+    const typed = rate({ price_per_unit: 10, actual_rate: 64, calc_mode: 'units_direct', total_units_needed: 5 });
+    expect(perAcre([typed, rate({ _key: 'b', price_per_unit: 10, actual_rate: 64 })], notComplete)).toEqual({ kind: 'per_acre', dollars: 10 });
+    expect(perAcre([{ ...typed, total_units_needed: 0 }], notComplete)).toEqual({ kind: 'incomplete' });
   });
 
   it('counts a $0 line and ignores lines with no product', () => {
-    expect(passPerAcre([priced({ acres: 10, total_price: 50 }), priced({ acres: 10, total_price: 0 }),
-      priced({ product_id: '', acres: null, total_price: 0 })], none)).toEqual({ kind: 'per_acre', dollars: 5 });
+    expect(perAcre([rate({ price_per_unit: 10, actual_rate: 64 }), rate({ _key: 'b', price_per_unit: 0, actual_rate: 64 }),
+      rate({ _key: 'c', product_id: '', acres: null })])).toEqual({ kind: 'per_acre', dollars: 5 });
   });
 
   it('shows mixed acres, incomplete for a flagged line, or nothing for blank acres or no lines', () => {
-    expect(passPerAcre([priced({ acres: 100 }), priced({ acres: 90 })], none)).toEqual({ kind: 'mixed' });
-    expect(passPerAcre([priced({ acres: 100 }), priced({ acres: null })], none)).toBeNull();
-    expect(passPerAcre([priced({ acres: 100 }), priced({ acres: 0 })], none)).toBeNull();
-    expect(passPerAcre([priced({ acres: 100, _key: 'x' })], (i) => i._key === 'x')).toEqual({ kind: 'incomplete' });
+    expect(perAcre([rate({ acres: 100 }), rate({ acres: 90 })])).toEqual({ kind: 'mixed' });
+    expect(perAcre([rate({ acres: 100 }), rate({ acres: null })])).toBeNull();
+    expect(perAcre([rate({ acres: 100 }), rate({ acres: 0 })])).toBeNull();
+    expect(perAcre([rate({ acres: 100, _key: 'x' })], (i) => i._key === 'x')).toEqual({ kind: 'incomplete' });
     // A typed-quantity line missing acres hides the figure even when the rest share 160 acres.
-    expect(passPerAcre([priced({ acres: 160 }), priced({ acres: null, calc_mode: 'units_direct' })], none)).toBeNull();
-    expect(passPerAcre([priced({ product_id: '' })], none)).toBeNull();
-    expect(passPerAcre([priced({ acres: Infinity })], none)).toBeNull();
+    expect(perAcre([rate({ acres: 160 }), rate({ acres: null, calc_mode: 'units_direct' })])).toBeNull();
+    expect(perAcre([rate({ product_id: '' })])).toBeNull();
+    expect(perAcre([rate({ acres: Infinity })])).toBeNull();
     // Unequal acres say "mixed" before a missing price is considered.
-    expect(passPerAcre([priced({ acres: 100, _key: 'x' }), priced({ acres: 90 })], (i) => i._key === 'x')).toEqual({ kind: 'mixed' });
+    expect(perAcre([rate({ acres: 100, _key: 'x' }), rate({ acres: 90 })], (i) => i._key === 'x')).toEqual({ kind: 'mixed' });
   });
 
-  it('$0.10 + $0.20 + $0.70 over 8 acres is a $1.00 pass at $0.13 / acre', () => {
-    const three = [0.1, 0.2, 0.7].map((total_price) => priced({ acres: 8, total_price }));
+  it('$0.10 + $0.20 + $0.70 totals a $1.00 pass', () => {
+    const three = [0.1, 0.2, 0.7].map((total_price) => line({ acres: 8, total_price }));
     expect(passTotal(three)).toBe(1);
-    expect(passPerAcre(three, none)).toEqual({ kind: 'per_acre', dollars: 0.13 });
   });
 
   it('totals and counts product lines only; a repeated product counts twice', () => {
-    const lines = [priced({ total_price: 5 }), priced({ _key: 'b', total_price: 7 }), priced({ product_id: '', total_price: 99 })];
+    const lines = [line({ total_price: 5 }), line({ _key: 'b', total_price: 7 }), line({ product_id: '', total_price: 99 })];
     expect(passTotal(lines)).toBe(12);
     expect(passLineCount(lines)).toBe(2);
-    expect(passAcres([priced({ acres: 120 }), priced({ acres: 120, calc_mode: 'units_direct' }), priced({ product_id: '', acres: null })]))
+    expect(passAcres([line({ acres: 120 }), line({ acres: 120, calc_mode: 'units_direct' }), line({ product_id: '', acres: null })]))
       .toEqual({ kind: 'common', acres: 120 });
-    expect(passAcres([priced({ acres: 120 }), priced({ acres: 90 })])).toEqual({ kind: 'mixed' });
-    expect(passAcres([priced({ acres: 120 }), priced({ acres: null })])).toBeNull();
+    expect(passAcres([line({ acres: 120 }), line({ acres: 90 })])).toEqual({ kind: 'mixed' });
+    expect(passAcres([line({ acres: 120 }), line({ acres: null })])).toBeNull();
   });
 
   it('never uses cost', () => {
-    const a = passPerAcre([priced({ acres: 10, total_price: 100, current_cost: 1 })], none);
-    const b = passPerAcre([priced({ acres: 10, total_price: 100, current_cost: 999 })], none);
-    expect(a).toEqual(b);
+    const a = perAcre([rate({ current_cost: 1 })]);
+    expect(a).toEqual(perAcre([rate({ current_cost: 999 })]));
+    expect(a?.kind).toBe('per_acre');
   });
 });
 

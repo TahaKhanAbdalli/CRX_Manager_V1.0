@@ -159,7 +159,7 @@ describe('generateQuotePdf', () => {
     expect(doc).toBe(mockDoc);
   });
 
-  it('prints Manual quantity only in the Rate cell of a hand-entered line (#3596)', async () => {
+  it('prints the rate, not Manual quantity, on a hand-entered line (Mason 2026-12-14)', async () => {
     const section = makeQuoteData().sections[0];
     const manual = {
       ...section.items[0], calc_mode: 'units_direct' as const, actual_rate: 1, rate_unit: 'Gal',
@@ -169,12 +169,10 @@ describe('generateQuotePdf', () => {
     await generateQuotePdf(data);
     const table = vi.mocked((await import('jspdf-autotable')).default);
     expect(table.mock.calls[0][1].body).toEqual([
-      [manual.product_name, 'Manual quantity', '100', '7 Gal', '$7.25/Gal', '$50.75'],
+      [manual.product_name, '1 Gal', '100', '7 Gal', '$7.25/Gal', '$50.75'],
       [manual.product_name, '2 QT', '100', '6.25 Gallon', '$18.50/Gallon', '$115.63'],
     ]);
 
-    resetDoc();
-    await generateQuotePdf(data, ['product', 'qty']);
     expect(await allPrintedStrings()).not.toContain('Manual quantity');
   });
 

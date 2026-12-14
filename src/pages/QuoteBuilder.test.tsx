@@ -7442,7 +7442,7 @@ describe('QuoteBuilder', () => {
         const cells = within(firstRow()).getAllByRole('cell');
         expect(cells[6].textContent).toMatch(/^\$20\.00\$2\.50 \/ acre/);
         const second = within(table).getAllByRole('row')[2];
-        expect(within(second).getAllByRole('cell')[6].textContent).toMatch(/^\$30\.00– \/ acre/);
+        expect(within(second).getAllByRole('cell')[6].textContent).toMatch(/^\$30\.00Add a rate to show \$\/acre/);
         expect(screen.getByRole('columnheader', { name: 'Cost · margin' })).toBeInTheDocument();
         expect(cells[6].textContent).toBe('$20.00$2.50 / acre');
         expect(cells[7].textContent).toMatch(/\$8\.00 · 40\.0%$/);
@@ -7704,8 +7704,8 @@ describe('QuoteBuilder', () => {
     it('PR 10: Per Acre is in the layout list, and preview and email print the screen pass $/acre with no cost', async () => {
       const fixture = makeQuoteFixture('draft', 7);
       const quote = { ...fixture.quote, status: 'sent' };
-      // 2 gal at $10 over 8 acres: $20.00 / 8 = $2.50 per acre.
-      const item = { ...fixture.item, acres: 8, price_per_acre: 2.5 };
+      // 2 gal at $10 over 8 acres at 0.25 gal/acre: $10 x 0.25 = $2.50 per acre.
+      const item = { ...fixture.item, acres: 8, actual_rate: 0.25, rate_unit: 'gal', price_per_acre: 2.5 };
       let quoteReads = 0;
       mockFrom.mockImplementation((table: string) => buildChain({
         data: table === 'quotes'
@@ -7713,7 +7713,8 @@ describe('QuoteBuilder', () => {
           : table === 'quote_sections' ? [fixture.section]
             : table === 'quote_items' ? [item]
               : table === 'customers' ? [QUOTE_FIXTURE_CUSTOMER]
-                : table === 'products' ? [fixture.product] : [],
+                : table === 'products' ? [fixture.product]
+                  : table === 'unit_conversions' ? [{ id: 'c-gal', unit: 'gal', factor_oz: 128, unit_type: 'liquid', notes: null }] : [],
         error: null,
       }));
       mockRpc.mockImplementation((name: string) => Promise.resolve(
@@ -7742,10 +7743,10 @@ describe('QuoteBuilder', () => {
       expect(emailed).toEqual(expect.objectContaining({ created_at: RECENT_QUOTE_CREATED_AT, expires_at: new Date(2026, 10, 25).toISOString() }));
     });
 
-    it('PR 10: a pass with no acres gets no pass $/acre, and a line with no acres no $/acre', async () => {
+    it('PR 10: a pass with no acres gets no pass $/acre; a hand-typed line keeps its rate $/acre (Sol)', async () => {
       const fixture = makeQuoteFixture('draft', 7);
-      // A typed-quantity line whose stored $/acre outlived its acres.
-      const item = { ...fixture.item, acres: null, price_per_acre: 2.5 };
+      // A typed-quantity line's $/acre comes from its rate, so it still prints without acres.
+      const item = { ...fixture.item, acres: null, actual_rate: 0.125, rate_unit: 'gal', price_per_acre: 2.5 };
       mockFrom.mockImplementation((table: string) => buildChain({
         data: table === 'quotes' ? fixture.quote
           : table === 'quote_sections' ? [fixture.section]
@@ -7758,7 +7759,7 @@ describe('QuoteBuilder', () => {
       await openPreview();
       const pdf = (mockGenerateQuotePdf.mock.calls.at(-1) as unknown as [{ sections: Array<{ per_acre?: number; items: Array<{ price_per_acre?: number }> }> }])[0];
       expect(pdf.sections[0].per_acre).toBeUndefined();
-      expect(pdf.sections[0].items[0].price_per_acre).toBeUndefined();
+      expect(pdf.sections[0].items[0].price_per_acre).toBe(2.5);
     });
 
     describe('preview rebuilds', () => {
@@ -8245,7 +8246,8 @@ describe('QuoteBuilder load failures', () => {
       mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote
         : table === 'quote_sections' ? sections : table === 'quote_items' ? items
           : table === 'customers' ? [{ ...QUOTE_FIXTURE_CUSTOMER }] : table === 'products' ? (opts.products ?? [fixture.product])
-            : table === 'jobs' ? (opts.jobs ?? []) : table === 'inventory_holds' ? (opts.holds ?? []) : [], error: null }));
+            : table === 'jobs' ? (opts.jobs ?? []) : table === 'inventory_holds' ? (opts.holds ?? [])
+              : table === 'unit_conversions' ? [{ id: 'c-gal', unit: 'gal', factor_oz: 128, unit_type: 'liquid', notes: null }] : [], error: null }));
       mockRpc.mockImplementation((name: string) => (name === 'save_quote' && opts.save ? opts.save() : Promise.resolve(name === 'save_quote'
         ? { data: { status: 'saved', quote_id: quote.id, row_version: 8, item_ids: {} }, error: null }
         : { data: name === 'get_quote_versions' ? [] : name === 'get_booking_settlement' ? (opts.settlement ?? null) : null, error: null })));
@@ -8791,8 +8793,9 @@ describe('QuoteBuilder load failures', () => {
       const fixture = makeQuoteFixture('draft', 7);
       const unpriced = { ...fixture.product, id: 'product-2', product_name: 'Unpriced', tier1_price: null };
       setUpPasses({ products: [fixture.product, unpriced], items: [
-        { ...fixture.item, id: 'a1', acres: 100, current_cost: 4.75 },
-        { ...fixture.item, id: 'a2', product_id: 'product-2', product: unpriced, acres: 100, price_per_unit: 0, total_price: 0, total_units_needed: 2 },
+        // Hand-typed lines count at their rate $/acre (Mason, 2026-12-14): 0.02 gal/acre.
+        { ...fixture.item, id: 'a1', acres: 100, current_cost: 4.75, actual_rate: 0.02, rate_unit: 'gal', price_per_acre: 0.2 },
+        { ...fixture.item, id: 'a2', product_id: 'product-2', product: unpriced, acres: 100, price_per_unit: 0, total_price: 0, total_units_needed: 2, actual_rate: 0.02, rate_unit: 'gal' },
       ] });
       expect(await screen.findByText('No tier 1 price. Type one.')).toBeInTheDocument();
       expect(screen.queryByText(/per acre for this section/)).not.toBeInTheDocument();
@@ -8805,8 +8808,9 @@ describe('QuoteBuilder load failures', () => {
       const fixture = makeQuoteFixture('draft', 7);
       const second = { ...fixture.section, id: 'section-2', section_name: 'Burndown', sort_order: 2 };
       setUpPasses({ sections: [{ ...fixture.section, sort_order: 1, section_name: 'Pre-emerge corn' }, second], items: [
-        { ...fixture.item, id: 'a1', acres: 100, total_units_needed: 100, total_price: 1000.01 },
-        { ...fixture.item, id: 'a2', acres: 100, total_units_needed: 23.45, total_price: 234.55 },
+        // Hand-typed lines add their rate $/acre: $10.00 + $2.35.
+        { ...fixture.item, id: 'a1', acres: 100, total_units_needed: 100, total_price: 1000.01, actual_rate: 1, rate_unit: 'gal', price_per_acre: 10 },
+        { ...fixture.item, id: 'a2', acres: 100, total_units_needed: 23.45, total_price: 234.55, actual_rate: 0.235, rate_unit: 'gal', price_per_acre: 2.35 },
         { ...fixture.item, id: 'b1', section_id: 'section-2', acres: 100 },
         { ...fixture.item, id: 'b2', section_id: 'section-2', acres: 90 },
       ] });

@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
+  acresForUnits,
+  unitsForAcres,
+  sellsWholeItems,
   savedPriceUnit,
   getTierPrice,
   getQuoteTierPrice,
@@ -515,22 +518,84 @@ describe('recalcItem', () => {
     expect(result.net_margin).toBe(50);    // 250/500 = 50%
   });
 
-  it('units_direct: back-calculates oz/acre and $/acre when acres provided', () => {
+  it('units_direct: $/acre comes from the rate, never quantity ÷ acres (Mason 2026-12-14)', () => {
+    // 47.9 gal needed (0.3 gal/ac × 159.67 ac), 50 gal bought in 2.5s: $/acre stays rate × price.
     const product = makeProduct({ tier1_price: 20, current_cost: 10, inventory_unit: 'Gallon' });
     const item = makeItem({
       calc_mode: 'units_direct' as CalcMode,
-      total_units_needed: 25,
-      acres: 100,
-      actual_rate: null,
-      rate_unit: null,
+      total_units_needed: 50,
+      acres: 159.67,
+      actual_rate: 0.3,
+      rate_unit: 'Gallon',
     });
     const result = recalcItem(item, product, 1, conversions);
 
-    // 25 gal × 128 oz/gal = 3200 oz total, / 100 acres = 32 oz/acre
-    expect(result.oz_per_acre).toBe(32);
-    // $500 / 100 acres = $5/acre
-    expect(result.price_per_acre).toBe(5);
-    expect(result.total_price).toBe(500);
+    expect(result.oz_per_acre).toBe(38.4);      // 0.3 gal × 128
+    expect(result.price_per_acre).toBe(6);      // $20 × 0.3 gal
+    expect(result.total_units_needed).toBe(50); // the typed quantity stays
+    expect(result.total_price).toBe(1000);
+  });
+
+  it('units_direct: no rate leaves oz/acre and $/acre blank', () => {
+    const product = makeProduct({ tier1_price: 20, current_cost: 10, inventory_unit: 'Gallon' });
+    const item = makeItem({ calc_mode: 'units_direct' as CalcMode, total_units_needed: 2.5, acres: 1, actual_rate: null, rate_unit: null });
+    const result = recalcItem(item, product, 1, conversions);
+    expect(result.oz_per_acre).toBeNull();
+    expect(result.price_per_acre).toBeNull();
+    expect(result.total_price).toBe(50);
+  });
+
+  it('units_direct: a blank or unknown rate unit leaves $/acre and acres blank, never factor 1 (Luna)', () => {
+    const product = makeProduct({ tier1_price: 20, current_cost: 10, inventory_unit: 'Gallon' });
+    for (const rate_unit of [null, '', 'Bushel']) {
+      const item = makeItem({ calc_mode: 'units_direct' as CalcMode, total_units_needed: 50, acres: 1, actual_rate: 0.3, rate_unit });
+      const result = recalcItem(item, product, 1, conversions);
+      expect(result.price_per_acre).toBeNull();
+      expect(result.oz_per_acre).toBeNull();
+      expect(acresForUnits(50, item, product, conversions)).toBeNull();
+    }
+  });
+
+  it('units_direct: a liquid rate on a dry stock unit is blank, never converted (Luna round 2)', () => {
+    const product = makeProduct({ tier1_price: 20, current_cost: 10, inventory_unit: 'Lb', product_form: 'dry' });
+    const item = makeItem({ calc_mode: 'units_direct' as CalcMode, total_units_needed: 10, acres: 1, actual_rate: 1, rate_unit: 'Gallon' });
+    expect(recalcItem(item, product, 1, conversions).price_per_acre).toBeNull();
+    expect(acresForUnits(10, item, product, conversions)).toBeNull();
+    expect(unitsForAcres(1, item, product, conversions)).toBeNull();
+    expect(unitsForAcres(10, { actual_rate: 32, rate_unit: 'fl oz' }, makeProduct({ inventory_unit: 'Gallon' }), conversions)).toBe(2.5);
+  });
+
+  it('units_direct: the same unknown unit on both sides is blank unless the line counts seed or each (Sol)', () => {
+    const item = makeItem({ calc_mode: 'units_direct' as CalcMode, total_units_needed: 10, acres: 1, actual_rate: 2, rate_unit: 'Bushel' });
+    const liquid = makeProduct({ tier1_price: 20, current_cost: 10, inventory_unit: 'Bushel', product_form: 'liquid' });
+    expect(recalcItem(item, liquid, 1, conversions).price_per_acre).toBeNull();
+    const seed = makeProduct({ tier1_price: 20, current_cost: 10, inventory_unit: 'Bushel', product_form: 'seed' });
+    expect(recalcItem(item, seed, 1, conversions).price_per_acre).toBe(40);
+  });
+
+  it('units_direct: a plain oz rate on dry Lb stock is weight ounces (KI-114); no quantity gives no acres (Sol)', () => {
+    const conv: UnitConversion[] = [...conversions, { id: 'oz', unit: 'oz', factor_oz: 1, unit_type: 'liquid', notes: null }];
+    const product = makeProduct({ tier1_price: 16, current_cost: 8, inventory_unit: 'Lb', product_form: 'dry' });
+    const item = makeItem({ calc_mode: 'units_direct' as CalcMode, total_units_needed: 10, acres: 1, actual_rate: 8, rate_unit: 'oz' });
+    // 8 oz = 0.5 Lb per acre at $16/Lb = $8.00/acre; 10 Lb covers 20 acres.
+    expect(recalcItem(item, product, 1, conv).price_per_acre).toBe(8);
+    expect(acresForUnits(10, item, product, conv)).toBe(20);
+    expect(acresForUnits(0, item, product, conv)).toBeNull();
+  });
+
+  it('sellsWholeItems: Ea and Unit stock (case and spaces ignored) take whole quantities', () => {
+    expect(sellsWholeItems(makeProduct({ inventory_unit: ' ea ' }))).toBe(true);
+    expect(sellsWholeItems(makeProduct({ inventory_unit: 'Unit' }))).toBe(true);
+    expect(sellsWholeItems(makeProduct({ inventory_unit: 'Gallon' }))).toBe(false);
+    expect(sellsWholeItems(undefined)).toBe(false);
+  });
+
+  it('acresForUnits: a typed quantity covers quantity ÷ rate acres; no rate gives null', () => {
+    const product = makeProduct({ inventory_unit: 'Gallon' });
+    expect(acresForUnits(50, { actual_rate: 0.3, rate_unit: 'Gallon' }, product, conversions)).toBe(166.67);
+    expect(acresForUnits(2.5, { actual_rate: 32, rate_unit: 'fl oz' }, product, conversions)).toBe(10);
+    expect(acresForUnits(2.5, { actual_rate: null, rate_unit: null }, product, conversions)).toBeNull();
+    expect(acresForUnits(null, { actual_rate: 1, rate_unit: 'Gallon' }, product, conversions)).toBeNull();
   });
 
   it('units_direct: handles zero units', () => {
@@ -563,8 +628,7 @@ describe('recalcItem', () => {
     expect(result.total_units_needed).toBe(100);
     expect(result.total_price).toBe(300);   // 100 × $3
     expect(result.profit).toBe(150);        // 100 × ($3 - $1.50)
-    // 100 lb × 16 oz/lb = 1600 oz total, / 50 acres = 32 oz/acre
-    expect(result.oz_per_acre).toBe(32);
+    expect(result.oz_per_acre).toBeNull(); // no rate
   });
 });
 
@@ -881,9 +945,9 @@ describe('recalcItem per-acre total (S09)', () => {
     expect(line.total_price).toBe(513.36);
   });
 
-  it('figures a units-direct $/acre from the entered units, as save_quote does', () => {
+  it('figures a units-direct $/acre from the rate, as the per-acre trigger does', () => {
     const product = makeProduct({ tier1_price: 0.5, current_cost: 0, inventory_unit: 'Gallon', unit_size: 'Gallon' });
-    const line = recalcItem({ calc_mode: 'units_direct', total_units_needed: 0.01, acres: 0.01 } as CalcItem, product, 1, conversions);
+    const line = recalcItem({ calc_mode: 'units_direct', total_units_needed: 0.01, acres: 0.01, actual_rate: 1, rate_unit: 'Gallon' } as CalcItem, product, 1, conversions);
     expect(line.price_per_acre).toBe(0.5);
     expect(line.total_price).toBe(0.01);
   });
