@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Download, FileText, Eye, EyeOff, Users, X } from 'lucide-react';
 import Card from '../components/ui/Card';
@@ -427,7 +427,11 @@ export default function SalesReports() {
   };
 
   // ── PDF export ──
+  // One PDF at a time (#3818): the spinner disables the button, and the ref also stops a click that lands before that render.
+  const pdfInFlightRef = useRef(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
   const handlePDF = async () => {
+    if (pdfInFlightRef.current) return;
     const pdfTitle = customerView ? 'Purchase History' : 'Sales Report';
     const subtitle = customerView && selectedCustomerIds.length === 1
       ? getCustomerName(selectedCustomerIds[0])
@@ -461,6 +465,8 @@ export default function SalesReports() {
       ];
     }
     const data = tab === 'detail' ? detailData : summaryData;
+    pdfInFlightRef.current = true;
+    setPdfBusy(true);
     try {
       await downloadReportPdf({
         title: pdfTitle,
@@ -474,6 +480,9 @@ export default function SalesReports() {
       Sentry.captureException(e);
       toast('error', 'Could not create or download the PDF. Try again; if it keeps failing, export CSV instead.');
       return;
+    } finally {
+      pdfInFlightRef.current = false;
+      setPdfBusy(false);
     }
     toast('success', 'PDF downloaded');
   };
@@ -546,7 +555,7 @@ export default function SalesReports() {
           Customer View
         </button>
         <Button variant="secondary" size="sm" icon={<Download className="w-4 h-4" />} showChevron={false} onClick={handleCSV} disabled={!reportCurrent}>CSV</Button>
-        <Button variant="secondary" size="sm" icon={<FileText className="w-4 h-4" />} showChevron={false} onClick={handlePDF} disabled={!reportCurrent}>PDF</Button>
+        <Button variant="secondary" size="sm" icon={<FileText className="w-4 h-4" />} showChevron={false} onClick={handlePDF} disabled={!reportCurrent} loading={pdfBusy}>PDF</Button>
       </SplitHeading>
 
       {/* ── Customer View banner ── */}

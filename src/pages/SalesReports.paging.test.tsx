@@ -7,7 +7,7 @@
  * returns that slice, and `{ count: 'exact' }` gets the count of every row.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 type Row = Record<string, unknown>;
@@ -112,6 +112,7 @@ const line = (i: number): Row => ({
 beforeEach(() => {
   cleanup();
   vi.clearAllMocks();
+  H.pdf.mockReset();
   H.failPage = null;
   H.noList = null;
   H.detailThrow = null;
@@ -362,6 +363,33 @@ describe('Sales Reports screen fixes', () => {
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringMatching(/PDF/)));
     expect(H.toast).not.toHaveBeenCalledWith('success', 'PDF downloaded');
     expect(H.sentry).toHaveBeenCalledWith(expect.objectContaining({ message: 'chunk unavailable' }));
+  });
+
+  it('#3818: a double-click makes one PDF, and PDF works again after a download and after a failure', async () => {
+    const pending: Array<{ resolve: () => void; reject: (e: Error) => void }> = [];
+    H.pdf.mockImplementation(() => new Promise<void>((resolve, reject) => { pending.push({ resolve, reject }); }));
+    render(<MemoryRouter><SalesReports /></MemoryRouter>);
+    const pdf = screen.getByRole('button', { name: 'PDF' });
+    await waitFor(() => expect(pdf).toBeEnabled());
+
+    // Both clicks land before React re-renders the button disabled, so only the in-flight guard can stop the second.
+    act(() => { pdf.click(); pdf.click(); });
+    expect(H.pdf).toHaveBeenCalledTimes(1);
+    expect(pdf).toBeDisabled();
+
+    pending[0].resolve();
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', 'PDF downloaded'));
+    await waitFor(() => expect(pdf).toBeEnabled());
+    fireEvent.click(pdf);
+    expect(H.pdf).toHaveBeenCalledTimes(2);
+
+    pending[1].reject(new Error('chunk unavailable'));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringMatching(/PDF/)));
+    await waitFor(() => expect(pdf).toBeEnabled());
+    fireEvent.click(pdf);
+    expect(H.pdf).toHaveBeenCalledTimes(3);
+    pending[2].resolve();
+    await waitFor(() => expect(H.toast).toHaveBeenCalledTimes(3));
   });
 
   it('#3682: ignores a grouped failure after leaving Sales Reports', async () => {
