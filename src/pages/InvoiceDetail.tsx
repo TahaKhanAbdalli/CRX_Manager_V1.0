@@ -1867,7 +1867,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
 
   // A refused or failed Record Payment: the duplicate warning, the retry-refused note, or the message.
   const handlePaymentFailure = (err: unknown, attempt: number, entry: PaymentEntry, firstDay: string) => {
-    const duplicate = readDuplicateOutcome(err);
+    const duplicate = readDuplicateOutcome(err, entry.method);
     // An expected refusal, not a failure: kept out of Sentry.
     if (!duplicate) Sentry.captureException(toSentryError(err), { extra: { context: 'allocate_payment' } });
     // Whatever came back, the Record Anyway dialog (kept open, loading, while it was sent) is done.
@@ -1881,7 +1881,7 @@ export default function InvoiceDetail({ routeArea }: { routeArea?: 'field' | 'ch
       showDuplicateRefusal(
         duplicate,
         payAttemptRef.current === attempt && payClosedRef.current !== attempt,
-        (outcome) => setDuplicatePayment({ outcome, payment: entry, paymentDate: firstDay }),
+        (outcome) => setDuplicatePayment({ outcome, payment: entry, paymentDate: outcome.refusal?.effectivePaymentDate ?? firstDay }),
         toast,
       );
     } else if (hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_ARGUMENT_MISMATCH) && payAttemptRef.current === attempt) {

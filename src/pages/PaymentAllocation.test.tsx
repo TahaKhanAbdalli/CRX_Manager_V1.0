@@ -149,12 +149,13 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
     ));
   }
 
-  async function fillPayment(reference: string) {
+  async function fillPayment(reference: string, method = 'check') {
     renderPayments();
     fireEvent.change(screen.getByPlaceholderText('Search by name or account #...'), { target: { value: 'Big' } });
     fireEvent.click(await screen.findByRole('option', { name: /Big Farm/ }));
     fireEvent.change(await screen.findByPlaceholderText('0.00'), { target: { value: '500.00' } });
-    fireEvent.change(screen.getByLabelText('Check #'), { target: { value: reference } });
+    if (method !== 'check') fireEvent.change(screen.getByLabelText('Method'), { target: { value: method } });
+    fireEvent.change(screen.getByLabelText(method === 'check' ? 'Check #' : 'Reference #'), { target: { value: reference } });
     await screen.findByText('No open invoices for this customer');
     fireEvent.click(await screen.findByRole('button', { name: /Apply Payment/ }));
   }
@@ -162,6 +163,26 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockRpc.mockImplementation(() => Promise.resolve({ data: { total_allocated_cents: 0, prepay_created_cents: 50000, invoices_paid: 0 }, error: null }));
+  });
+
+  it('confirms an ACH using the payment day bound by the database, separate from the earlier receipt', async () => {
+    tables();
+    refuseUntilToken(duplicateRefusal(JSON.stringify({
+      matches: [match], match_count: 1, match_token: 'ach-token', payment_date: '2026-10-05', effective_payment_date: '2026-10-06',
+    })));
+    await fillPayment('1234', 'ach');
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+
+    await screen.findByText('Possible Duplicate Payment');
+    expect(screen.getByText(/You entered reference number 1234/)).toHaveTextContent(/different payment/);
+    expect(rpcCalls()[0][1].p_payment_date).toBeUndefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Record Anyway' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Record Anyway' }));
+    await waitFor(() => expect(rpcCalls()).toHaveLength(2));
+    expect(rpcCalls()[1][1]).toEqual({
+      ...rpcCalls()[0][1], p_payment_method: 'ach', p_reference_number: '1234',
+      p_confirm_duplicate_token: 'ach-token', p_payment_date: '2026-10-06',
+    });
   });
 
   it('the database refuses a matching check; Record Anyway resends the same key with the token and the first attempt day (P20)', async () => {

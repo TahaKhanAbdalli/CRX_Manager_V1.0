@@ -653,7 +653,7 @@ export default function PaymentAllocation() {
     override: { token: string; paymentDate: string } | undefined,
     earlierAttemptUnresolved: boolean,
   ) => {
-    const duplicate = readDuplicateOutcome(err);
+    const duplicate = readDuplicateOutcome(err, payment.method);
     // The Record Anyway dialog (kept open, loading, while it was sent) is done; a new warning replaces it below.
     setDuplicateToConfirm(null);
     const staleList = hasRpcCode(err, RpcErrorCodes.STALE_INVOICE_LIST);
@@ -674,7 +674,7 @@ export default function PaymentAllocation() {
       showDuplicateRefusal(
         duplicate,
         mountedRef.current && submitAttemptRef.current === attempt,
-        (outcome) => setDuplicateToConfirm({ payment, outcome, paymentDate: override?.paymentDate ?? payment.paymentDate }),
+        (outcome) => setDuplicateToConfirm({ payment, outcome, paymentDate: outcome.refusal?.effectivePaymentDate ?? override?.paymentDate ?? payment.paymentDate }),
         toast,
       );
     } else if (staleList) {

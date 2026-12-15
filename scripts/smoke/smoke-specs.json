@@ -7,6 +7,12 @@
     "area_tags": "Every spec carries an \"area\" array (business-area tags: billing, inventory, lifecycle, pricing, security, idempotency, regression). run-smoke.mjs --area <area> selects by tag; scripts/run-area.mjs bundles these with the matching vitest slice and DB invariant sweeps."
   },
   "specs": {
+    "_check_duplicate_receipt_20261213": {
+      "chain": "smoke-check-receipt-scope.sql",
+      "area": ["billing", "idempotency", "regression"],
+      "description": "Matching referenced payments require confirmation of the request, key and day. Checks match separately. Edited splits need a fresh token. Exact replay leaves one override in each log.",
+      "covers": ["_check_duplicate_receipt_20261213", "allocate_payment", "create_prepay_check_splits"]
+    },
     "check_duplicate_blend_ticket": {
       "chain": "smoke-blend-duplicate-access.sql",
       "area": ["regression", "security"],

@@ -99,6 +99,25 @@ describe('Prepay Credits: the database duplicate-check warning (#3559)', () => {
     expect(H.resetKey).toHaveBeenCalledTimes(1);
   });
 
+  it('editing a refused check asks again and only confirms the new request with its own token', async () => {
+    H.rpc.mockImplementation((_name: string, args: Row) => Promise.resolve(
+      args.p_confirm_duplicate_token === 'fresh' ? saved
+        : refusal(JSON.stringify({ matches: [match], match_count: 1, match_token: args.p_reference_number === '4521' ? 'old' : 'fresh' }))));
+    await submitCheck();
+    await screen.findByText('Possible Duplicate Payment');
+    fireEvent.click(screen.getByRole('button', { name: /^Cancel/ }));
+    fireEvent.change(await screen.findByLabelText('Check # *'), { target: { value: '#4521' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save/ }));
+    await screen.findByText('Possible Duplicate Payment');
+    expect(splitCalls()[1][1].p_confirm_duplicate_token).toBeUndefined();
+    expect(splitCalls()[1][1].p_reference_number).toBe('#4521');
+    fireEvent.click(screen.getByRole('button', { name: /^Record Anyway/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
+    await waitFor(() => expect(splitCalls()).toHaveLength(3));
+    expect(splitCalls()[2][1]).toEqual({ ...splitCalls()[1][1], p_confirm_duplicate_token: 'fresh' });
+    await waitFor(() => expect(H.resetKey).toHaveBeenCalledTimes(1));
+  });
+
   it('a refusal with a missing or malformed detail is a plain message with no Record Anyway (P32)', async () => {
     H.rpc.mockImplementation(() => Promise.resolve(refusal('garbage')));
     await submitCheck();

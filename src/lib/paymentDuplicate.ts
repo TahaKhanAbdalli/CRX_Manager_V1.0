@@ -1,5 +1,5 @@
 /**
- * One check, one receipt (#3559 item 1). The database decides whether a check is already recorded:
+ * One check, one receipt (#3559 item 1). The database decides whether a payment is already recorded:
  * allocate_payment and create_prepay_check_splits refuse it with DUPLICATE_CHECK_RECEIPT and a JSON
  * DETAIL (the earlier receipts and a match token). "Record Anyway" resends the same request with that
  * token. The screens no longer look the payment up themselves.
@@ -14,13 +14,11 @@ export const PAYMENT_RETRY_REFUSED_MESSAGE =
   'This attempt was not saved, but an earlier attempt at this payment may have saved. Check Payment History, or ask an admin to. '
   + 'If the payment is there, do not enter it again. If it is not, enter it again. Either way, reload this page first';
 
-const PLAIN_DUPLICATE_MESSAGE =
-  'This attempt was not saved. This customer already has a receipt with this check number and amount. '
-  + 'Check Payment History first, or ask an admin to';
-/** A refusal that lands after its form was closed: no Record Anyway, but never silent, or a real second check could go unrecorded. */
-const CLOSED_FORM_DUPLICATE_MESSAGE =
-  'The payment you closed was not saved: that customer already has a receipt with this check number and amount. '
-  + 'Check Payment History first, or ask an admin to';
+function plainDuplicateMessage(outcome: DuplicateOutcome, closed = false) {
+  const start = closed ? 'The payment you closed was not saved. That customer' : 'This attempt was not saved. This customer';
+  return start + ' already has a receipt with this ' + (outcome.nonCheck ? 'reference' : 'check') + ' number and amount. '
+    + 'Check Payment History first, or ask an admin to';
+}
 
 export interface DuplicateMatch {
   kind: string;
@@ -33,6 +31,7 @@ export interface DuplicateMatch {
 
 export interface DuplicateRefusal {
   token: string;
+  effectivePaymentDate?: string;
   matchCount: number;
   matches: DuplicateMatch[];
 }
@@ -40,6 +39,7 @@ export interface DuplicateRefusal {
 /** A duplicate refusal: `refusal` is null when the database's detail is missing or malformed (no Record Anyway then). */
 export interface DuplicateOutcome {
   refusal: DuplicateRefusal | null;
+  nonCheck?: boolean;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -70,14 +70,16 @@ export function parseDuplicateDetail(details: unknown): DuplicateRefusal | null 
   const read = matches.map(readMatch);
   if (read.some((m) => m === null)) return null;
   const total = typeof count === 'number' && Number.isSafeInteger(count) && count >= matches.length ? count : matches.length;
-  return { token, matchCount: total, matches: read as DuplicateMatch[] };
+  const day = parsed.effective_payment_date;
+  if (day !== undefined && (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day))) return null;
+  return { token, effectivePaymentDate: day, matchCount: total, matches: read as DuplicateMatch[] };
 }
 
 /** Null when this is not the duplicate-check refusal; otherwise the refusal (or null detail to fall back to plain words). */
-export function readDuplicateOutcome(err: unknown): DuplicateOutcome | null {
+export function readDuplicateOutcome(err: unknown, method = 'check'): DuplicateOutcome | null {
   if (!hasRpcCode(err, RpcErrorCodes.DUPLICATE_CHECK_RECEIPT)) return null;
   const details = isRecord(err) ? err.details : undefined;
-  return { refusal: parseDuplicateDetail(details) };
+  return { refusal: parseDuplicateDetail(details), nonCheck: method !== 'check' };
 }
 
 /**
@@ -90,7 +92,7 @@ export function showDuplicateRefusal(
   openWarning: (outcome: DuplicateOutcome) => void,
   toast: (type: 'error', message: string) => void,
 ): void {
-  if (!attemptIsCurrent) { toast('error', CLOSED_FORM_DUPLICATE_MESSAGE); return; }
+  if (!attemptIsCurrent) { toast('error', plainDuplicateMessage(outcome, true)); return; }
   if (outcome.refusal) openWarning(outcome);
   else toast('error', duplicateCheckMessage(outcome));
 }
@@ -111,16 +113,18 @@ function dated(day: string | null): string {
  */
 export function duplicateCheckMessage(outcome: DuplicateOutcome, typedNumber?: string): string {
   const refusal = outcome.refusal;
-  if (!refusal) return PLAIN_DUPLICATE_MESSAGE;
-  const typed = typedNumber?.trim() ? `You entered check number ${typedNumber.trim()}. ` : '';
+  if (!refusal) return plainDuplicateMessage(outcome);
+  const number = outcome.nonCheck ? 'reference number' : 'check number';
+  const payment = outcome.nonCheck ? 'payment' : 'check';
+  const typed = typedNumber?.trim() ? `You entered ${number} ${typedNumber.trim()}. ` : '';
   const lines = refusal.matches.map((m, i) => {
     const what = KIND_WORDS[m.kind] ?? 'receipt';
     const shown = m.shownNumber ? ` Payment History shows its number as ${m.shownNumber}.` : '';
     return `${i + 1}. A ${formatCents(m.totalCents)} ${what}${dated(m.paymentDate)}.${m.shownDiffers ? shown : ''}`;
   });
   const more = refusal.matchCount > refusal.matches.length ? ` And ${refusal.matchCount - refusal.matches.length} more.` : '';
-  return `${typed}This customer already has ${refusal.matchCount === 1 ? 'a receipt' : `${refusal.matchCount} receipts`} with this check number and amount: `
-    + `${lines.join(' ')}${more} Check Payment History first, or ask an admin to. Record it again only if this is a different check.`;
+  return `${typed}This customer already has ${refusal.matchCount === 1 ? 'a receipt' : `${refusal.matchCount} receipts`} with this ${number} and amount: `
+    + `${lines.join(' ')}${more} Check Payment History first, or ask an admin to. Record it again only if this is a different ${payment}.`;
 }
 
 /**

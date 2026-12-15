@@ -77,10 +77,11 @@ function newFarm(label, owed = 0) {
 }
 function paySql(farm, o) {
   const args = [
-    `p_customer_id => ${q(farm.id)}`, `p_total_cents => ${o.total}`, `p_payment_method => 'check'`,
+    `p_customer_id => ${q(farm.id)}`, `p_total_cents => ${o.total}`, `p_payment_method => ${q(o.method ?? 'check')}`,
     `p_reference_number => ${q(o.ref ?? null)}`, `p_check_number => ${q(o.check ?? null)}`,
-    `p_allocations => ${q(JSON.stringify(o.allocations ?? []))}::jsonb`, `p_idempotency_key => ${q(o.key ?? randomUUID())}`,
+    `p_allocations => ${q(JSON.stringify(o.allocations ?? []))}::jsonb`, `p_idempotency_key => ${q(o.key === undefined ? randomUUID() : o.key)}`,
   ];
+  if (o.date) args.push(`p_payment_date => ${q(o.date)}`);
   if (o.expected) args.push(`p_expected_open_invoices => ${q(JSON.stringify(o.expected))}::jsonb`);
   if (o.token !== undefined) args.push(`p_confirm_duplicate_token => ${q(o.token)}`);
   return `SELECT public.allocate_payment(${args.join(', ')});`;
@@ -198,8 +199,9 @@ red('P4b', 'refused prepay check, then the same key with Record Anyway (admin) s
 red('P4c', 'a sales rep who may record the payment can also Record Anyway', () => {
   const farm = newFarm('P4c');
   okResult(pay(admin, farm, { total: 10001, ref: REF }), 'first receipt');
-  const warn = mustRefuse(pay(rep, farm, { total: 10001, ref: REF }), 'rep payment');
-  okResult(pay(rep, farm, { total: 10001, ref: REF, token: tokenOf(warn) }), 'rep Record Anyway');
+  const key = randomUUID();
+  const warn = mustRefuse(pay(rep, farm, { total: 10001, ref: REF, key }), 'rep payment');
+  okResult(pay(rep, farm, { total: 10001, ref: REF, key, token: tokenOf(warn) }), 'rep Record Anyway');
 });
 red('P5', 'a confirmation token with no earlier receipt saves and writes no override log', () => {
   const farm = newFarm('P5');
@@ -358,10 +360,10 @@ red('P17b', 'office and sales rep get the refusal (kind, date, count, token only
   const farm = newFarm('P17b');
   okResult(pay(admin, farm, { total: 10001, ref: REF }), 'first receipt');
   const d = detailOf(mustRefuse(prepay(office, farm, { ref: REF, total: 10001 }), 'office prepay'));
-  onlyKeys(d, ['kind', 'match_count', 'match_token', 'matches', 'payment_date']);
+  onlyKeys(d, ['effective_payment_date', 'kind', 'match_count', 'match_token', 'matches', 'payment_date']);
   onlyKeys(d.matches[0], ['kind', 'matched_number', 'payment_date', 'shown_differs', 'shown_number', 'total_cents']);
   assert.equal(d.kind, 'payment'); assert.equal(d.match_count, 1); assert.equal(d.payment_date, today);
-  onlyKeys(detailOf(mustRefuse(pay(rep, farm, { total: 10001, ref: REF }), 'rep payment')), ['kind', 'match_count', 'match_token', 'matches', 'payment_date']);
+  onlyKeys(detailOf(mustRefuse(pay(rep, farm, { total: 10001, ref: REF }), 'rep payment')), ['effective_payment_date', 'kind', 'match_count', 'match_token', 'matches', 'payment_date']);
   const nobody = pay(driver, farm, { total: 10001, ref: REF });
   assert(!nobody.ok && !/DUPLICATE_CHECK_RECEIPT/.test(nobody.err) && /Not authorized/.test(nobody.err), `a driver must get the role refusal: ${nobody.err ?? nobody.out}`);
 });
@@ -387,11 +389,17 @@ red('P25', 'Record Anyway writes exactly one override row per receipt, also afte
   const token = tokenOf(warn);
   for (let i = 0; i < 3; i += 1) okResult(pay(office, farm, { total: 10001, ref: REF, key, token }), `Record Anyway attempt ${i + 1}`);
   assert.equal(overrides(farm), 1, 'replays must not write a second override row');
+  assert.equal(localSql(`SELECT count(*) FROM public.financial_audit_log
+    WHERE operation_type = 'payment_allocated' AND new_values->>'customer_id' = ${q(farm.id)}
+      AND new_values->>'duplicate_check_override' = 'true'`), '1');
   const farm2 = newFarm('P25b');
   okResult(pay(admin, farm2, { total: 10001, ref: REF }), 'first receipt');
   const k2 = randomUUID(); const t2 = tokenOf(mustRefuse(prepay(admin, farm2, { ref: REF, total: 10001, key: k2 }), 'prepay'));
   for (let i = 0; i < 2; i += 1) okResult(prepay(admin, farm2, { ref: REF, total: 10001, key: k2, token: t2 }), `prepay Record Anyway attempt ${i + 1}`);
   assert.equal(overrides(farm2), 1);
+  assert.equal(localSql(`SELECT count(*) FROM public.financial_audit_log
+    WHERE operation_type = 'prepay_credit_created' AND entity_id = ${q(farm2.id)}
+      AND new_values->>'duplicate_check_override' = 'true'`), '1');
   const related = localSql(`SELECT related_entity_type FROM public.activity_feed WHERE event_type = 'duplicate_check_recorded_anyway' AND customer_id = ${q(farm2.id)}`);
   assert.equal(related, 'prepay_credit');
   const seen = {};
@@ -466,7 +474,7 @@ red('P35', 'a payment set with no date is not a receipt Payment History lists, s
   const out = localSql(`BEGIN;
     ALTER TABLE public.allocation_sets DROP CONSTRAINT allocation_sets_payment_has_date;
     UPDATE public.allocation_sets SET payment_date = NULL WHERE id = ${q(jsonOf(a).allocation_set_id)};
-    SELECT COALESCE(public._check_duplicate_receipt_20261213(${q(farm.id)}, ARRAY['${REF}'], 10001, NULL, NULL, 'payment')::text, 'NO_MATCH');
+    SELECT COALESCE(public._check_duplicate_receipt_20261213(${q(farm.id)}, ARRAY['${REF}'], 10001, NULL, NULL, 'payment', 'test', '{}')::text, 'NO_MATCH');
     ROLLBACK;`).split('\n').pop();
   assert.equal(out.trim(), 'NO_MATCH');
   mustRefuse(pay(admin, farm, { total: 10001, ref: REF }), 'the dated receipt still matches after the rolled-back test');
@@ -629,7 +637,7 @@ red('P30', 'owner, SECURITY DEFINER, search path and grants of all five function
   const got = localSql(`SELECT string_agg(proname || ':' || pg_get_userbyid(proowner) || ':' || prosecdef || ':' || COALESCE(proconfig::text, '') || ':' || COALESCE(proacl::text, '<default>'), E'\\n' ORDER BY proname)
     FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ('allocate_payment', 'create_prepay_check_splits', '_create_prepay_check_splits_replay_impl_20261015', '_normalize_check_ref_20261213', '_check_duplicate_receipt_20261213')`);
   assert.equal(got, want);
-  for (const sql of ["SELECT public._normalize_check_ref_20261213('x');", "SELECT public._check_duplicate_receipt_20261213(NULL, NULL, 1, NULL, NULL, 'x');"]) {
+  for (const sql of ["SELECT public._normalize_check_ref_20261213('x');", "SELECT public._check_duplicate_receipt_20261213(NULL, NULL, 1, NULL, NULL, 'x', 'test', '{}');"]) {
     const r = call(admin, sql);
     assert(!r.ok && /permission denied/.test(r.err), `a signed-in user could call an internal helper: ${r.err ?? r.out}`);
   }
@@ -639,20 +647,23 @@ red('P30', 'owner, SECURITY DEFINER, search path and grants of all five function
   assert.equal(writers, '_create_prepay_check_splits_replay_impl_20261015', 'an unexpected function also inserts check prepay credits: it would bypass the customer lock');
 });
 
-red('P16r', 'the reverse script restores the previous functions exactly (an old-tab call with the token fails there), and the migration applies cleanly again afterwards (P34)', () => {
+const scopeReverse = readFileSync(resolve(root, 'scripts/smoke/20270429001200_check_receipt_scope_and_binding-reverse.sql'), 'utf8');
+const scopeForward = readFileSync(resolve(root, 'supabase/migrations/20270429001200_check_receipt_scope_and_binding.sql'), 'utf8');
+
+red('P16r', 'both reverses restore the previous functions exactly and both migrations apply again (P34)', () => {
   const rev = readFileSync(resolve(root, 'scripts/smoke/20270427170000_one_check_one_receipt-reverse.sql'), 'utf8');
   const fwd = readFileSync(resolve(root, 'supabase/migrations/20270427170000_one_check_one_receipt.sql'), 'utf8');
   const farm = newFarm('P16r');
   let reversed = false;
   try {
-    localSql(`BEGIN;\nSET LOCAL ROLE postgres;\n${rev}\nCOMMIT;`); reversed = true;
+    localSql(`BEGIN;\nSET LOCAL ROLE postgres;\n${scopeReverse}\n${rev}\nCOMMIT;`); reversed = true;
     assert.equal(localSql(`SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ('_normalize_check_ref_20261213', '_check_duplicate_receipt_20261213')`), '0');
     okResult(pay(admin, farm, { total: 10001, ref: REF }), 'payment on the restored function');
     okResult(prepay(admin, farm, { ref: REF, total: 10001 }), 'the same check in prepay on the restored function (the hole is back, as before the change)');
     const tab = pay(admin, farm, { total: 10001, ref: 'P34', token: 'abc' });
     assert(!tab.ok && /p_confirm_duplicate_token|does not exist|Could not find/.test(tab.err), `a tab sending the token must fail on the old signature: ${tab.err ?? tab.out}`);
   } finally {
-    if (reversed) localSql(`BEGIN;\nSET LOCAL ROLE postgres;\n${fwd}\nCOMMIT;`);
+    if (reversed) localSql(`BEGIN;\nSET LOCAL ROLE postgres;\n${fwd}\n${scopeForward}\nCOMMIT;`);
   }
   const fresh = newFarm('P16r2');
   okResult(pay(admin, fresh, { total: 10001, ref: REF }), 'payment after re-applying');
@@ -710,6 +721,66 @@ red('P40', 'Prepay Credits checks the closed month BEFORE the duplicate lookup: 
   } finally {
     asSuper(`DELETE FROM public.accounting_periods WHERE period_start = DATE '${month}';`);
   }
+});
+
+red('P41', 'the registered receipt chain rolls back after all assertions under the runner role', () => {
+  const chain = readFileSync(resolve(root, 'scripts/smoke/smoke-check-receipt-scope.sql'), 'utf8');
+  assert.throws(() => localSql(`BEGIN; SET LOCAL ROLE postgres;\n${chain}\nROLLBACK;`),
+    (e) => /ERROR:\s+SMOKE_PASS_ROLLBACK\b/.test(String(e.stderr ?? e.message)));
+});
+
+red('P42', 'legacy ACH and unknown methods do not block a check', () => {
+  const farm = newFarm('P42');
+  const first = pay(admin, farm, { total: 10001, ref: REF, method: 'ach' });
+  okResult(first, 'ACH');
+  asSuper(`UPDATE public.allocation_sets SET payment_method = NULL WHERE id = ${q(jsonOf(first).allocation_set_id)};
+    INSERT INTO public.payments (order_id, customer_id, payment_date, amount, payment_method, reference_number, recorded_by)
+    VALUES (${q(randomUUID())}, ${q(farm.id)}, ${q(today)}, 100.01, 'ach', ${q(REF)}, ${q(admin)});`);
+  const wire = mustRefuse(pay(admin, farm, { total: 10001, ref: REF, method: 'wire' }), 'wire over legacy ACH');
+  assert.equal(detailOf(wire).kind, 'legacy');
+  okResult(prepay(admin, farm, { total: 10001, ref: REF }), 'check over non-check receipts');
+  mustRefuse(pay(admin, farm, { total: 10001, ref: REF }), 'check over the real prepay check');
+});
+
+red('P43', 'payment token binds key, allocations, snapshot and raw numbers, with the same effective date', () => {
+  const farm = newFarm('P43', 50000);
+  okResult(prepay(admin, farm, { ref: REF, total: 10001 }), 'earlier check');
+  const request = { total: 10001, ref: REF, key: randomUUID(), allocations: [{ invoice_id: farm.invoice, amount_cents: 6000 }] };
+  const token = tokenOf(mustRefuse(pay(admin, farm, request), 'payment warning'));
+  for (const edit of [
+    { key: randomUUID() }, { key: null }, { allocations: [] }, { expected: [] }, { check: 'second' }, { ref: '#' + REF },
+  ]) {
+    const again = mustRefuse(pay(admin, farm, { ...request, ...edit, token }), JSON.stringify(edit));
+    assert.notEqual(tokenOf(again), token);
+  }
+  assert.equal(overrides(farm), 0);
+  const confirmed = { ...request, token, date: today };
+  const saved = pay(admin, farm, confirmed);
+  okResult(saved, 'payment with the explicit day');
+  assert.deepEqual(jsonOf(pay(admin, farm, confirmed)), jsonOf(saved));
+  assert.equal(localSql(`SELECT balance_cents FROM public.invoices WHERE id = ${q(farm.invoice)}`), '44000');
+  assert.equal(overrides(farm), 1);
+});
+
+red('P44', 'changed prepay splits require fresh confirmation even with unchanged total and matches', () => {
+  const farm = newFarm('P44');
+  okResult(pay(admin, farm, { total: 10001, ref: REF }), 'earlier check');
+  const request = { ref: REF, splits: [6000, 4001], key: randomUUID() };
+  const token = tokenOf(mustRefuse(prepay(admin, farm, request), 'prepay warning'));
+  const changed = { ...request, splits: [4001, 6000] };
+  const fresh = tokenOf(mustRefuse(prepay(admin, farm, { ...changed, token }), 'edited splits'));
+  assert.notEqual(fresh, token);
+  assert.deepEqual(counts(farm), [1, 0]);
+  okResult(prepay(admin, farm, { ...changed, token: fresh }), 'fresh confirmation');
+  assert.deepEqual(counts(farm), [1, 2]);
+  assert.equal(overrides(farm), 1);
+});
+
+control('P45', 'app roles have no direct receipt or financial audit writes', () => {
+  assert.equal(localSql(`SELECT count(*) FROM unnest(ARRAY['anon', 'authenticated']) r(role_name)
+    CROSS JOIN unnest(ARRAY['public.prepay_credits', 'public.allocation_sets', 'public.financial_audit_log']) t(tbl)
+    WHERE has_table_privilege(r.role_name, t.tbl, 'INSERT, UPDATE, DELETE')
+       OR has_any_column_privilege(r.role_name, t.tbl, 'INSERT, UPDATE')`), '0');
 });
 
 // ---- run -----------------------------------------------------------------------------------------------------------
