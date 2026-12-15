@@ -49,6 +49,7 @@ import {
   firstAcceptedProof,
   solProofMissReason,
   proofSearchDirs,
+  SIBLING_SEARCH_SKIPPED_NOTE,
   proofValidForMerge,
   pullRequestChecksGreen,
   pullRequestReviewBlocked,
@@ -699,7 +700,8 @@ function gateRequest(request) {
   const prCommits = new Set((Array.isArray(pr.commits) ? pr.commits : []).map((c) => String(c?.oid || "").toLowerCase()));
   const proofs = [];
   const found = [];
-  for (const stateDir of proofSearchDirs(projectDir, listWorktreesFromProjectDir)) {
+  let siblingSearchSkipped = false;
+  for (const stateDir of proofSearchDirs(projectDir, listWorktreesFromProjectDir, () => { siblingSearchSkipped = true; })) {
     try {
       if (!existsSync(stateDir)) continue;
       for (const f of readdirSync(stateDir)) {
@@ -767,7 +769,8 @@ function gateRequest(request) {
   deny(
     `PR MERGE GATE: this merge into ${base} needs a clean gpt-6.2-sol/high Codex proof because ${risk.reason} ` +
     `(docs/reference/sol-required-paths.md; Mason, 2026-10-30).\n` +
-    `Why none counts: ${solProofMissReason(proofs, { headSha, prCommits, baseRef: base })}\n\n` +
+    `Why none counts: ${solProofMissReason(proofs, { headSha, prCommits, baseRef: base })}\n` +
+    (siblingSearchSkipped ? `${SIBLING_SEARCH_SKIPPED_NOTE}\n` : "") + `\n` +
     `"Review is queued/scheduled" is NOT reviewed. Before merging:\n` +
     `  1. Check out the PR branch (\`gh pr checkout ${request.selector || "<number>"}\`) if it isn't the current branch.\n` +
     `  2. \`git fetch origin\` and merge the PR's base into the branch if the head does not contain it (origin/staging for a PR into staging, never main; GitHub's base is ${baseSha.slice(0, 12)}...) — a feature branch is reviewed against origin/staging, a hotfix/ or release/ branch against origin/main.\n` +

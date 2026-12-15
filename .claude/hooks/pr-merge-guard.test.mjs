@@ -18,6 +18,7 @@ import {
   mcpMergeRequest,
   newestCheckRollup,
   proofSearchDirs,
+  SIBLING_SEARCH_SKIPPED_NOTE,
   proofValidForMerge,
   pullRequestApproved,
   pullRequestChecksGreen,
@@ -689,6 +690,17 @@ eq(dirs.length, new Set(dirs).size, "the primary checkout, listed twice by git, 
 dirs = proofSearchDirs("C:/CRX_Manager", () => { throw new Error("git unavailable"); });
 eq(dirs, [path.resolve("C:/CRX_Manager/.claude/session-state")], "git failure falls back to the primary dir (stricter, not laxer)");
 
+// #3905 (2026-12-14): an emptied session folder made a real sibling proof read as MISSING with no hint.
+// The fallback must be reported, and only when it happens.
+let skipped = 0;
+proofSearchDirs("C:/CRX_Manager", () => { throw new Error("not a git repository"); }, () => { skipped += 1; });
+eq(skipped, 1, "a failed worktree listing reports the one-folder fallback");
+skipped = 0;
+proofSearchDirs("C:/CRX_Manager", () => PORCELAIN, () => { skipped += 1; });
+eq(skipped, 0, "a working worktree listing reports no fallback");
+ok(/git rev-parse --show-toplevel/.test(SIBLING_SEARCH_SKIPPED_NOTE) && /other worktrees were not looked at/.test(SIBLING_SEARCH_SKIPPED_NOTE),
+  "the note says other worktrees were skipped and how to check the folder");
+
 // Degenerate porcelain must not manufacture bogus search paths.
 eq(proofSearchDirs("C:/repo", () => "").length, 1, "empty porcelain yields only the primary dir");
 eq(proofSearchDirs("C:/repo", () => "worktree   \nHEAD abc").length, 1, "a blank worktree path is ignored, not resolved to cwd");
@@ -705,8 +717,14 @@ eq(proofSearchDirs("C:/repo", () => undefined).length, 1, "undefined porcelain d
 // -- the exact bug, wearing the fix's clothes.
 const guardSource = readFileSync(path.join(__dirname, "pr-merge-guard.mjs"), "utf8");
 ok(
-  /for\s*\(\s*const\s+stateDir\s+of\s+proofSearchDirs\(\s*projectDir\s*,\s*listWorktreesFromProjectDir\s*\)/.test(guardSource),
+  /for\s*\(\s*const\s+stateDir\s+of\s+proofSearchDirs\(\s*projectDir\s*,\s*listWorktreesFromProjectDir\s*[,)]/.test(guardSource),
   "the proof scan iterates proofSearchDirs over the real worktree enumerator, not one hard-coded directory",
+);
+// #3905: the fallback flag is set by the scan and printed in the Sol denial.
+ok(
+  /proofSearchDirs\(\s*projectDir\s*,\s*listWorktreesFromProjectDir\s*,\s*\(\)\s*=>\s*\{\s*siblingSearchSkipped\s*=\s*true;?\s*\}\s*\)/.test(guardSource) &&
+    /siblingSearchSkipped\s*\?\s*`\$\{SIBLING_SEARCH_SKIPPED_NOTE\}/.test(guardSource),
+  "the Sol denial adds the sibling-search note when the worktree listing failed",
 );
 // ...and the enumerator must really enumerate. A stub named listWorktreesFromProjectDir
 // would satisfy the call-site check above while returning nothing.
