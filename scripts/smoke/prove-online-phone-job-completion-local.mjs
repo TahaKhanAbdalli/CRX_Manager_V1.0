@@ -12,7 +12,8 @@ const { localSql } = await import('../local-app/e2e/local-db.ts');
 for (const file of ['smoke-online-phone-job-completion-version.sql', 'smoke-field-job-authority.sql']) {
   const sql = readFileSync(new URL(file, import.meta.url), 'utf8');
   try {
-    localSql(sql);
+    // The seller draft draws a non-transactional invoice number only on this disposable database.
+    localSql("SET crx.smoke_seller_draft = 'on';\n" + sql);
     throw new Error(`${file} finished without its rollback sentinel.`);
   } catch (error) {
     if (!/^ERROR:\s+SMOKE_PASS_ROLLBACK\s*$/m.test(String(error.stderr ?? ''))) throw error;

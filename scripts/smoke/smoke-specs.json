@@ -2511,6 +2511,12 @@
       "covers": ["get_payments_received", "_payments_received_rows_20270410", "_month_payments_received_20270208"],
       "area": ["billing"]
     },
+    "field_job_authority": {
+      "chain": "smoke-field-job-authority.sql",
+      "description": "Invented jobs check role and actor rules for Start and Complete, refusal of offline Start, queued completion and reassignment. A successful retry keeps the filed note and exactly one signed-in completion event. Refusals leave no filing or completion event. Terminal rollback.",
+      "covers": ["complete_job", "start_job", "_start_job_replay_impl_20261015", "_complete_job_replay_impl_20261015", "next_application_record_number", "_enforce_job_live_on_open_booking", "_job_staff_can_start_or_complete", "stage_offline_action", "process_offline_action"],
+      "area": ["security", "lifecycle", "inventory", "idempotency"]
+    },
     "online_phone_job_completion_version": {
       "chain": "smoke-online-phone-job-completion-version.sql",
       "container_only": true,

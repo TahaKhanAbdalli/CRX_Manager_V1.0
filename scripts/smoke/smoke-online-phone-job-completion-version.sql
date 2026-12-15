@@ -166,7 +166,7 @@ BEGIN
     PERFORM public.complete_job(v_stale, v_stale_payload || jsonb_build_object('expected_job_updated_at', v_stale_version), v_product, gen_random_uuid()::text);
     RAISE EXCEPTION 'Actor mismatch was accepted';
   EXCEPTION WHEN raise_exception THEN
-    IF SQLERRM NOT LIKE 'p_performed_by does not match authenticated user%' THEN RAISE; END IF;
+    IF SQLERRM <> 'ACTOR_MISMATCH: p_performed_by does not match authenticated user' THEN RAISE; END IF;
   END;
   v_receipt := public.stage_offline_action(gen_random_uuid(), 'complete_job', v_stale, 1, now(),
     v_stale_payload, gen_random_uuid()::text, v_stale_version::timestamptz);
