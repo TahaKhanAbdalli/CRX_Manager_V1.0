@@ -22,7 +22,7 @@ import type {
 interface RowDraft { on: boolean; form: ActiveIngredientSummary | null; amount: string; unit: ChemistryStrengthUnit; basis: ChemistryStrengthBasis }
 
 const draftFrom = (row: ParentChemistryIngredientRow): RowDraft => ({
-  on: false, form: null, amount: row.strength_value == null ? '' : String(row.strength_value), unit: row.strength_unit, basis: row.strength_basis,
+  on: false, form: null, amount: '', unit: row.strength_unit, basis: row.strength_basis,
 });
 // The chemical a record belongs to: its acid, or itself (the server makes the final check).
 const chemicalOf = (id: string, canonical: string | null) => canonical ?? id;
@@ -32,11 +32,16 @@ function buildCorrections(rows: ParentChemistryIngredientRow[], drafts: Record<s
   for (const row of rows) {
     const draft = drafts[row.row_id];
     if (!draft?.on) continue;
-    const value = amountOf(draft.amount, false, draft.unit === 'pct_ww' ? 100 : 20, `strength of ${row.name}`);
+    const printed = draft.amount.trim();
+    if (!/^(?:[0-9]+|[0-9]*[.][0-9]{1,10})$/.test(printed)) {
+      return { corrections, problem: `Enter the printed strength of ${row.name} with up to 10 decimal places.` };
+    }
+    const value = amountOf(printed, false, draft.unit === 'pct_ww' ? 100 : 20, `strength of ${row.name}`);
     if (typeof value === 'string' || value === null) return { corrections, problem: value ?? `Enter the strength of ${row.name}.` };
-    corrections.push({ row_id: row.row_id, ingredient_id: draft.form?.id ?? row.ingredient_id, strength_value: value, strength_unit: draft.unit, strength_basis: draft.basis });
+    corrections.push({ row_id: row.row_id, ingredient_id: draft.form?.id ?? row.ingredient_id, strength_value: value,
+      printed_strength: printed, strength_unit: draft.unit, strength_basis: draft.basis });
   }
-  return { corrections, problem: corrections.length === 0 ? 'Tick the rows the label corrects.' : null };
+  return { corrections, problem: corrections.length === 0 ? 'Tick the rows to verify or correct from the label.' : null };
 }
 
 /** The draft's corrections, its first problem, and the key a preview must match (the draft, number and link). */
@@ -62,7 +67,10 @@ function RowCard({ row, draft, form, busy, patch }: {
         <input type="checkbox" checked={draft.on} disabled={busy} onChange={(event) => patch({ on: event.target.checked })} />
         {ingredientIdentity(row)}
       </label>
-      <div className="text-sm text-secondary">Now: {strengthText(row.strength_value, row.strength_unit, row.strength_basis)} · from {SOURCE_LABEL[row.source]}</div>
+      <div className="text-sm text-secondary">Now: {strengthText(row.strength_value, row.strength_unit, row.strength_basis, row.label_decimal_places)} · from {SOURCE_LABEL[row.source]}
+        {row.label_decimal_places == null && ' · printed precision unverified'}
+        {row.label_decimal_places != null && row.label_precision_current === false && ' · Recheck the current label before using these digits for close matches.'}
+      </div>
       {draft.on && (
         <>
           {draft.form ? (
@@ -102,8 +110,8 @@ function LabelPreview({ shown }: { shown: LabelCorrectionPreview }) {
       ) : (
         <>
           <div className="grid gap-3 md:grid-cols-2">
-            <div><p className="mb-1 text-sm font-medium">Now</p><ChemistryLists values={shown.before} /></div>
-            <div><p className="mb-1 text-sm font-medium">After</p>{shown.after && <ChemistryLists values={shown.after} />}</div>
+            <div><p className="mb-1 text-sm font-medium">Now</p><ChemistryLists showPrecision values={shown.before} /></div>
+            <div><p className="mb-1 text-sm font-medium">After</p>{shown.after && <ChemistryLists showPrecision values={shown.after} />}</div>
           </div>
           <p className="text-sm text-secondary">
             Every size changes — check each is this same formulation:{' '}
@@ -115,14 +123,20 @@ function LabelPreview({ shown }: { shown: LabelCorrectionPreview }) {
   );
 }
 
+interface LabelCorrectionProps {
+  parentId: string; profileId: string; onClose: () => void; onFinished: (outcome: SaveOutcome) => void;
+}
+
 /**
  * CMP2-10: on a product whose chemistry comes from EPA, an admin corrects ingredient rows from the product's own label
  * (form, basis, strength incl. lb/gal). The label link and a reason are required; a later EPA lookup shows the
  * difference and never overwrites it.
  */
-export default function LabelCorrectionModal({ parentId, profileId, onClose, onFinished }: {
-  parentId: string; profileId: string; onClose: () => void; onFinished: (outcome: SaveOutcome) => void;
-}) {
+export default function LabelCorrectionModal(props: LabelCorrectionProps) {
+  return <LabelCorrectionForm key={props.parentId} {...props} />;
+}
+
+function LabelCorrectionForm({ parentId, profileId, onClose, onFinished }: LabelCorrectionProps) {
   const { toast } = useToast();
   const [chem, setChem] = useState<ParentChemistry | 'loading' | 'failed'>('loading');
   const [attempt, setAttempt] = useState(0);
@@ -168,13 +182,14 @@ export default function LabelCorrectionModal({ parentId, profileId, onClose, onF
   const pending = pendingSaves(profileId, chem.parent_id);
   const numbers = epaNumbersOf(chem.epa_refusal);
   const { corrections, problem, url, reg, draftKey } = draftOf(chem, drafts, registration, labelUrl);
-  const shown = preview?.forDraft === draftKey ? preview.result : null;
+  const shown = !problem && preview?.forDraft === draftKey ? preview.result : null;
   const ready = !problem && pending.length === 0 && saveAllowed(shown) && reason.trim() !== '';
   const busy = saving || previewing;
 
   const runPreview = async () => {
     if (problem) return;
     const mine = ++previewSeq.current;
+    setPreview(null);
     setPreviewing(true);
     try {
       const result = await previewLabelCorrection(chem.parent_id, corrections, reg, url);
@@ -222,7 +237,8 @@ export default function LabelCorrectionModal({ parentId, profileId, onClose, onF
       <div className="space-y-4">
         <PendingSavesNotice records={pending} onSettled={(outcome) => { setPendingTick((n) => n + 1); if (outcome !== 'uncertain') setAttempt((n) => n + 1); }} />
         <p className="rounded-lg bg-gray-50 px-3 py-2 text-sm text-secondary">
-          Enter what this product’s own label states. A later EPA lookup shows any difference for review and never changes these rows.
+          Re-enter each strength exactly as printed, including trailing zeros, even if the value is unchanged.
+          A later EPA lookup shows any difference for review and never changes these rows.
         </p>
         <fieldset disabled={busy} className="grid gap-2 sm:grid-cols-2">
           <Input id="label-registration" label="EPA number on this label" maxLength={40} value={registration}

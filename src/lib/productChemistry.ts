@@ -58,8 +58,8 @@ export function refusalCode(error: unknown): string | null {
 }
 
 /** "41 % w/w a.i." or "strength unknown". */
-export function strengthText(value: number | null, unit: ChemistryStrengthUnit, basis: ChemistryStrengthBasis): string {
-  return value == null ? 'strength unknown' : `${value} ${UNIT_LABEL[unit]} ${BASIS_LABEL[basis]}`;
+export function strengthText(value: number | null, unit: ChemistryStrengthUnit, basis: ChemistryStrengthBasis, places?: number | null): string {
+  return value == null ? 'strength unknown' : `${places == null ? value : value.toFixed(places)} ${UNIT_LABEL[unit]} ${BASIS_LABEL[basis]}`;
 }
 
 /** Exact whole cents (a whole-number string from the database) as dollars, without floating point. */
@@ -232,8 +232,8 @@ export async function previewChemistryCorrection(parentId: string, changes: Chem
 
 /** One row of a label correction (CMP2-10): the row's whole resulting statement; the same ingredient_id keeps its form. */
 export interface LabelCorrection {
-  printed_strength?: string;
-  row_id: string; ingredient_id: string; strength_value: number; strength_unit: ChemistryStrengthUnit; strength_basis: ChemistryStrengthBasis;
+  row_id: string; ingredient_id: string; strength_value: number; printed_strength: string;
+  strength_unit: ChemistryStrengthUnit; strength_basis: ChemistryStrengthBasis;
 }
 
 export async function previewLabelCorrection(parentId: string, corrections: LabelCorrection[], epaRegistration: string, labelUrl: string): Promise<LabelCorrectionPreview> {

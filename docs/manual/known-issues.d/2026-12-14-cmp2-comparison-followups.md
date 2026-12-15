@@ -15,4 +15,9 @@
 10. A package can leave the active catalog between loading the picker and pricing a scenario. The server refuses an out-of-selection swap. Use Refresh to reload the available sizes and remove obsolete drafts. A later improvement could refresh automatically after that refusal.
 11. The label editor accepts registrations linked through delivery brands. Those corrections remain valid catalog records, but their precision cannot support a close comparison unless the sellable registration also agrees. Repeating such a check can record an additional revision. Show this limitation before saving in a future label editor update.
 
+12. The shared brand search control can move keyboard focus beyond the visible results. Narrow the search to keep the desired option visible. Track keyboard scrolling in the shared control separately.
+
+13. During setup, run a fresh check for packages added to an existing family or moved before rollout. The comparison now waits for a check of the affected family or size. An ungrouped registration edit made before the family existed does not disqualify its later check.
+14. If conflicting pricing records make a zero amount uncertain, the comparison now withholds that figure. Reconcile the history before relying on the amount. An unverified cost leaves an otherwise valid selling price available.
+
 See the [package A contract](../../plans/2026-12-09-product-CMP2A-CONTRACT.md) for the evidence, unit and ranking rules.

@@ -5938,3 +5938,73 @@ export interface BelowCostApprovalError {
   kind: 'context' | 'admin' | 'reason';
   detail: BelowCostApprovalDetail | null;
 }
+
+// Brand vs Generic RPC and scenario shapes shared by the calculation library and page.
+export interface CmpRatio { numerator: string; denominator: string }
+export interface CmpSize {
+  parent_id: string | null; parent_name: string | null; product_id: string; product_name: string;
+  unit: string | null; container_size: number | null; container_unit: string | null;
+}
+export interface CmpProgram {
+  product: CmpSize | null; price_per_acre: CmpRatio | null; price_per_equivalent_unit: CmpRatio | null;
+  price_reason: string | null; price_date?: string | null; savings: CmpRatio | null; savings_percent: CmpRatio | null;
+  cost_per_acre?: CmpRatio | null; cost_per_equivalent_unit?: CmpRatio | null; cost_reason?: string | null;
+  cost_savings?: CmpRatio | null; cost_savings_percent?: CmpRatio | null; profit_per_acre?: CmpRatio | null;
+  profit_difference?: CmpRatio | null; margin?: CmpRatio | null; margin_gap?: CmpRatio | null;
+}
+export type CmpBasis = 'acid_equivalent' | 'active_ingredient';
+export interface CmpComponent {
+  acid_ingredient_id: string; acid_name: string; product: CmpSize | null; target: CmpRatio | null; target_basis: CmpBasis;
+  target_calculated: boolean; strength: CmpRatio | null; strength_basis: CmpBasis | null; strength_calculated: boolean | null;
+  strength_unit: 'lb_per_gal' | 'lb_per_lb' | null; quantity: CmpRatio | null; quantity_unit: 'gal' | 'qt' | 'pt' | 'fl_oz' | 'lb' | null;
+  swapped: boolean; problem: string | null; forms: string[]; reference_form: string | null; reference_formulation: string | null;
+  reference_safener: string | null; price_per_acre: CmpRatio | null; price_date?: string | null; price_reason: string | null;
+  cost_per_acre?: CmpRatio | null; cost_reason?: string | null;
+}
+export interface CmpChemical { id: string; name: string }
+export type CmpProgramName = 'brand' | 'build' | 'copy';
+export type CmpCopyStatus = 'none' | 'automatic' | 'ambiguous' | 'selected' | 'suppressed' | 'invalid';
+export interface CmpRow {
+  parent_id: string; parent_name: string; product_id: string; product_name: string; category: string | null;
+  chemicals: CmpChemical[]; groups: string[]; warnings: string[]; problems: string[]; base_unit: 'gal' | 'lb' | null;
+  approved_rate: { value: string; unit: string; basis: 'per_acre' } | null;
+  rate: { value: string; unit: string; what_if: boolean } | null; brand: CmpProgram; build: CmpProgram | null; copy: CmpProgram | null;
+  copy_status: CmpCopyStatus; copy_problem: string | null; copy_candidates: CmpSize[]; components: CmpComponent[];
+  profit_winners?: CmpProgramName[]; profit_missing?: CmpProgramName[];
+}
+export interface CmpComparison {
+  is_admin: boolean; rows: CmpRow[]; unknown_parent_ids: string[]; duplicate_parent_ids: string[];
+  unknown_category: string | null; dropped_rate_parent_ids: string[];
+}
+export interface CmpBrandOption {
+  can_build: boolean; parent_id: string; parent_name: string; category: string | null;
+  chemicals: CmpChemical[]; groups: string[]; sizes: CmpSize[];
+}
+export interface CmpOptions {
+  brands: CmpBrandOption[]; categories: string[]; chemicals: CmpChemical[]; groups: string[];
+  generics: { acid_ingredient_id: string; product: CmpSize }[];
+}
+export type CmpCopyMode = 'automatic' | 'selected' | 'suppressed';
+export interface CmpPick {
+  product: CmpSize | null; picked_parent_id: string | null; current_parent_id: string | null;
+  row_version: number; problem: string | null; candidates: CmpSize[];
+}
+export interface CmpDependency {
+  product_id: string; picked_parent_id: string | null; current_parent_id: string | null;
+  row_version: number; eligible: boolean; problem: string | null;
+}
+export interface CmpImpact {
+  references: (CmpDependency & { acid_ingredient_id: string })[];
+  copies: (CmpDependency & { brand_parent_id: string })[];
+}
+export interface CmpManagement {
+  references: (CmpPick & { acid_ingredient_id: string; acid_name: string })[];
+  generic_parents: { parent_id: string; parent_name: string; enabled: boolean; is_active: boolean; row_version: number; impact: CmpImpact }[];
+  copies: (CmpPick & { brand_parent_id: string; parent_name: string; mode: CmpCopyMode; is_active: boolean })[];
+}
+export interface CmpSwap { brand_product_id: string; acid_ingredient_id: string; product_id: string }
+export interface CmpRateEdit { parent_id: string; unit: string; rate: string }
+export type CmpMode = 'price' | 'cost';
+export type CmpSort = 'name' | 'price_savings' | 'cost_savings' | 'profit_difference' | 'brand_price' | 'brand_cost'
+  | 'benchmark_price' | 'benchmark_cost' | 'price_percent' | 'cost_percent' | 'price_complete' | 'cost_complete'
+  | 'profit' | 'margin' | 'brand_profit' | 'brand_margin';

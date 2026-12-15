@@ -63,7 +63,7 @@
 | `/recipes` | BlendRecipes | Reusable blend recipe management, create job from recipe |
 | `/cycle-counts` | CycleCounts | Admin-only. Inventory cycle counting with variance tracking |
 | `/returns` | Returns | Returns/RMA workflow (request -> approve -> receive -> credit) |
-| `/brand-vs-generic` | BrandVsGeneric | Ingredient mapping: branded vs generic |
+| `/brand-vs-generic` | BrandVsGeneric | Compare each brand size with a generic build or matching copy. Admins manage shared picks and see profit. Sales reps see selling prices. |
 | `/group-products` | GroupProducts | Admin: group product sizes under one parent (build, hold, reject, approve proposals) |
 | `/crop-programs` | CropPrograms | Seasonal crop program management |
 | `/compliance` | Compliance | Applicator license tracking, RUP product list, RUP Sales Register (auto-generated from invoices, filterable, CSV export; the register tab is admin-only, the rest is admin and sales rep) |
