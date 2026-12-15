@@ -142,7 +142,10 @@ assert.ok(preAt > 0, "apply-migration-file.mjs reads the live prerequisite");
 assert.match(applySrc.slice(preAt, preAt + 200), /if \(!pre\.ok\) die\(2, pre\.reason\)/);
 assert.ok(preAt < applySrc.indexOf("const wrapped ="), "checked before the transaction is built");
 assert.ok(preAt > applySrc.indexOf("if (!confirm)"), "checked on the --confirm path");
-assert.ok(preAt < applySrc.indexOf("await checkLiveMigrationOrdering("), "the live ordering re-check stays the last read (Sol MED)");
+// The --batch path earlier in the file has its own ordering loop and refuses prerequisite members,
+// so anchor on the single-file path: the ordering re-check follows the prerequisite read, before the transaction.
+const orderAt = applySrc.indexOf("await checkLiveMigrationOrdering(", preAt);
+assert.ok(orderAt > preAt && orderAt < applySrc.indexOf("const wrapped ="), "the live ordering re-check stays the last read (Sol MED)");
 // ...and the transaction itself re-counts under the lock, before the migration runs.
 assert.match(applySrc, /prerequisiteGuard = prerequisiteGuardSql\(\{ tag, name: migName, sql \}\)/);
 assert.match(applySrc, /`BEGIN;\\n\$\{ownerOnceGuard\}\$\{prerequisiteGuard\}\$\{sql\}\\n;\\n`/);

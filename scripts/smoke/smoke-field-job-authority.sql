@@ -1,4 +1,4 @@
--- #3711 / #3712. Disposable local database only. Each case uses a new job.
+-- #3711 / #3712 / #3867. Each case uses a new job. Only the local prover draws an invoice number.
 DO $smoke$
 DECLARE
   seller uuid := gen_random_uuid();
@@ -16,6 +16,8 @@ DECLARE
   section uuid := gen_random_uuid();
   other_section uuid := gen_random_uuid();
   job uuid;
+  wrong_actor uuid;
+  local_draft boolean := current_setting('crx.smoke_seller_draft', true) IS NOT DISTINCT FROM 'on';
   k text;
   action uuid;
   response jsonb;
@@ -34,7 +36,7 @@ BEGIN
            CASE WHEN id = denied_rep THEN ARRAY['jobs'] ELSE '{}'::text[] END
     FROM (VALUES (seller, 'sales_rep'), (scheduler, 'sales_rep'), (admin_id, 'admin'),
                  (office_id, 'office'), (denied_rep, 'sales_rep'), (crew, 'applicator')) p(id, role);
-  INSERT INTO public.customers (id, farm_name) VALUES (customer, '[SMOKE] Invented job farm');
+  INSERT INTO public.customers (id, farm_name, account_number) VALUES (customer, '[SMOKE] Invented job farm', customer::text);
   INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES (field, customer, '[SMOKE] Field', 10);
   INSERT INTO public.fields (id, customer_id, field_name, total_acres) VALUES (field_two, customer, '[SMOKE] Second', 10);
   INSERT INTO public.field_billing_defaults (field_id, customer_id, split_pct, is_primary)
@@ -82,7 +84,7 @@ BEGIN
     payload := jsonb_build_object('notes', example.actual);
     sprayed := CASE WHEN example.label = 'seller' THEN 5 WHEN example.actor = office_id THEN 8 ELSE 10 END;
     INSERT INTO public.app_settings (setting_key, setting_value)
-      VALUES ('auto_draft_invoice_on_job_completion', (example.actor = office_id OR example.label = 'seller')::text)
+      VALUES ('auto_draft_invoice_on_job_completion', (example.actor = office_id OR (local_draft AND example.label = 'seller'))::text)
       ON CONFLICT (setting_key) DO UPDATE SET setting_value = excluded.setting_value;
     SET LOCAL session_replication_role = replica;
     INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, stock_path,
@@ -119,6 +121,32 @@ BEGIN
        OR has_function_privilege('authenticated', 'public._job_staff_can_start_or_complete(uuid, boolean)', 'EXECUTE')) THEN
       RAISE EXCEPTION 'SMOKE_FAIL: unexpected Office read or helper grant';
     END IF;
+    -- The phone queues completions only. Even an authorized starter must be online.
+    BEGIN
+      PERFORM public.stage_offline_action(action, 'start_job', job, 1, now(), '{}', k, now());
+      RAISE EXCEPTION 'SMOKE_FAIL: % queued Start', example.label;
+    EXCEPTION WHEN raise_exception THEN
+      IF SQLERRM <> 'UNSUPPORTED_OPERATION' THEN RAISE; END IF;
+    END;
+    IF example.label = 'owner' THEN
+      FOREACH wrong_actor IN ARRAY ARRAY[admin_id, NULL::uuid] LOOP
+        BEGIN
+          PERFORM public.start_job(job, wrong_actor, k);
+          RAISE EXCEPTION 'SMOKE_FAIL: Start accepted actor %', wrong_actor;
+        EXCEPTION WHEN raise_exception THEN
+          IF SQLERRM <> 'ACTOR_MISMATCH: p_performed_by does not match authenticated user' THEN RAISE; END IF;
+        END;
+      END LOOP;
+    END IF;
+    RESET ROLE;
+    IF NOT EXISTS (SELECT 1 FROM public.jobs WHERE id = job AND status = 'scheduled')
+       OR EXISTS (SELECT 1 FROM public.offline_action_receipts WHERE client_action_id = action)
+       OR EXISTS (SELECT 1 FROM public.activity_feed WHERE related_entity_id = job)
+       OR EXISTS (SELECT 1 FROM public.idempotency_keys WHERE idempotency_key = k)
+       OR EXISTS (SELECT 1 FROM public.job_applied_info WHERE job_id = job) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: rejected Start changed %', example.label;
+    END IF;
+    SET LOCAL ROLE authenticated;
     IF NOT example.allowed AND example.label <> 'partial' THEN
       BEGIN
         PERFORM public.start_job(job, example.actor, k);
@@ -142,6 +170,10 @@ BEGIN
         RAISE EXCEPTION 'SMOKE_FAIL: % start or retry', example.label;
       END IF;
       RESET ROLE;
+      IF (SELECT count(*) FROM public.activity_feed WHERE related_entity_id = job AND event_type = 'job_started'
+          AND performed_by = example.actor) <> 1 THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: % start actor', example.label;
+      END IF;
       IF example.label = 'batch seller' THEN
         PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', office_id, 'role', 'authenticated')::text, true);
         PERFORM set_config('request.jwt.claim.sub', office_id::text, true);
@@ -157,6 +189,10 @@ BEGIN
           RAISE EXCEPTION 'SMOKE_FAIL: Office staged batch job %', response;
         END IF;
         RESET ROLE;
+        IF EXISTS (SELECT 1 FROM public.application_records WHERE source_id = job)
+           OR EXISTS (SELECT 1 FROM public.activity_feed WHERE related_entity_id = job AND event_type = 'job_completed') THEN
+          RAISE EXCEPTION 'SMOKE_FAIL: refused batch completion left effects';
+        END IF;
         CONTINUE;
       END IF;
     END IF;
@@ -166,6 +202,27 @@ BEGIN
       SELECT 1 FROM public.inventory_holds WHERE source_id = job AND hold_type = 'job'
     ) THEN RAISE EXCEPTION 'SMOKE_FAIL: missing Office job hold'; END IF;
     SET LOCAL ROLE authenticated;
+    IF example.label = 'owner' THEN
+      FOREACH wrong_actor IN ARRAY ARRAY[admin_id, NULL::uuid] LOOP
+        BEGIN
+          PERFORM public.complete_job(job, payload, wrong_actor, k);
+          RAISE EXCEPTION 'SMOKE_FAIL: Complete accepted actor %', wrong_actor;
+        EXCEPTION WHEN raise_exception THEN
+          IF SQLERRM <> 'ACTOR_MISMATCH: p_performed_by does not match authenticated user' THEN RAISE; END IF;
+        END;
+      END LOOP;
+      RESET ROLE;
+      IF NOT EXISTS (SELECT 1 FROM public.jobs WHERE id = job AND status = 'in_progress' AND updated_at = stamp)
+         OR EXISTS (SELECT 1 FROM public.idempotency_keys WHERE idempotency_key = k)
+         OR EXISTS (SELECT 1 FROM public.application_records WHERE source_id = job)
+         OR EXISTS (SELECT 1 FROM public.activity_feed WHERE related_entity_id = job AND event_type = 'job_completed')
+         OR EXISTS (SELECT 1 FROM public.job_applied_info WHERE job_id = job AND notes IS NOT NULL)
+         OR EXISTS (SELECT 1 FROM public.inventory_transactions WHERE job_id = job)
+         OR EXISTS (SELECT 1 FROM public.invoices WHERE job_id = job) THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: rejected actor left completion effects';
+      END IF;
+      SET LOCAL ROLE authenticated;
+    END IF;
     IF example.label = 'zero plan' THEN
       BEGIN
         PERFORM public.complete_job(job, jsonb_build_object('acres_confirmed', true, 'expected_job_updated_at', stamp,
@@ -209,6 +266,7 @@ BEGIN
         IF NOT EXISTS (SELECT 1 FROM public.jobs WHERE id = job AND status = 'in_progress' AND updated_at = stamp)
            OR EXISTS (SELECT 1 FROM public.idempotency_keys WHERE idempotency_key = k)
            OR EXISTS (SELECT 1 FROM public.application_records WHERE source_id = job)
+           OR EXISTS (SELECT 1 FROM public.activity_feed WHERE related_entity_id = job AND event_type = 'job_completed')
            OR EXISTS (SELECT 1 FROM public.inventory_transactions WHERE job_id = job)
            OR EXISTS (SELECT 1 FROM public.invoices WHERE job_id = job) THEN
           RAISE EXCEPTION 'SMOKE_FAIL: % invalid acres changed job', example.label;
@@ -263,8 +321,8 @@ BEGIN
       RESET ROLE;
       IF example.label = 'seller' THEN
         IF EXISTS (SELECT 1 FROM public.activity_feed WHERE related_entity_id = job AND event_type = 'auto_draft_skipped')
-           OR NOT EXISTS (SELECT 1 FROM public.invoices WHERE job_id = job) THEN
-          RAISE EXCEPTION 'SMOKE_FAIL: expected seller draft';
+           OR EXISTS (SELECT 1 FROM public.invoices WHERE job_id = job) IS DISTINCT FROM local_draft THEN
+          RAISE EXCEPTION 'SMOKE_FAIL: unexpected seller draft result';
         END IF;
         SET LOCAL session_replication_role = replica;
         UPDATE public.quotes SET salesman_id = seller WHERE id = booking;
@@ -277,6 +335,11 @@ BEGIN
            AND event_type = 'auto_draft_skipped' AND performed_by = office_id)
       ) THEN RAISE EXCEPTION 'SMOKE_FAIL: Office hold or draft'; END IF;
       remaining := remaining - sprayed;
+      IF (SELECT count(*) FROM public.activity_feed WHERE related_entity_id = job AND event_type = 'job_completed') <> 1
+         OR NOT EXISTS (SELECT 1 FROM public.activity_feed WHERE related_entity_id = job
+                        AND event_type = 'job_completed' AND performed_by = example.actor) THEN
+        RAISE EXCEPTION 'SMOKE_FAIL: % completion audit actor or retry', example.label;
+      END IF;
       IF NOT EXISTS (SELECT 1 FROM public.application_records WHERE source_id = job AND source_type = 'job'
                      AND total_acres = sprayed AND notes IS NOT DISTINCT FROM example.filed AND created_by = example.actor)
          OR NOT EXISTS (SELECT 1 FROM public.job_applied_info WHERE job_id = job AND notes IS NOT DISTINCT FROM example.actual)
@@ -294,9 +357,10 @@ BEGIN
     RESET ROLE;
     IF NOT example.allowed OR example.label = 'reassigned' THEN
       IF response->>'failure_code' IS DISTINCT FROM 'NOT_AUTHORIZED'
-         OR NOT EXISTS (SELECT 1 FROM public.jobs WHERE id = job AND status = 'in_progress')
+         OR NOT EXISTS (SELECT 1 FROM public.jobs WHERE id = job AND status = 'in_progress' AND updated_at = stamp)
          OR EXISTS (SELECT 1 FROM public.idempotency_keys WHERE idempotency_key = k)
          OR EXISTS (SELECT 1 FROM public.application_records WHERE source_id = job)
+         OR EXISTS (SELECT 1 FROM public.activity_feed WHERE related_entity_id = job AND event_type = 'job_completed')
          OR EXISTS (SELECT 1 FROM public.inventory_transactions WHERE job_id = job)
          OR EXISTS (SELECT 1 FROM public.invoices WHERE job_id = job) THEN
         RAISE EXCEPTION 'SMOKE_FAIL: % refusal %', example.label, response;

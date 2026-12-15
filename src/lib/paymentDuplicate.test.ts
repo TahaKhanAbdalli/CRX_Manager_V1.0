@@ -28,12 +28,13 @@ describe('readDuplicateOutcome', () => {
     ['missing', undefined],
     ['not json', 'oops'],
     ['an array', '[]'],
+    ['malformed effective date', detail({ effective_payment_date: 'invalid' })],
     ['no token', detail({ match_token: undefined })],
     ['an empty token', detail({ match_token: '' })],
     ['no matches', detail({ matches: [] })],
     ['a match without a total', detail({ matches: [{ kind: 'payment' }] })],
   ])('a %s DETAIL is still the duplicate refusal, with no Record Anyway', (_name, details) => {
-    expect(readDuplicateOutcome(refusal(details))).toEqual({ refusal: null });
+    expect(readDuplicateOutcome(refusal(details))).toEqual({ refusal: null, nonCheck: false });
   });
 });
 

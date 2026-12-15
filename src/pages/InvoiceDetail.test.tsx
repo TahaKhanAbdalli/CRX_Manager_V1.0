@@ -827,10 +827,11 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     ));
   }
 
-  async function submitPayment() {
+  async function submitPayment(method = 'check') {
     renderInvoiceDetail('inv-pay');
     fireEvent.click(await screen.findByRole('button', { name: 'Record payment' }));
     const dialog = await screen.findByRole('dialog', { name: 'Record Payment' });
+    if (method !== 'check') fireEvent.change(within(dialog).getByRole('combobox'), { target: { value: method } });
     fireEvent.change(within(dialog).getByLabelText('Reference # (optional)'), { target: { value: '1234' } });
     fireEvent.click(within(dialog).getByRole('button', { name: /Record Payment/ }));
   }
@@ -840,6 +841,25 @@ describe('InvoiceDetail — Record Payment duplicate and retry warnings', () => 
     intentKeys.clear();
     nextIntentKey.value = 0;
     mockRpc.mockImplementation(() => Promise.resolve({ data: paid, error: null }));
+  });
+
+  it('confirms an ACH using the payment day bound by the database, separate from the earlier receipt', async () => {
+    tables({ data: [], error: null });
+    refuseUntilToken(duplicateRefusal(JSON.stringify({
+      matches: [match], match_count: 1, match_token: 'ach-token', payment_date: '2026-10-05', effective_payment_date: '2026-10-06',
+    })));
+    await submitPayment('ach');
+
+    await screen.findByText('Possible Duplicate Payment');
+    expect(screen.getByText(/You entered reference number 1234/)).toHaveTextContent(/different payment/);
+    expect(payCalls()[0][1].p_payment_date).toBeUndefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Record Anyway' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Record Anyway' }));
+    await waitFor(() => expect(payCalls()).toHaveLength(2));
+    expect(payCalls()[1][1]).toEqual({
+      ...payCalls()[0][1], p_payment_method: 'ach', p_reference_number: '1234',
+      p_confirm_duplicate_token: 'ach-token', p_payment_date: '2026-10-06',
+    });
   });
 
   it('the database refuses a matching check; Record Anyway resends the same key with the token and the day, and saves once (P20)', async () => {

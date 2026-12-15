@@ -16440,8 +16440,10 @@ export type Database = {
         Args: {
           p_actor: string
           p_customer_id: string
+          p_idempotency_key: string
           p_kind: string
           p_refs: string[]
+          p_request: Json
           p_token: string
           p_total_cents: number
         }

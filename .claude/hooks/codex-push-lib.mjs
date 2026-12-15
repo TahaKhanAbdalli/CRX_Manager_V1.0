@@ -538,8 +538,10 @@ export function reviewProofPathMentioned(value) {
   // now narrowed to the state directory itself, so the names carry the weight.
   // Their legitimate writers (write-apply-proofs, owner-approval-prompt,
   // autopilot-arm, refresh-applied-migrations, hold-latch-prompt) all write
-  // internally and never name the file in a tool command.
-  return /(?<![\w.-])(?:claude-review-push\.json|codex-review-[^\s/"']+\.json|applied-source-ledger\.json|migration-review-[^\s/"']+\.json|owner-approval-[^\s/"']+\.json|AUTOPILOT\.on|applied-migrations\.json|hold(?:[-.*?[{][^\s/"']*)?\.json|hold[-.]?(?:[*[{]|\?(?=\S))[^\s/"']*)(?![\w.-])/i.test(text);
+  // internally and never name the file in a tool command. The superseded-batch
+  // proof (2026-12-14) stands in for both apply reviewers on the --batch door,
+  // so it is protected exactly like migration-review-*.json (Sol, round 1).
+  return /(?<![\w.-])(?:claude-review-push\.json|codex-review-[^\s/"']+\.json|applied-source-ledger\.json|migration-review-[^\s/"']+\.json|superseded-batch-proof-[^\s/"']+\.json|owner-approval-[^\s/"']+\.json|AUTOPILOT\.on|applied-migrations\.json|hold(?:[-.*?[{][^\s/"']*)?\.json|hold[-.]?(?:[*[{]|\?(?=\S))[^\s/"']*)(?![\w.-])/i.test(text);
 }
 
 export function reviewStateDirectoryMentioned(value) {

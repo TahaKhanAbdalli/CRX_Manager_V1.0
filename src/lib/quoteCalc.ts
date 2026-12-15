@@ -164,6 +164,11 @@ export function unitsForAcres(
   return exactRound2([rate, acres, f.rateOz], [f.invOz]);
 }
 
+// PostgreSQL can return special numeric values as strings, which survive JSON serialization.
+export function finiteQuoteRate(rate: number | null): number | null {
+  return Number.isFinite(rate) ? rate : null;
+}
+
 /** A hand-typed line's $/acre and oz/acre from its rate (never quantity ÷ acres), or blank with no usable rate. */
 function ratePerAcre(
   item: Pick<CalcItem, 'actual_rate' | 'rate_unit'>,
@@ -171,7 +176,7 @@ function ratePerAcre(
   product: Product,
   conversions: UnitConversion[],
 ): { oz_per_acre: number | null; price_per_acre: number | null } {
-  const actualRate = item.actual_rate || 0;
+  const actualRate = finiteQuoteRate(item.actual_rate) ?? 0;
   const f = actualRate > 0 ? knownRateFactors(item.rate_unit, product, conversions) : null;
   return {
     oz_per_acre: f ? exactRound2([actualRate, f.rateOz]) : null,
