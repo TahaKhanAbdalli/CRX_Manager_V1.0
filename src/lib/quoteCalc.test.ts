@@ -536,9 +536,9 @@ describe('recalcItem', () => {
     expect(result.total_price).toBe(1000);
   });
 
-  it('units_direct: no rate leaves oz/acre and $/acre blank', () => {
+  it.each([null, NaN, Infinity, -Infinity, 0, -1])('units_direct: rate %s leaves oz/acre and $/acre blank', (actual_rate) => {
     const product = makeProduct({ tier1_price: 20, current_cost: 10, inventory_unit: 'Gallon' });
-    const item = makeItem({ calc_mode: 'units_direct' as CalcMode, total_units_needed: 2.5, acres: 1, actual_rate: null, rate_unit: null });
+    const item = makeItem({ calc_mode: 'units_direct' as CalcMode, total_units_needed: 2.5, acres: 1, actual_rate, rate_unit: 'fl oz' });
     const result = recalcItem(item, product, 1, conversions);
     expect(result.oz_per_acre).toBeNull();
     expect(result.price_per_acre).toBeNull();
