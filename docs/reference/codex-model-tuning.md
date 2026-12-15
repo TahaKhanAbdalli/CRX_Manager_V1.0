@@ -6,7 +6,7 @@ Source check 2026-12-12. Use this table for project assignments. Desktop default
 
 ## Project review policy
 
-Follow `ship.md` for required reviews, exceptions and round limits. Every Codex push needs its recorded review, including docs changes. An advisory opinion cannot satisfy the independent Sol requirement. For ship’s blind staging pair use fresh GPT-6.3 Astra High and GPT-6.2 Sol High sessions in addition to the existing reviews. Exclude builder models and use only ship’s specified conflict replacements in order (`gpt-6.1-terra` High, `gpt-6-luna` xhigh, `gpt-6.2-astra` High, `gpt-6.1-sol` High). On wording-only branches skip Terra and Luna for this pair to preserve their round budget. No final reviewer replaces a required local Sol receipt. See the [selection history](../manual/decision-log.d/2026-12-12-review-routing-history.md) and [Astra 6.3 decision](../manual/decision-log.d/2026-12-12-astra-6-3.md).
+Follow `ship.md` for required reviews, exceptions and round limits. Every Codex push needs its recorded review, including docs changes. An advisory opinion cannot satisfy the independent Sol requirement. See the [selection history](../manual/decision-log.d/2026-12-12-review-routing-history.md) and [Astra 6.3 decision](../manual/decision-log.d/2026-12-12-astra-6-3.md).
 
 ## Which model does which job
 

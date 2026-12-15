@@ -24,7 +24,7 @@
 //   the caller's say-so is assertion, not evidence. The subagent reviewers
 //   still run per /migration-review (their findings drive the fix loop); the
 //   machine verdict here is what makes the stamped proof evidence.
-import { writeFileSync, mkdirSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { writeFileSync, mkdirSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
@@ -66,6 +66,7 @@ import {
 } from '../.claude/hooks/migration-apply-lib.mjs';
 import { readCredentialToken } from './lib/supabase-credential.mjs';
 import { withRestampHint } from './lib/migration-restamp-hint.mjs';
+import { PRE_STAGING_FORMAT, preStagingProofFile } from './lib/pre-staging-review.mjs';
 
 const rawArgs = process.argv.slice(2);
 
@@ -136,9 +137,14 @@ if (rawArgs[0] === '--superseded-batch') {
   batchRun = { ...parsed, members: run.members };
 }
 
-const names = batchRun ? [batchRun.first] : rawArgs.filter((a) => a !== '--codex');
+// `--pre-staging <name> ...` (ship.md Step 5a): the same two reviewers on the same packet, run on a
+// feature PR's migration BEFORE it merges into staging. REVIEW ONLY: it skips the live-ordering check
+// (the stamp may still change at merge), never touches or clears a real apply proof, and writes only
+// pre-staging-review-<name>.json, which the apply gate never reads.
+const preStaging = rawArgs[0] === '--pre-staging';
+const names = batchRun ? [batchRun.first] : rawArgs.filter((a) => a !== '--codex' && a !== '--pre-staging');
 if (names.length === 0) {
-  console.error('usage: node scripts/write-apply-proofs.mjs <migName> [<migName> ...]   (runs a trusted Codex review per migration; no flags)');
+  console.error('usage: node scripts/write-apply-proofs.mjs [--pre-staging] <migName> [<migName> ...]   (runs a trusted Codex review per migration)');
   process.exit(1);
 }
 
@@ -258,7 +264,9 @@ function runCodexCharter(codexBin, reviewerName, migRelPath, migrationSql, query
 
 for (const name of names) {
   const safe = safeProofName(name);
-  const { reviewerFile, codexFile } = clearApplyProofs(stateDir, safe);
+  const reviewOnlyFile = preStagingProofFile(stateDir, safe);
+  const { reviewerFile, codexFile } = preStaging ? { reviewerFile: null, codexFile: null } : clearApplyProofs(stateDir, safe);
+  if (preStaging) rmSync(reviewOnlyFile, { force: true });
   const batchProofFile = batchRun && path.join(stateDir, supersededBatchProofFile(batchRun.first, batchRun.last));
   if (batchProofFile) rmSync(batchProofFile, { force: true });
   // A failed re-review must never leave an older still-fresh proof usable.
@@ -272,8 +280,14 @@ for (const name of names) {
   // One read supplies BOTH the attached review bytes and their hash. The final
   // disk hash below remains the TOCTOU check for edits during the review.
   const { migrationSql, queryHash } = snapshotMigrationSql(migFile);
+  // A re-review that fails must not leave an older clean review of the same bytes (kept under a pre-restamp name) visible.
+  if (preStaging) {
+    for (const f of readdirSync(stateDir).filter((n) => /^pre-staging-review-.*\.json$/.test(n))) {
+      try { if (JSON.parse(readFileSync(path.join(stateDir, f), 'utf8')).queryHash === queryHash) rmSync(path.join(stateDir, f), { force: true }); } catch { /* unreadable: ignored */ }
+    }
+  }
 
-  const outOfOrder = await orderingRefusal(name, migrationSql);
+  const outOfOrder = preStaging ? null : await orderingRefusal(name, migrationSql);
   if (outOfOrder) {
     console.error(`${withRestampHint(outOfOrder)}\n\nNO reviewer ran and NO proofs were minted for "${name}".`);
     exitCode = 1;
@@ -367,6 +381,14 @@ for (const name of names) {
   }
 
   const ts = new Date().toISOString();
+  if (preStaging) {
+    writeFileSync(reviewOnlyFile, JSON.stringify({
+      format: PRE_STAGING_FORMAT, migration: name, queryHash, verdict: 'clean',
+      reviewers: REQUIRED_REVIEWERS, model: CODEX_REVIEW_MODEL, reasoning_effort: CODEX_REVIEW_EFFORT, timestamp: ts,
+    }, null, 2), { encoding: 'utf8' });
+    console.log(`wrote ${reviewOnlyFile}\nREVIEW ONLY: both reviewers returned CLEAN. This is not an apply proof; the live apply still needs its own run (ship.md Step 5).`);
+    continue;
+  }
   // Reviewer half — every name listed corresponds to a charter run that actually
   // executed above and returned CLEAN (captures alongside in session-state).
   writeFileSync(reviewerFile, JSON.stringify({

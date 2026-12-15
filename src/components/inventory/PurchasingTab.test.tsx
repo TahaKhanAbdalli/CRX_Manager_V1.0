@@ -17,7 +17,7 @@ const PLAN: PurchasingPlan = {
   firm_needs_date: [{ quote_number: 'Q-1', customer_name: 'North Farm', section_name: 'Field A', product_id: 'p1', product_name: 'Herbicide X', quantity: 40 }],
   drawn_section_unknown: [{ quote_number: 'Q-2', customer_name: 'South Farm', product_name: 'Herbicide X', quantity: 60 }],
   review: [{ quote_id: 'q3', section_id: 's3', quote_number: 'Q-3', customer_name: 'East Farm', section_name: 'Field C',
-    timing: 'pre_plant', confidence: 'likely', needed_by_date: '2027-03-01', window_end: '2027-05-15' }],
+    timing: 'pre_plant', confidence: 'maybe', needed_by_date: '2027-03-01', window_end: '2027-05-15' }],
   products: [{
     product_id: 'p1', product_name: 'Herbicide X', stock_unit: 'Gal', on_hand: 100, incoming: 0, drafted: 5,
     committed: 160, suggested: 110, could_add: 0, over_drawn: 0, not_complete: true, reasons: ['needs_date'],
@@ -37,12 +37,14 @@ const PLAN: PurchasingPlan = {
 describe('PurchasingTab', () => {
   beforeEach(() => { mockRpc.mockReset(); mockToast.mockReset(); });
 
-  it('shows the firm-needs-a-date box, the unknown-section bucket, the review list and the buy suggestions', async () => {
+  it('shows the firm-needs-a-date box, shared draws, the review list and the buy suggestions', async () => {
     mockRpc.mockResolvedValue({ data: PLAN, error: null });
     render(<PurchasingTab />);
     expect(await screen.findByText(/Firm, needs a date: 1 booking line./)).toBeInTheDocument();
     expect(screen.getByText(/North Farm · Booking Q-1 · Field A · Herbicide X: 40 Gal/)).toBeInTheDocument();
-    expect(screen.getByText('Drawn, section unknown')).toBeInTheDocument();
+    expect(screen.getByText('Draws shared across passes')).toBeInTheDocument();
+    expect(screen.getByText(/Maybe first, then Firm/)).toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: 'Could add' })).not.toBeInTheDocument();
     expect(screen.getByText(/South Farm · Booking Q-2 · Herbicide X: 60/)).toBeInTheDocument();
     expect(screen.getByText('East Farm')).toBeInTheDocument();
     expect(screen.getByText('not complete')).toBeInTheDocument();

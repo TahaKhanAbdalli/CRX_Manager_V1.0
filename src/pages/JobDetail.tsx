@@ -4892,9 +4892,11 @@ export default function JobDetail() {
   const isDeleted = !isNew && deletedAt !== null;
   // #2188: a deleted job offers nothing that changes it (edit, start, complete, cancel, transfer, print stamps, notices, logs).
   const officeCanChange = isEditable && !isDeleted;
-  const canEdit = officeCanChange && (isNew || status === 'scheduled' || status === 'in_progress') && lookupLoadFailures.length === 0 && !lookupsLoading
+  const canEditUnlessStarting = officeCanChange && (isNew || status === 'scheduled' || status === 'in_progress') && lookupLoadFailures.length === 0 && !lookupsLoading
     // Locked while a new job saves: an edit typed then would be neither saved nor warned about.
     && !(isNew && saving);
+  // #3804: locked while Start saves and reloads the job: that reload would wipe an edit typed meanwhile.
+  const canEdit = canEditUnlessStarting && !starting;
   // U12: the assigned applicator (job-level applicator_id match — mirrors the
   // existing AppliedRecordsManager canEdit gate a few hundred lines down) can
   // see Start/Complete on THEIR OWN job even though isEditable is office-only.
@@ -5032,8 +5034,10 @@ export default function JobDetail() {
                 setCompleteDraftKept(Object.values(appliedInfo).some((value) => String(value).trim() !== ''));
                 setShowCompleteModal(true);
               }}
+              // #3804: Start's reload would replace weather and notes typed into the Complete dialog meanwhile.
+              disabled={starting}
             >
-              
+
               Complete Job
             </Button>
           )}
@@ -5974,7 +5978,8 @@ export default function JobDetail() {
                   canEdit={canEdit}
                 />
               }
-              canEdit={canEdit}
+              // The worksheet editor keeps its own draft and saves it separately; a Start lock would close it and drop that draft.
+              canEdit={canEditUnlessStarting}
               displayMode={loaderDisplayMode}
               onDisplayModeChange={setLoaderDisplayMode}
             />

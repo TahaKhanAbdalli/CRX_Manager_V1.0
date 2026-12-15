@@ -42,12 +42,17 @@ function buildProductsQuery() {
 
 const mockSearch = vi.hoisted(() => ({ value: '' }));
 vi.mock('react-router-dom', () => ({
+  useLocation: () => mockSearch,
   useNavigate: () => mockNavigate,
   useSearchParams: () => [new URLSearchParams(mockSearch.value), vi.fn()],
 }));
 
 vi.mock('../lib/db', () => ({
   supabase: {
+    auth: {
+      getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }),
+      onAuthStateChange: () => ({ data: { subscription: { unsubscribe: vi.fn() } } }),
+    },
     from: vi.fn(() => buildProductsQuery()),
     rpc: mockRpc,
   },

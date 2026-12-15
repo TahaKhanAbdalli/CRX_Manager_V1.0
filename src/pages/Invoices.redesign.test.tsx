@@ -195,12 +195,18 @@ describe('Invoices list redesign', () => {
   it('disables Void and Delete in More while a batch Post is running', async () => {
     H.rpc.mockImplementation(() => ({ throwOnError: () => new Promise(() => {}) }));
     await renderList();
-    tick('CS-DRAFT');
+    tick('CS-DRAFT', 'CS-POSTED');
     fireEvent.click(within(bar()).getByRole('button', { name: 'Post 1 invoice…' }));
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Post 1 invoice' }));
     await waitFor(() => expect(H.rpc).toHaveBeenCalledWith('post_invoice', expect.anything()));
     fireEvent.click(within(bar()).getByRole('button', { name: 'More' }));
-    expect(await screen.findByRole('menuitem', { name: 'Delete 1…' })).toHaveAttribute('data-disabled', 'true');
+    for (const name of ['Void 1…', 'Delete 1…']) {
+      const item = await screen.findByRole('menuitem', { name });
+      expect(item).toHaveAttribute('aria-disabled', 'true');
+      fireEvent.click(item);
+      expect(screen.queryByPlaceholderText(/reason for voiding/)).not.toBeInTheDocument();
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    }
   });
 
   // Review MED 5: below xl the Bill to and Sale columns are hidden; their links live in the Invoice cell.

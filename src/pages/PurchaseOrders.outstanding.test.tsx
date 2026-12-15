@@ -20,7 +20,14 @@ vi.mock('../contexts/AuthContext', () => ({
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock('../lib/db', async (importOriginal) => ({
   ...await importOriginal<typeof import('../lib/db')>(),
-  supabase: { from: mocks.from, rpc: mocks.rpc },
+  supabase: {
+    auth: {
+      getSession: async () => ({ data: { session: { user: { id: 'operator' } } } }),
+      onAuthStateChange: () => ({ data: { subscription: { unsubscribe: vi.fn() } } }),
+    },
+    from: mocks.from,
+    rpc: mocks.rpc,
+  },
 }));
 vi.mock('../lib/csvExport', async (importOriginal) => ({
   ...await importOriginal<typeof import('../lib/csvExport')>(),

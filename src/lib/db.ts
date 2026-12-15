@@ -206,6 +206,8 @@ export const RpcErrorCodes = {
   PRODUCT_BRANDS_BELONG_TO_PARENT: 'PRODUCT_BRANDS_BELONG_TO_PARENT',
   // Raised by the screen, not SQL: the size joined, left or moved parents since its brand list loaded.
   PRODUCT_BRANDS_PARENT_CHANGED: 'PRODUCT_BRANDS_PARENT_CHANGED',
+  CMP_STALE: 'CMP_STALE',
+  CMP_IMPACT_CHANGED: 'CMP_IMPACT_CHANGED',
   // Delivery brands (20270104120000): someone else saved this delivery's brands since the screen loaded,
   // and a correction that would change a posted invoice.
   BRAND_PICKS_CHANGED: 'BRAND_PICKS_CHANGED',
@@ -236,6 +238,7 @@ export const RpcErrorCodes = {
   BOOKING_HAS_ACTIVE_JOBS: 'BOOKING_HAS_ACTIVE_JOBS',
   // create_job_from_quote_section — an accepted booking is a chemical sale; make a standalone job (U5 #103)
   QUOTE_ALREADY_CONVERTED: 'QUOTE_ALREADY_CONVERTED',
+  JOB_QUOTE_UNIT_MISMATCH: 'JOB_QUOTE_UNIT_MISMATCH',
   // post_invoice / post_invoice_group ship-now-price-later gate (sell-side roadmap #2)
   PRICING_INCOMPLETE: 'PRICING_INCOMPLETE',
   // post_invoice / post_invoice_group deliver-before-billing gate (Wave A fix #5,

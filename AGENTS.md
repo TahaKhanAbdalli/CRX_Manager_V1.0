@@ -72,7 +72,7 @@ Choose the simplest complete implementation preserving business rules: existing 
 ## Verification and Closeout
 
 - Done needs observed behavior and risk-matched proof, not just new tests; state unverified behavior and its risk. Verify findings against current code or live read-only evidence; report location/severity. Plans need files, risks, verification; changes need protected delivery or a named parking reason and owner.
-- Keep `## Proof` and `## Follow-ups` current at PR open, handoff and landing per ship Step 8, respecting role limits. Summaries never change evidence. Follow-ups never resolve findings or lift gates. Before agent merge, Codex-written code in Mason’s staging PRs requires both blind final Codex reviews and their records per ship.
+- Unasked, whoever opens, hands off or lands a PR (role limits apply) makes it carry `## Proof` (test commands and results or why none, what you observed, anything not run with its risk, review verdicts with their commit) and `## Follow-ups` (each item in plain words with its issue, KI or `known-issues.d` home, or `- None`), current at that point. A summary update never changes evidence; a follow-up never resolves a finding or lifts a gate. Codex-written code kept in Mason's staging PRs needs the final Opus review, recorded there, before an agent merges it (`ship.md` › Final Opus review).
 - Close substantial work `COMPLETE`, `READY FOR APPROVAL`, `BLOCKED`, or `PARTIAL`: outcome, proof, remaining owner, one next step. Automation never loosens gates.
 
 ## Knowledge Vaults
