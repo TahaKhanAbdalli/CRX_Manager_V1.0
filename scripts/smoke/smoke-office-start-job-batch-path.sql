@@ -1,6 +1,7 @@
 -- 20270429100100 (release v0.5.0 apply review H1). Invented users, customer, booking and jobs. Terminal rollback.
 -- Billing Office starts an at-completion job; Office is refused on a batch job (scheduled or already in progress)
--- with no job, start time, feed or receipt change; admin and the job's own rep still start batch jobs.
+-- with no job, start time, feed or receipt change; admin and the job's own rep still start batch jobs until
+-- 20270429110000, after which they are refused too.
 DO $smoke$
 DECLARE
   office_id uuid := gen_random_uuid();
@@ -17,6 +18,10 @@ DECLARE
   k text;
   r jsonb;
   c record;
+  -- 20270429110000 (v0.5.0 apply review 4, H3) refuses Start on a batch job for every caller; read from the body so the
+  -- smoke also runs on a database before that change.
+  batch_start_closed boolean := position('IF v_job.stock_path IS DISTINCT FROM ''at_completion'' THEN' IN
+    (SELECT prosrc FROM pg_proc WHERE oid = 'public._start_job_replay_impl_20261015(uuid,uuid,text)'::regprocedure)) > 0;
 BEGIN
   SET LOCAL session_replication_role = replica;
   INSERT INTO auth.users (id, email)
@@ -47,7 +52,7 @@ BEGIN
     PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', c.actor, 'role', 'authenticated')::text, true);
     PERFORM set_config('request.jwt.claim.sub', c.actor::text, true);
     SET LOCAL ROLE authenticated;
-    IF c.allowed THEN
+    IF c.allowed AND NOT (batch_start_closed AND c.label IN ('admin batch', 'seller batch')) THEN
       r := public.start_job(c.job, c.actor, k);
       RESET ROLE;
       IF r->>'status' IS DISTINCT FROM 'in_progress' OR (r->>'already_started')::boolean

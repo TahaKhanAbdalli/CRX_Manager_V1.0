@@ -18,6 +18,10 @@ DECLARE
   job uuid;
   wrong_actor uuid;
   local_draft boolean := current_setting('crx.smoke_seller_draft', true) IS NOT DISTINCT FROM 'on';
+  -- 20270429110000 (v0.5.0 apply review 4, H3): Start refuses every caller on a batch job. Read from the body so the
+  -- smoke also runs on a database before that change.
+  batch_start_closed boolean := position('IF v_job.stock_path IS DISTINCT FROM ''at_completion'' THEN' IN
+    (SELECT prosrc FROM pg_proc WHERE oid = 'public._start_job_replay_impl_20261015(uuid,uuid,text)'::regprocedure)) > 0;
   k text;
   action uuid;
   response jsonb;
@@ -165,14 +169,28 @@ BEGIN
       UPDATE public.jobs SET status = 'in_progress' WHERE id = job;
       SET LOCAL session_replication_role = origin;
     ELSE
-      response := public.start_job(job, example.actor, k);
-      IF response->>'status' IS DISTINCT FROM 'in_progress' OR public.start_job(job, example.actor, k) IS DISTINCT FROM response THEN
-        RAISE EXCEPTION 'SMOKE_FAIL: % start or retry', example.label;
-      END IF;
-      RESET ROLE;
-      IF (SELECT count(*) FROM public.activity_feed WHERE related_entity_id = job AND event_type = 'job_started'
-          AND performed_by = example.actor) <> 1 THEN
-        RAISE EXCEPTION 'SMOKE_FAIL: % start actor', example.label;
+      IF example.label = 'batch seller' AND batch_start_closed THEN
+        BEGIN
+          PERFORM public.start_job(job, example.actor, k);
+          RAISE EXCEPTION 'SMOKE_FAIL: batch seller started a batch job';
+        EXCEPTION WHEN raise_exception THEN
+          IF SQLERRM NOT LIKE 'BATCH_JOB_START_FORBIDDEN:%' THEN RAISE; END IF;
+        END;
+        RESET ROLE;
+        -- Its first confirmed load or saved work pass moves a batch job to in progress.
+        SET LOCAL session_replication_role = replica;
+        UPDATE public.jobs SET status = 'in_progress' WHERE id = job;
+        SET LOCAL session_replication_role = origin;
+      ELSE
+        response := public.start_job(job, example.actor, k);
+        IF response->>'status' IS DISTINCT FROM 'in_progress' OR public.start_job(job, example.actor, k) IS DISTINCT FROM response THEN
+          RAISE EXCEPTION 'SMOKE_FAIL: % start or retry', example.label;
+        END IF;
+        RESET ROLE;
+        IF (SELECT count(*) FROM public.activity_feed WHERE related_entity_id = job AND event_type = 'job_started'
+            AND performed_by = example.actor) <> 1 THEN
+          RAISE EXCEPTION 'SMOKE_FAIL: % start actor', example.label;
+        END IF;
       END IF;
       IF example.label = 'batch seller' THEN
         PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', office_id, 'role', 'authenticated')::text, true);

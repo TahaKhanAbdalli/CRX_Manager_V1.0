@@ -32,6 +32,13 @@
       "description": "Migration 20270429100200: a rate x acres quote line cannot store a NaN or Infinity oz/acre or $/acre (zero-factor stock unit case refused, finite rate still saves), and prepay credits take no direct inserts (no INSERT policy, a signed-in admin is refused, the check split writer still saves). Terminal rollback.",
       "covers": ["save_quote", "quote_items", "prepay_credits", "create_prepay_check_splits"]
     },
+    "release_apply_review_4": {
+      "chain": "smoke-release-apply-review-4.sql",
+      "container_prover": "prove-release-apply-review-fixes-4-real-schema.mjs",
+      "area": ["billing", "security", "lifecycle", "regression"],
+      "description": "Migration 20270429110000 (v0.5.0 apply review 4): an ACH payment with a check number is refused PAYMENT_CHECK_NUMBER_NOT_CHECK and saves nothing, even when an active check receipt has that number and amount (ACH with a reference only still saves); a Record Anyway token is refused when only an earlier receipt's set of matching numbers changes, and when only the warning's redaction changes, while each fresh one saves, and a signed-in admin or rep cannot insert, change or delete the override activity entry; Start refuses a batch job for admin, Office, the booking's rep and the assigned applicator with no effects, while at-completion jobs still start. The zero-to-positive job line case is proved in Docker. Terminal rollback.",
+      "covers": ["_check_duplicate_receipt_20261213", "allocate_payment", "start_job", "_start_job_replay_impl_20261015", "_job_chemical_unit_convertible"]
+    },
     "release_apply_review_3": {
       "chain": "smoke-release-apply-review-3.sql",
       "container_prover": "prove-release-apply-review-fixes-3-real-schema.mjs",
