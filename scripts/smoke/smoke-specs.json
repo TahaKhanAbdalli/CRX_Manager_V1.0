@@ -13,6 +13,12 @@
       "description": "Matching referenced payments require confirmation of the request, key and day. Checks match separately. Edited splits need a fresh token. Exact replay leaves one override in each log.",
       "covers": ["_check_duplicate_receipt_20261213", "allocate_payment", "create_prepay_check_splits"]
     },
+    "payment_method_required": {
+      "chain": "smoke-payment-method-required.sql",
+      "area": ["billing", "regression"],
+      "description": "Migration 20270429020000 (Mason 2026-12-14): a payment with no, a blank or an unknown method is refused PAYMENT_METHOD_REQUIRED with no receipt or retry key, even when it matches an earlier payment; every listed method and a prepay check split still save. Terminal rollback.",
+      "covers": ["_check_duplicate_receipt_20261213", "allocate_payment", "create_prepay_check_splits"]
+    },
     "check_duplicate_blend_ticket": {
       "chain": "smoke-blend-duplicate-access.sql",
       "area": ["regression", "security"],

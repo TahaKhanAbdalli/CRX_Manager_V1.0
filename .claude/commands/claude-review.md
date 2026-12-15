@@ -59,7 +59,7 @@ For a branch review:
 node scripts/run-claude-review.mjs --scope base-main --model opus --effort high --timeout-ms 900000 --reason "<what Claude should review>"
 ```
 
-For a Codex feature branch targeting staging, first check that the reviewer would start with trusted code and guidance. Keep local settings intact. Use a fresh checkout if needed. Stop on a failed command.
+For a separately requested Claude review of a Codex feature branch targeting staging only (ship now uses blind Codex final reviews), first check that the reviewer would start with trusted code and guidance. Keep local settings intact. Use a fresh checkout if needed. Stop on a failed command.
 
 ```powershell
 git fetch origin refs/heads/staging:refs/remotes/origin/staging
