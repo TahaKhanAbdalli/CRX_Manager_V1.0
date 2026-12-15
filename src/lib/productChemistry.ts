@@ -232,6 +232,7 @@ export async function previewChemistryCorrection(parentId: string, changes: Chem
 
 /** One row of a label correction (CMP2-10): the row's whole resulting statement; the same ingredient_id keeps its form. */
 export interface LabelCorrection {
+  printed_strength?: string;
   row_id: string; ingredient_id: string; strength_value: number; strength_unit: ChemistryStrengthUnit; strength_basis: ChemistryStrengthBasis;
 }
 

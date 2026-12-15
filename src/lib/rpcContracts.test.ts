@@ -2999,6 +2999,11 @@ function unappliedLocalCandidateTimestamps(history: string, appliedNames: string
 const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'change_brand_document_links', // 20270306170000. Prune once generated types cover this RPC.
   'correct_parent_chemistry_from_label', // 20270423120000 (CMP2-10). Prune once generated types cover this RPC.
+  // CMP-2 (20270429040000). Retire these once the generated signatures include the keys.
+  '_cmp_choice',
+  'set_cmp_copy',
+  'set_cmp_generic_parent',
+  'set_cmp_reference_generic',
   'reject_liquid_density_draft', // 20270307205900. Prune once generated types cover this RPC.
   // 20270413210000 (field loads candidate): keyed writers are not in generated live types yet.
   // Prune each entry once the generated types cover its current signature.
@@ -3048,6 +3053,10 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  _apply_label_correction:
+    'Private CMP2-10 writer replaced by CMP-2. Only the keyed label correction and its rolled-back preview call it. All API-role EXECUTE grants are revoked.',
+  _cmp_registration_changed:
+    'AFTER UPDATE trigger on parent and size registration changes. Only changes the verification time on existing memberships. Direct calls are impossible and API-role EXECUTE is revoked.',
   // 20270417120000 field-work helpers: private capture/status triggers execute only within protected work RPCs;
   // each helper's API-role EXECUTE is revoked in the candidate migration.
   _field_work_advance_on_load_link:

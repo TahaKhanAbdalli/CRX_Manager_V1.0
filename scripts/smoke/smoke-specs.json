@@ -25,6 +25,13 @@
       "description": "Blend Ticket duplicate lookup follows active role, page access, and row visibility. Exercises exact matches, deleted tickets, denied callers, and grants; invented fixtures roll back.",
       "covers": ["check_duplicate_blend_ticket"]
     },
+    "get_brand_vs_generic": {
+      "chain": "smoke-cmp2-comparison.sql",
+      "container_prover": "prove-cmp2-brand-vs-generic-real-schema.mjs",
+      "area": ["pricing", "security", "idempotency"],
+      "description": "Requires 20270429040000. Reviewed generics, clear and restore, activity, replay and rep reads. Full comparison fixtures run in Docker.",
+      "covers": ["get_brand_vs_generic", "list_cmp_options", "list_cmp_reference_generics", "set_cmp_reference_generic", "set_cmp_copy", "set_cmp_generic_parent"]
+    },
     "get_driver_customers": {
       "chain": "smoke-driver-farm-lookup-chain.sql",
       "container_prover": "prove-driver-lookup-completion-recorded-at-real-schema.mjs",

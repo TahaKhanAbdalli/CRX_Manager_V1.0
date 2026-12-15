@@ -84,12 +84,12 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(
 <div id="header">
   <h1>⬡ CRX Manager — Architecture Map</h1>
   <!-- __STATS_START__ -->
-  <span id="stat-line" style="color:var(--muted);font-size:.8rem">103 routes · 433 RPC calls · 10 issues · Updated Dec 11, 2026</span>
+  <span id="stat-line" style="color:var(--muted);font-size:.8rem">103 routes · 433 RPC calls · 16 issues · Updated Dec 14, 2026</span>
   <!-- __STATS_END__ -->
   <div id="tabs">
     <button class="tab active" onclick="showTab('graph')">Graph</button>
     <button class="tab" onclick="showTab('lifecycle')">Lifecycles</button>
-    <button class="tab" onclick="showTab('problems')">Problems <span id="prob-count" style="background:#ef4444;color:#fff;border-radius:10px;padding:0 6px;font-size:.7rem;margin-left:4px">10</span></button>
+    <button class="tab" onclick="showTab('problems')">Problems <span id="prob-count" style="background:#ef4444;color:#fff;border-radius:10px;padding:0 6px;font-size:.7rem;margin-left:4px">16</span></button>
   </div>
 </div>
 
@@ -461,7 +461,37 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(
         </div>
       </div>
       <div class="prob-section">
-        <h3>Auto-detected Dead RPCs (in docs, never called from src) (3 found)</h3>
+        <h3>Auto-detected Dead RPCs (in docs, never called from src) (9 found)</h3>
+        <div class="prob-item warn">
+          <strong>Dead RPC: list_cmp_options()</strong>
+          <p>Listed in docs/reference/rpc-functions.md but never called from any src/ file.</p>
+          <span class="loc">docs/reference/rpc-functions.md</span>
+        </div>
+        <div class="prob-item warn">
+          <strong>Dead RPC: get_brand_vs_generic()</strong>
+          <p>Listed in docs/reference/rpc-functions.md but never called from any src/ file.</p>
+          <span class="loc">docs/reference/rpc-functions.md</span>
+        </div>
+        <div class="prob-item warn">
+          <strong>Dead RPC: list_cmp_reference_generics()</strong>
+          <p>Listed in docs/reference/rpc-functions.md but never called from any src/ file.</p>
+          <span class="loc">docs/reference/rpc-functions.md</span>
+        </div>
+        <div class="prob-item warn">
+          <strong>Dead RPC: set_cmp_generic_parent()</strong>
+          <p>Listed in docs/reference/rpc-functions.md but never called from any src/ file.</p>
+          <span class="loc">docs/reference/rpc-functions.md</span>
+        </div>
+        <div class="prob-item warn">
+          <strong>Dead RPC: set_cmp_reference_generic()</strong>
+          <p>Listed in docs/reference/rpc-functions.md but never called from any src/ file.</p>
+          <span class="loc">docs/reference/rpc-functions.md</span>
+        </div>
+        <div class="prob-item warn">
+          <strong>Dead RPC: set_cmp_copy()</strong>
+          <p>Listed in docs/reference/rpc-functions.md but never called from any src/ file.</p>
+          <span class="loc">docs/reference/rpc-functions.md</span>
+        </div>
         <div class="prob-item warn">
           <strong>Dead RPC: get_field_season_acres_report()</strong>
           <p>Listed in docs/reference/rpc-functions.md but never called from any src/ file.</p>

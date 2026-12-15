@@ -73,6 +73,19 @@ public signature, type, grant, or pricing implementation changes.
 
 ---
 
+## Brand vs Generic (pending 20270429040000)
+
+| Function | Inputs | Result |
+|---|---|---|
+| `list_cmp_options` | None | Allowed comparisons, chemical and group filters and swap choices |
+| `get_brand_vs_generic` | Parent IDs or category, tier, optional swaps and rates | Whole comparison set. Only active admins receive internal economics. |
+| `list_cmp_reference_generics` | None | Admin panel choices, effects and revisions |
+| `set_cmp_generic_parent` | Parent, enabled, expected effects, version, key | Confirm or withdraw a generic for comparisons |
+| `set_cmp_reference_generic` | Chemical, nullable size, expected parent, version, key | Set or clear a shared reference |
+| `set_cmp_copy` | Brand parent, mode, nullable size, expected parent, version, key | Select, suppress or return to automatic matching |
+
+All return JSON. The three writes require active admins and bind retries to the original actor and action. Label corrections accept an optional printed strength string alongside the number. The preview binds the label edition. A changed date or link requires a new preview. The chemistry read returns `label_precision_current` so admins can distinguish previously recorded decimal places from currently verified evidence.
+
 ## Offline Action Receipts — LIVE
 
 The four offline-receipt migrations were applied live on 2026-07-14 and add five callable RPCs included in the live count above; the fourth hardens the existing processor without adding an overload.

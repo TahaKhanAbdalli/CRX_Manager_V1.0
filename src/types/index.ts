@@ -2155,11 +2155,25 @@ export interface ActiveIngredient {
   updated_at: string;
 }
 
+export type ProductChemistryEvent = Database['public']['Tables']['product_chemistry_events']['Row'] & {
+  event_type: ProductChemistryEventType;
+};
+
+export type ProductParentMember = Database['public']['Tables']['product_parent_members']['Row'] & {
+  size_role: 'package' | 'bulk' | 'fixed_tote';
+  cmp_verify_after: string | null;
+};
+
 export interface ProductParentIngredient {
   id: string;
   parent_id: string;
   ingredient_id: string;
   strength_value: number | null;
+  label_decimal_places: number | null;
+  label_precision_registration: string | null;
+  label_precision_date: string | null;
+  label_precision_url: string | null;
+  label_precision_registration_version: number | null;
   strength_unknown: boolean;
   strength_unit: ChemistryStrengthUnit;
   strength_basis: ChemistryStrengthBasis;
@@ -2382,6 +2396,13 @@ export interface ParentChemistryIngredientRow {
   canonical_name: string | null;
   canonical_fraction: number | null;
   strength_value: number | null;
+  /** Older chemistry event snapshots predate printed precision. */
+  label_decimal_places?: number | null;
+  label_precision_registration?: string | null;
+  label_precision_date?: string | null;
+  label_precision_url?: string | null;
+  label_precision_registration_version?: number | null;
+  label_precision_current?: boolean;
   strength_unknown: boolean;
   strength_unit: ChemistryStrengthUnit;
   strength_basis: ChemistryStrengthBasis;
