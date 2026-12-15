@@ -64,6 +64,7 @@ import { sanitizeError, supabase, supabaseUntyped, assertRpcResult, checkMutatio
 import {
   convertQuoteToOrderWithRowVersion,
   createQuoteVersionWithRowVersion,
+  isMissingLifecycleSignature,
   restoreQuoteVersionWithRowVersion,
 } from '../lib/quoteLifecycleRpc';
 import { runCriticalAction } from '../lib/criticalAction';
@@ -4176,8 +4177,10 @@ function QuoteBuilder() {
         // made, and the database's first-send check still checks it. Duplicates and template drafts are saved.
         const { data: rolledData, error: rolledErr } = await supabaseUntyped.rpc('quote_is_rollover_draft', { p_quote_id: quoteId });
         if (!emailMayContinue()) return;
-        if (rolledErr) throw rolledErr;
-        if (assertRpcResult<boolean>(rolledData, 'quote_is_rollover_draft') !== true) {
+        // A missing helper (rolled back, or this screen live before its migration) reads as "not rolled over": save first.
+        const noHelper = isMissingLifecycleSignature(rolledErr, 'quote_is_rollover_draft');
+        if (rolledErr && !noHelper) throw rolledErr;
+        if (noHelper || assertRpcResult<boolean>(rolledData, 'quote_is_rollover_draft') !== true) {
           if (!(await saveQuote(status, false, { beforeSend: true })) || !emailMayContinue()) return;
           // The save moved the quote to a new row version, so a freeze attempt held from an earlier failed send names
           // an old one: start a fresh attempt (Sol, KI-193). A freeze that did commit would have made this save fail.
@@ -4312,6 +4315,9 @@ function QuoteBuilder() {
     // Save current state first
     const savedId = await saveQuote(status === 'draft' ? 'draft' : status, false, { beforeSend: true });
     if (!savedId) return false;
+    // The save moved the quote to a new row version: an attempt held from an earlier refused press names an old one
+    // (same as the email path; Claude review, 15 Dec).
+    resetCreateVersionAttempt();
     try {
       // Create version snapshot via RPC
       const previousRowVersion = quoteRowVersionRef.current;

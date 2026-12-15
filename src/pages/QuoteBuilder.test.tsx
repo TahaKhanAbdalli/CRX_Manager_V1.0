@@ -8359,6 +8359,20 @@ describe('QuoteBuilder', () => {
       expect(rpcNames().indexOf('save_quote')).toBeLessThan(rpcNames().indexOf('create_quote_version'));
     });
 
+    // Claude review (15 Dec): with the helper missing (rollback, or screen live before the migration), sending still works.
+    it('D1: a missing rollover helper is read as "not rolled over": saved first, then sent', async () => {
+      serveDraft({ price_per_unit: 10, total_price: 20 }, { todayPrice: 10 });
+      await screen.findByRole('button', { name: 'Preview & send' });
+      const served = mockRpc.getMockImplementation()!;
+      mockRpc.mockImplementation((name: string, args?: unknown) => (name === 'quote_is_rollover_draft'
+        ? Promise.resolve({ data: null, error: { code: 'PGRST202', message: 'Could not find the function public.quote_is_rollover_draft(p_quote_id) in the schema cache' } })
+        : served(name, args)));
+      await emailIt();
+      await waitFor(() => expect(mockSendEmail).toHaveBeenCalledTimes(1));
+      expect(rpcNames().indexOf('save_quote')).toBeGreaterThan(-1);
+      expect(rpcNames().indexOf('save_quote')).toBeLessThan(rpcNames().indexOf('create_quote_version'));
+    });
+
     it('fixture 2a: a template line with a rate but no acres is refused: no version, no email', async () => {
       serveDraft({ ...RATE_LINE, acres: null });
       await emailIt();
