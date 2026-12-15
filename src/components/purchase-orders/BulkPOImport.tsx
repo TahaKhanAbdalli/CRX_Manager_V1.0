@@ -870,7 +870,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                   </span>
                 ) : (
                   <span>
-                    Click to upload or drag and drop
+                    Click to upload
                     <br />
                     <span className="text-xs text-gray-500">PDF or image files (max 10MB each)</span>
                   </span>
@@ -943,7 +943,7 @@ export default function BulkPOImport({ open, onClose, onSuccess }: BulkPOImportP
                       role="button"
                       tabIndex={0}
                       onClick={() => toggleExpanded(poIdx)}
-                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleExpanded(poIdx); } }}
+                      onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleExpanded(poIdx); } }}
                     >
                       {po.expanded ? (
                         <ChevronDown className="w-4 h-4 text-gray-500 shrink-0" />

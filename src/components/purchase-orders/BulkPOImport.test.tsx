@@ -128,6 +128,82 @@ describe('BulkPOImport', () => {
     });
   });
 
+  it('CRX-3774 selects invented PDF and image files through the file chooser', async () => {
+    const { container } = render(<BulkPOImport {...defaultProps} />);
+    const input = container.querySelector('input[type=file]') as HTMLInputElement;
+    expect(input).toBeInTheDocument();
+    expect(input.multiple).toBe(true);
+    expect(input.accept).toBe('.pdf,.jpg,.jpeg,.png,.webp,image/*');
+
+    const instruction = await screen.findByText(/click to upload/i);
+    const label = instruction.closest('label');
+    expect(label).toBeVisible();
+    expect(label?.htmlFor).toBe(input.id);
+    expect(screen.getByText('PDF or image files (max 10MB each)')).toBeVisible();
+    const clickInstruction = instruction.childNodes[0].textContent?.trim();
+
+    fireEvent.click(label!);
+    fireEvent.change(input, {
+      target: { files: [new File(['invented PDF'], 'invented-invoice.pdf', { type: 'application/pdf' })] },
+    });
+    expect(await screen.findByText(/1 file selected: invented-invoice\.pdf/i)).toBeVisible();
+    expect(screen.getByRole('button', { name: /process 1 file with vision ocr/i })).toBeEnabled();
+
+    fireEvent.click(label!);
+    fireEvent.change(input, {
+      target: { files: [new File(['invented image'], 'invented-invoice.png', { type: 'image/png' })] },
+    });
+    expect(await screen.findByText(/1 file selected: invented-invoice\.png/i)).toBeVisible();
+    expect(screen.getByRole('button', { name: /process 1 file with vision ocr/i })).toBeEnabled();
+    expect(mocks.processDocumentWithOCR).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
+    expect(clickInstruction, 'CRX-3774').toBe('Click to upload');
+  });
+
+  it('CRX-3784 Enter/Space on Remove this PO removes only that document without toggling its header', async () => {
+    const { container } = render(<BulkPOImport {...defaultProps} />);
+    const names = ['CRX3784-ALPHA.pdf', 'CRX3784-BRAVO.pdf', 'CRX3784-CHARLIE.pdf'];
+    fireEvent.change(container.querySelector('input[type=file]')!, {
+      target: { files: names.map((name) => new File([name], name, { type: 'application/pdf' })) },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /process 3 file/i }));
+    await vi.waitFor(() => expect(screen.getAllByRole('button', { name: 'Remove this PO' })).toHaveLength(3));
+
+    const removeButtons = () => screen.getAllByRole('button', { name: 'Remove this PO' });
+    const headers = () => removeButtons().map((button) => button.closest('[role="button"]') as HTMLElement);
+    const filenames = () => headers().map((header) => header.querySelector('p')?.textContent);
+    const refLabelCount = () => screen.queryAllByText('Invoice / PO Ref').length;
+    const pressRemove = (button: HTMLElement, key: string) => {
+      const notCancelled = fireEvent.keyDown(button, { key });
+      // Emulate the browser's native button activation only when keydown was not cancelled.
+      if (notCancelled) fireEvent.click(button);
+      return notCancelled;
+    };
+
+    expect(filenames()).toEqual(names);
+    expect(refLabelCount()).toBe(3);
+
+    // Positive control: Enter and Space on the header itself still toggle that row.
+    expect(fireEvent.keyDown(headers()[1], { key: 'Enter' })).toBe(false);
+    expect(refLabelCount()).toBe(2);
+    expect(fireEvent.keyDown(headers()[1], { key: ' ' })).toBe(false);
+    expect(refLabelCount()).toBe(3);
+    expect(filenames()).toEqual(names);
+
+    const enterNotCancelled = pressRemove(removeButtons()[1], 'Enter');
+    expect(filenames(), 'CRX-3784').toEqual([names[0], names[2]]);
+    expect(enterNotCancelled).toBe(true);
+    expect(removeButtons()).toHaveLength(2);
+    expect(refLabelCount()).toBe(2);
+
+    const spaceNotCancelled = pressRemove(removeButtons()[1], ' ');
+    expect(spaceNotCancelled).toBe(true);
+    expect(filenames()).toEqual([names[0]]);
+    expect(removeButtons()).toHaveLength(1);
+    expect(refLabelCount()).toBe(1);
+    expect(mocks.rpc).not.toHaveBeenCalledWith('save_purchase_order', expect.anything());
+  });
+
   it('renders when open', () => {
     render(<BulkPOImport {...defaultProps} />);
     expect(screen.getByText(/import pos/i)).toBeInTheDocument();

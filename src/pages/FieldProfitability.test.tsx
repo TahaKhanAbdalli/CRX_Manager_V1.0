@@ -91,6 +91,13 @@ describe('Field Profitability', () => {
       .toEqual(['8', '$31.10', '$45.06', '-$13.96', '-$1.74']);
   });
 
+  it('shows zero without a minus sign when a loss is less than one cent per acre', async () => {
+    await renderReport([{ ...delta, revenue_cents: '2504', margin_cents: '-1', margin_per_acre_cents: '0' }]);
+
+    expect(totalCells()[4].textContent).toBe('-$0.01');
+    expect(totalCells()[5].textContent).toBe('$0.00');
+  });
+
   it('shows zero margin per acre when the total acreage is zero', async () => {
     await renderReport([{ ...bravo, total_acres_applied: '0', margin_per_acre_cents: '0' }]);
 

@@ -497,10 +497,15 @@ function formatCoordinate(value: number | null): string | null {
 function appendMapPage(
   doc: JsPDFWithAutoTable,
   data: ApplicatorSheetData,
-  title: string,
-  details: string,
-  dataUrl: string,
+  page: {
+    title: string;
+    details: string;
+    dataUrl: string;
+    // Used only when details overflow three lines: lead line, then one clipped line per name.
+    fallback?: { lead: string; names: string[] };
+  },
 ): void {
+  const { title, details, dataUrl, fallback } = page;
   const existingPageCount = doc.getNumberOfPages();
   try {
     doc.addPage();
@@ -508,10 +513,24 @@ function appendMapPage(
     const pageH = doc.internal.pageSize.getHeight();
     const margin = 40;
     const detailLineHeight = 10.5;
-    const allDetailLines = doc.splitTextToSize(details, pageW - margin * 2) as string[];
+    const detailWidth = pageW - margin * 2;
+    // Measure with the same font the details are drawn in.
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    const allDetailLines = doc.splitTextToSize(details, detailWidth) as string[];
+    // One measured line per name, clipped with an ellipsis only when it cannot fit.
+    const fitLine = (text: string): string => {
+      if (doc.getTextWidth(text) <= detailWidth) return text;
+      const chars = Array.from(text);
+      let end = chars.length;
+      while (end > 0 && doc.getTextWidth(`${chars.slice(0, end).join('').trimEnd()}…`) > detailWidth) end -= 1;
+      return `${chars.slice(0, end).join('').trimEnd()}…`;
+    };
     const detailLines = allDetailLines.length <= 3
       ? allDetailLines
-      : [...allDetailLines.slice(0, 2), `${allDetailLines[2].trim().replace(/…+$/, '')}…`];
+      : fallback
+        ? [fallback.lead, ...fallback.names.map(fitLine)]
+        : [...allDetailLines.slice(0, 2), `${allDetailLines[2].trim().replace(/…+$/, '')}…`];
     // One or two header-detail lines retain the original 68pt band/88pt image
     // position. Each allowed extra line grows the band before its text is drawn.
     const bandHeight = 68 + Math.max(0, detailLines.length - 2) * detailLineHeight;
@@ -623,24 +642,32 @@ function appendMapPages(doc: JsPDFWithAutoTable, data: ApplicatorSheetData): voi
     appendMapPage(
       doc,
       data,
-      'Job Field Map — Overview',
-      `Job ${data.job_number} · ${jobCustomer}`,
-      data.maps.overview,
+      {
+        title: 'Job Field Map — Overview',
+        details: `Planned acres · Job ${data.job_number} · ${jobCustomer}`,
+        dataUrl: data.maps.overview,
+      },
     );
   }
   data.maps.perField.forEach((field) => {
     const lat = formatCoordinate(field.centroidLat);
     const lng = formatCoordinate(field.centroidLng);
     const location = lat && lng ? `Lat: ${lat}, Lng: ${lng}` : null;
+    // Map images draw job_fields.acres_to_treat, so the label says planned.
+    const acres = `${fmtNum(field.acres) || '—'} planned acres`;
     const details = [
+      acres,
       field.fieldName,
       field.customerName,
-      `${fmtNum(field.acres) || '—'} acres`,
       location,
     ].filter((part): part is string => part !== null).join(' · ');
+    const fallback = {
+      lead: location ? `${acres} · ${location}` : acres,
+      names: [field.fieldName, field.customerName].filter((part): part is string => part !== null),
+    };
     // Spray order (job_fields.sort_order) restarts at 1 on every job's maps (Sol 86).
     const title = field.sprayNumber ? `Job Field Map — Stop ${field.sprayNumber}` : 'Job Field Map';
-    appendMapPage(doc, data, title, details, field.dataUrl);
+    appendMapPage(doc, data, { title, details, dataUrl: field.dataUrl, fallback });
   });
 }
 
