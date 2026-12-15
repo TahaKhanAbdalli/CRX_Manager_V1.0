@@ -40,6 +40,9 @@ DECLARE
   v_anon    boolean;
   v_auth    boolean;
 BEGIN
+  -- v0.5.0 apply review 5: this smoke moves its jobs to in_progress with a plain write, which only an at-completion job
+  -- may take (a batch job starts from field work), so this rolled-back run pins the batch switch off.
+  UPDATE public.app_settings SET setting_value = 'false' WHERE setting_key = 'field_batch_stock_enabled';
   SELECT id INTO v_admin FROM profiles WHERE role='admin' AND is_active=true ORDER BY created_at LIMIT 1;
   SELECT id INTO v_appl  FROM profiles WHERE role='applicator' AND is_active=true ORDER BY created_at LIMIT 1;
   SELECT id INTO v_appl2 FROM profiles WHERE role='applicator' AND is_active=true AND id <> v_appl ORDER BY created_at LIMIT 1;

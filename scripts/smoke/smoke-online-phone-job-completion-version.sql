@@ -33,6 +33,9 @@ DECLARE
   v_remove_stamp timestamptz;
   v_remove_key text := gen_random_uuid()::text;
 BEGIN
+  -- v0.5.0 apply review 5: this smoke moves its jobs to in_progress with a plain write, which only an at-completion job
+  -- may take (a batch job starts from field work), so this rolled-back run pins the batch switch off.
+  UPDATE public.app_settings SET setting_value = 'false' WHERE setting_key = 'field_batch_stock_enabled';
   SET LOCAL session_replication_role = replica;
   INSERT INTO auth.users (id, email) VALUES (v_crew, v_crew::text || '@fixture.example.test');
   INSERT INTO public.profiles (id, email, full_name, role, is_active)
