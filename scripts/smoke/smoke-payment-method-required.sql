@@ -46,7 +46,8 @@ BEGIN
   END;
 
   FOREACH v_method IN ARRAY ARRAY['check', 'cash', 'credit_card', 'wire', 'other']::text[] LOOP
-    v_result := public.allocate_payment(v_customer, 101, v_method, 'OK-' || v_method, 'OK-' || v_method,
+    v_result := public.allocate_payment(v_customer, 101, v_method, 'OK-' || v_method,
+      CASE WHEN v_method = 'check' THEN 'OK-' || v_method END,  -- a check number only on a check (20270429110000)
       p_idempotency_key => gen_random_uuid()::text);
     IF v_result->>'success' IS DISTINCT FROM 'true' THEN
       RAISE EXCEPTION 'SMOKE_FAIL: method % did not save', v_method;

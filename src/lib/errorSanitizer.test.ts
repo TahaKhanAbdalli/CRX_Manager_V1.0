@@ -162,6 +162,14 @@ describe('sanitizeError', () => {
     expect(applied).toContain('applied to an invoice');
     expect(applied).not.toContain('PREPAY_CHECK_APPLIED');
   });
+  // 20270429110000: the RAISE text of _check_duplicate_receipt_20261213 and _start_job_replay_impl_20261015.
+  it('explains a check number on a non-check payment and Start on a batch job without the raw token', () => {
+    const method = sanitizeError({ code: '22023', message: 'PAYMENT_CHECK_NUMBER_NOT_CHECK: a check number can be entered only for a check payment. Choose Check as the method, or clear the check number.' });
+    expect(method).toBe('Nothing was saved. A check number can be entered only for a check payment. Choose Check as the method, or clear the check number');
+    const batch = sanitizeError({ code: 'P0001', message: 'BATCH_JOB_START_FORBIDDEN: only jobs that take stock at completion use Start. A batch job starts from field work: its first confirmed load, a saved work pass or Job done.' });
+    expect(batch).toBe('This job takes stock in batches, so it is not started here. It starts from field work: its first confirmed load, a saved work pass or Job done');
+    expect(batch).not.toContain('BATCH_JOB_START_FORBIDDEN');
+  });
   it('tells the clerk a payment met a changed invoice list, and keeps the malformed case apart', () => {
     const stale = sanitizeError({ message: "STALE_INVOICE_LIST: this customer's open invoices changed after the payment was allocated; nothing was saved" });
     expect(stale).toContain('allocate it again');

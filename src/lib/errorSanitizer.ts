@@ -18,6 +18,9 @@ const CONSTRAINT_PATTERNS: Array<[RegExp, string]> = [
   // M9 (20270301180000): a Prepayment Manager check's amount is locked; a check with an application is not deleted.
   [/^PREPAY_CHECK_AMOUNT_LOCKED\b/, "Nothing was saved. A prepayment check's amount cannot be edited. To correct a mistyped check, delete the whole check and enter it again"],
   [/^PREPAY_EDIT_DUPLICATE_RECEIPT\b/, 'Nothing was saved. Another receipt already has this check number and amount'],
+  // 20270429110000 (v0.5.0 apply review 4): a check number only with a check; Start never moves a batch job.
+  [/^PAYMENT_CHECK_NUMBER_NOT_CHECK\b/, 'Nothing was saved. A check number can be entered only for a check payment. Choose Check as the method, or clear the check number'],
+  [/^BATCH_JOB_START_FORBIDDEN\b/, 'This job takes stock in batches, so it is not started here. It starts from field work: its first confirmed load, a saved work pass or Job done'],
   [/^PREPAY_OVERPAYMENT_LOCKED\b/, "Nothing was saved. An overpayment's amount comes from its payment, so it cannot be edited or deleted here. To undo it, void the payment"],
   // #3629: statements show prepayment, so a customer whose stored balance disagrees with its credits cannot be printed.
   [/^PREPAY_BALANCE_DRIFT\b/, "A customer's stored prepayment balance doesn't match their prepayment credits, so statements can't be produced. Ask an admin to check prepayments"],

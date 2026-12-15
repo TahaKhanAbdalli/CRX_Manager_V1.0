@@ -166,6 +166,28 @@ export async function loadJobStockPath(jobId: string): Promise<JobStockPathRead>
   return unavailableStockPath;
 }
 
+/**
+ * A crew member cannot read jobs.stock_path (office-only policy). get_field_job_work checks the path right after the
+ * caller and the job: it refuses FIELD_WORK_BATCH_ONLY on an at-completion job, and on a batch job it answers, or refuses
+ * on the caller's scope (FIELD_WORK_SCOPE...). Anything else leaves the path unknown.
+ */
+export async function loadCrewJobStockPath(jobId: string): Promise<JobStockPathRead> {
+  try {
+    const { assertRpcResult, supabaseUntyped } = await import('./db');
+    const { data, error } = await supabaseUntyped.rpc('get_field_job_work', { p_job_id: jobId });
+    if (!error) {
+      assertRpcResult<unknown>(data, 'get_field_job_work');
+      return { available: true, path: 'batch' };
+    }
+    const message = typeof error.message === 'string' ? error.message : '';
+    if (message.startsWith('FIELD_WORK_BATCH_ONLY')) return { available: true, path: 'at_completion' };
+    if (message.startsWith('FIELD_WORK_SCOPE')) return { available: true, path: 'batch' };
+  } catch {
+    return unavailableStockPath;
+  }
+  return unavailableStockPath;
+}
+
 /** Reads the field job's stock path for a new, unsaved office job. */
 export async function loadNewJobStockPath(): Promise<JobStockPathRead> {
   try {
