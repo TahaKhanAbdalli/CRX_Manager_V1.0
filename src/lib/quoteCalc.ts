@@ -102,6 +102,25 @@ export function savedPriceUnit(line: { price_unit?: string | null; unit_size: st
   return line.unit_size || (line.product ? stockUnitOf(line.product) : null) || line.price_unit || null;
 }
 
+/**
+ * The PDF's rate unit as the screen reads it (a blank seed/each unit is the stock unit) and the line's $/acre:
+ * a hand-typed line's comes from its rate, so it prints without acres too; a rate x acres line needs acres
+ * (PR 10). A real $0.00 prints. A hand-typed line saved before that rule stored 0 for a priced product: that
+ * stale 0 stays off the PDF, as before, until the line is refigured (Sol, v0.5.0 release review).
+ */
+export function pdfLineRate(i: {
+  product?: Product | null; rate_unit: string | null; calc_mode?: string | null; actual_rate: number | null;
+  acres: number | null; price_per_acre: number | null; price_per_unit: number | null; oz_per_acre?: number | null;
+}): { rate_unit: string; price_per_acre: number | undefined } {
+  // A rate-figured line always has oz/acre; a stale one saved before the rule has none. A rate-figured $0.00 prints.
+  const staleZero = i.calc_mode === 'units_direct' && i.price_per_acre === 0 && (i.price_per_unit ?? 0) > 0 && !((i.oz_per_acre ?? 0) > 0);
+  const shows = i.calc_mode === 'units_direct' ? (i.actual_rate ?? 0) > 0 : (i.acres ?? 0) > 0;
+  return {
+    rate_unit: (i.product ? rateUnitOf(i.rate_unit, i.product) : i.rate_unit) || '',
+    price_per_acre: shows && !staleZero ? i.price_per_acre ?? undefined : undefined,
+  };
+}
+
 /** A blank seed/each rate unit means the stock unit, never the 1-oz default. */
 export function rateUnitOf(rateUnit: string | null | undefined, product: Product): string | null {
   return (product.product_form === 'seed' || product.product_form === 'each') && !rateUnit?.trim()

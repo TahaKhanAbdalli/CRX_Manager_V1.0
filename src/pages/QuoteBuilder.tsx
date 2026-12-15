@@ -78,7 +78,7 @@ import { formatMsrp } from '../lib/productMsrp';
 import BookingDrawLines, { type DrawRow } from '../components/quotes/BookingDrawLines';
 import RolloverClosePrompt from '../components/quotes/RolloverClosePrompt';
 import { BelowCostApprovalHandledError, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
-import { acresForUnits, catalogPricePerAcre, computeQuoteTotals, exactRound2, finiteQuoteRate, rateUnitOf, sellsWholeItems, unitsForAcres, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine, savedPriceUnit } from '../lib/quoteCalc';
+import { acresForUnits, catalogPricePerAcre, computeQuoteTotals, exactRound2, finiteQuoteRate, sellsWholeItems, unitsForAcres, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine, savedPriceUnit, pdfLineRate } from '../lib/quoteCalc';
 import { findQuoteSaveProblems, notSavedMessage, type SaveProblemTarget } from '../lib/quoteSaveCheck';
 import { buildCommissionSplitPatch, nextLoadedSplitSnapshot } from '../lib/commissionSplitConcurrency';
 import {
@@ -375,15 +375,6 @@ function LineAcres({ item, onAcres, disabled }: { item: LocalItem; onAcres: (acr
 /** A section note's box, drawn where its text prints. Clear empties it and keeps it open; Remove
  *  closes it. An empty note saves as none either way. */
 // A hand-typed quantity stays until the rep refigures it from rate × acres, or refigures acres from it (Mason, 2026-12-14).
-// The PDF's rate unit as the screen reads it (a blank seed/each unit is the stock unit) and the line's $/acre:
-// a hand-typed line's comes from its rate, so it prints without acres too; a rate x acres line needs acres
-// (PR 10). A real $0.00 prints.
-function pdfLineRate(i: LocalItem): { rate_unit: string; price_per_acre: number | undefined } {
-  return {
-    rate_unit: (i.product ? rateUnitOf(i.rate_unit, i.product) : i.rate_unit) || '',
-    price_per_acre: (i.calc_mode === 'units_direct' ? (i.actual_rate ?? 0) > 0 : (i.acres ?? 0) > 0) ? i.price_per_acre ?? undefined : undefined,
-  };
-}
 
 // A typed rate refigures a rate x acres line; a hand-typed quantity stays put and only its $/acre follows the rate.
 function ratePatch(item: LocalItem, value: string): Partial<LocalItem> {
