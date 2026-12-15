@@ -359,7 +359,7 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
     mockRpc.mockImplementation(() => Promise.resolve({ data: null, error: { message: 'IDEMPOTENCY_ARGUMENT_MISMATCH: key k was already used for different allocate_payment arguments' } }));
     await fillPayment('1234');
     fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Check Payment History, or ask an admin to');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Check Payment History, or ask an admin to check it');
     expect(mockToast).not.toHaveBeenCalled();
   });
 
@@ -991,7 +991,7 @@ describe('Record Payments: payment date and check number', () => {
     const [first, second] = rpcCalls().map(([, args]) => args);
     expect(second.p_idempotency_key).toBe(first.p_idempotency_key);
     expect([first.p_payment_date, second.p_payment_date]).toEqual([undefined, '2026-11-23']);
-    expect(await screen.findByRole('alert')).toHaveTextContent('Check Payment History, or ask an admin to');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Check Payment History, or ask an admin to check it');
     expect(screen.queryByText('Payment Applied Successfully')).not.toBeInTheDocument();
   });
 

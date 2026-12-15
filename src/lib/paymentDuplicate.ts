@@ -11,13 +11,13 @@ import { formatCents } from './money';
 // The retry key is kept on this refusal, so resending the first attempt's exact details redeems its
 // receipt (see useIdempotencyKey). Reloading the page starts a new key.
 export const PAYMENT_RETRY_REFUSED_MESSAGE =
-  'This attempt was not saved, but an earlier attempt at this payment may have saved. Check Payment History, or ask an admin to. '
+  'This attempt was not saved, but an earlier attempt at this payment may have saved. Check Payment History, or ask an admin to check it. '
   + 'If the payment is there, do not enter it again. If it is not, enter it again. Either way, reload this page first';
 
 function plainDuplicateMessage(outcome: DuplicateOutcome, closed = false) {
   const start = closed ? 'The payment you closed was not saved. That customer' : 'This attempt was not saved. This customer';
   return start + ' already has a receipt with this ' + (outcome.nonCheck ? 'reference' : 'check') + ' number and amount. '
-    + 'Check Payment History first, or ask an admin to';
+    + 'Check Payment History first, or ask an admin to check it';
 }
 
 export interface DuplicateMatch {
@@ -124,7 +124,7 @@ export function duplicateCheckMessage(outcome: DuplicateOutcome, typedNumber?: s
   });
   const more = refusal.matchCount > refusal.matches.length ? ` And ${refusal.matchCount - refusal.matches.length} more.` : '';
   return `${typed}This customer already has ${refusal.matchCount === 1 ? 'a receipt' : `${refusal.matchCount} receipts`} with this ${number} and amount: `
-    + `${lines.join(' ')}${more} Check Payment History first, or ask an admin to. Record it again only if this is a different ${payment}.`;
+    + `${lines.join(' ')}${more} Check Payment History first, or ask an admin to check it. Record it again only if this is a different ${payment}.`;
 }
 
 /**
