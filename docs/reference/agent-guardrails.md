@@ -127,6 +127,25 @@
 > live ledger; without one it judges this checkout's `applied-migrations.json` and, with no snapshot, says it skipped.
 > The apply gate remains the authority (PR #1586 spent a full review on a stamp the apply then refused).
 >
+> **Superseded runs (2026-12-14, v0.5.0).** A migration already on staging whose own live-apply review fails cannot be
+> edited or removed (CI refuses both), so a newer fix-forward repairs it. `node scripts/write-apply-proofs.mjs
+> --superseded-batch <first> <last> --original <name> [...]` reviews every migration file stamped from `<first>` to
+> `<last>` as ONE ordered sequence (each file read once; the packet holds those bytes), with both charters told that a
+> problem in an original counts as removed only if a later member removes it completely and nothing ran through it
+> meanwhile. On a strict CLEAN it writes one `superseded-batch-proof-<first>--<last>.json` (format
+> `crx-superseded-batch/v1`: ordered manifest of names and sha256, the originals, a `manifestHash`, both reviewers and
+> the Sol model). Its name is outside the `migration-review-*` / `codex-review-mig-*` scan, so the MCP hook, a one-file
+> apply and any older copy of the gate never read it. `evaluateMigrationApply` reads it only with a `batch` context, only
+> for a listed original with no ordinary proof, under 24 hours old, and only when the batch holds the whole manifest
+> contiguously with the same bytes; every other member needs its own ordinary proofs, and a member needing Mason's
+> approval or a live prerequisite refuses the batch. `node scripts/apply-migration-file.mjs --batch <file> ... [--confirm]`
+> runs every member through the full gate (earlier members count as applied for ordering and pending only), requires all
+> to pass on one PR and head, re-checks live ordering per member, then sends ONE transaction (`batchTransactionSql`):
+> a `SHARE ROW EXCLUSIVE` lock on the ledger, an in-transaction refusal if any member is already recorded or the ledger
+> reached the first member's stamp, then each member and its ledger row. An unanswered request is reported as an
+> unknown outcome; a retry is refused inside the transaction if anything landed. Procedure: `ship.md` › Release-day
+> applies.
+>
 > **Post-apply carry (Mason, 2026-11-04).** The records committed after a live migration apply no longer void the Sol
 > review. `node scripts/write-codex-push-proof.mjs --carry-post-apply` mints a carried proof (`carry.mode`
 > `post_apply`, same `base_sha` as the source) only when HEAD is ONE ordinary commit on top of a

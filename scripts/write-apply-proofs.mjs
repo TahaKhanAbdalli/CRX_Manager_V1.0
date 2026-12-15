@@ -48,15 +48,22 @@ import {
   buildReviewerCharterPrompt,
   carryRestampedApplyProofs,
   normalizeMigrationSql,
+  parseSupersededBatchArgs,
   safeProofName,
   snapshotMigrationSql,
+  supersededBatchMembers,
 } from './write-apply-proofs-lib.mjs';
 import {
   checkLiveMigrationOrdering,
   checkMigrationOrdering,
   ledgerRowsToNames,
 } from '../.claude/hooks/migration-ordering-lib.mjs';
-import { CRX_PRODUCTION_REF } from '../.claude/hooks/migration-apply-lib.mjs';
+import {
+  CRX_PRODUCTION_REF,
+  SUPERSEDED_BATCH_FORMAT,
+  supersededBatchHash,
+  supersededBatchProofFile,
+} from '../.claude/hooks/migration-apply-lib.mjs';
 import { readCredentialToken } from './lib/supabase-credential.mjs';
 import { withRestampHint } from './lib/migration-restamp-hint.mjs';
 
@@ -105,7 +112,31 @@ if (rawArgs.includes('--codex-verdict')) {
 // subagent reviewers still run per /migration-review (their findings drive the
 // fix loop); this machine verdict is what makes the stamped JSON evidence rather
 // than assertion. `--codex` is accepted as a no-op for backward compatibility.
-const names = rawArgs.filter((a) => a !== '--codex');
+// `--superseded-batch <first> <last> --original <name> [--original <name> ...]`
+// (ship.md › Release-day applies): a migration already on staging that fails its
+// live review cannot be edited, so a newer fix-forward repairs it. This reviews
+// EVERY migration file stamped from <first> to <last>, as one ordered sequence run
+// in one transaction, and writes ONE superseded-batch proof bound to that exact
+// manifest. The apply gate reads it only on `apply-migration-file.mjs --batch`,
+// only for the named originals, and only when the batch holds that whole run with
+// those bytes. Every non-original member still needs its own ordinary run.
+let batchRun = null;
+if (rawArgs[0] === '--superseded-batch') {
+  const parsed = parseSupersededBatchArgs(rawArgs.slice(1));
+  if (parsed.problem) {
+    console.error(`--superseded-batch refused: ${parsed.problem}. No proof written.\nusage: node scripts/write-apply-proofs.mjs --superseded-batch <first> <last> --original <name> [--original <name> ...]`);
+    process.exit(1);
+  }
+  const migrationsDir = path.join(process.cwd(), 'supabase', 'migrations');
+  const run = supersededBatchMembers({ migrationsDir, ...parsed });
+  if (run.problem) {
+    console.error(`--superseded-batch refused: ${run.problem}. No proof written.`);
+    process.exit(1);
+  }
+  batchRun = { ...parsed, members: run.members };
+}
+
+const names = batchRun ? [batchRun.first] : rawArgs.filter((a) => a !== '--codex');
 if (names.length === 0) {
   console.error('usage: node scripts/write-apply-proofs.mjs <migName> [<migName> ...]   (runs a trusted Codex review per migration; no flags)');
   process.exit(1);
@@ -169,8 +200,9 @@ function runCodexCharter(codexBin, reviewerName, migRelPath, migrationSql, query
     migRelPath,
     migrationSql,
     queryHash,
+    batchRun,
   );
-  console.log(`Running trusted Codex as "${reviewerName}" on ${migRelPath} (this can take a few minutes)...`);
+  console.log(`Running trusted Codex as "${reviewerName}" on ${batchRun ? `the superseded run ${batchRun.first} … ${batchRun.last} (${batchRun.members.length} files)` : migRelPath} (this can take a few minutes)...`);
   // `--disable hooks`: the repo's own Stop hook (stop-wrap.mjs) blocks whenever the
   // working tree has unacknowledged dirty files, which a READ-ONLY reviewer child can
   // never resolve. When it blocks, Codex is forced to keep talking past its verdict —
@@ -227,6 +259,8 @@ function runCodexCharter(codexBin, reviewerName, migRelPath, migrationSql, query
 for (const name of names) {
   const safe = safeProofName(name);
   const { reviewerFile, codexFile } = clearApplyProofs(stateDir, safe);
+  const batchProofFile = batchRun && path.join(stateDir, supersededBatchProofFile(batchRun.first, batchRun.last));
+  if (batchProofFile) rmSync(batchProofFile, { force: true });
   // A failed re-review must never leave an older still-fresh proof usable.
   // Clear both proof halves before any fallible lookup, packet build, or child run.
   const migFile = path.join(process.cwd(), 'supabase', 'migrations', `${name}.sql`);
@@ -268,6 +302,8 @@ for (const name of names) {
       migRelPath,
       migrationSql,
       queryHash,
+      // Every member of a superseded run is reviewed from its one snapshot.
+      extraSnapshots: batchRun ? batchRun.members.map((m) => ({ relPath: m.relPath, sql: m.sql })) : [],
     });
     for (const reviewerName of REQUIRED_REVIEWERS) {
       const { verdict, refusal, error } = runCodexCharter(
@@ -302,6 +338,31 @@ for (const name of names) {
   if (hashAfter !== queryHash) {
     console.error(`${name}.sql changed while the reviews were running — the verdicts no longer describe this content. NO proofs minted; re-run on the final file.`);
     exitCode = 1;
+    continue;
+  }
+  if (batchRun) {
+    // The run on disk must still be exactly what was reviewed: same files, same bytes.
+    const again = supersededBatchMembers({ migrationsDir: path.join(process.cwd(), 'supabase', 'migrations'), ...batchRun });
+    const same = !again.problem && again.members.length === batchRun.members.length
+      && again.members.every((m, k) => m.name === batchRun.members[k].name && m.sha256 === batchRun.members[k].sha256);
+    if (!same || batchRun.members[0].sha256 !== queryHash) {
+      console.error(`The run ${batchRun.first} … ${batchRun.last} changed on disk while the reviews were running. NO proof minted; re-run.`);
+      exitCode = 1;
+      continue;
+    }
+    const manifest = batchRun.members.map(({ name: n, sha256 }) => ({ name: n, sha256 }));
+    writeFileSync(batchProofFile, JSON.stringify({
+      format: SUPERSEDED_BATCH_FORMAT,
+      manifest,
+      originals: batchRun.originals,
+      manifestHash: supersededBatchHash({ manifest, originals: batchRun.originals }),
+      reviewers: REQUIRED_REVIEWERS,
+      reviewerEvidence: 'each reviewer charter executed on the whole ordered run by the trusted Codex CLI with a terminal machine verdict; see codex-review-mig-*-capture.txt',
+      findings: 'clean',
+      sol: { verdict: 'clean', model: CODEX_REVIEW_MODEL, reasoning_effort: CODEX_REVIEW_EFFORT },
+      timestamp: new Date().toISOString(),
+    }, null, 2), { encoding: 'utf8' });
+    console.log(`wrote ${batchProofFile}\nIt covers the originals ${batchRun.originals.join(', ')} ONLY inside one --batch apply holding this whole run. Every other member still needs its own: node scripts/write-apply-proofs.mjs <name>`);
     continue;
   }
 

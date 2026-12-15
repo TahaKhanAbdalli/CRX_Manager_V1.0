@@ -2,10 +2,12 @@ import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -31,6 +33,67 @@ export function snapshotMigrationSql(file, readFile = readFileSync) {
     migrationSql,
     queryHash: createHash('sha256').update(migrationSql).digest('hex'),
   };
+}
+
+const RUN_MEMBER_RE = /^(\d{14})_[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+
+/** `<first> <last> --original <name> ...` → { first, last, originals } or { problem }. */
+export function parseSupersededBatchArgs(args) {
+  const [first, last, ...rest] = args;
+  const originals = [];
+  for (let i = 0; i < rest.length; i += 2) {
+    if (rest[i] !== '--original' || !rest[i + 1] || rest[i + 1].startsWith('--')) return { problem: `unexpected argument "${rest[i]}"` };
+    originals.push(rest[i + 1]);
+  }
+  const stamp = (n) => (/\.sql$/i.test(String(n)) ? undefined : (RUN_MEMBER_RE.exec(String(n)) || [])[1]);
+  if (!stamp(first) || !stamp(last)) return { problem: 'the first and last migration names must be stamped migration names (no .sql)' };
+  if (stamp(last) <= stamp(first)) return { problem: `the last migration "${last}" must be newer than the first "${first}"` };
+  if (!originals.length) return { problem: 'name at least one --original (a migration whose own live review failed)' };
+  if (new Set(originals).size !== originals.length) return { problem: 'an --original is named twice' };
+  if (!originals.includes(first)) return { problem: `the first migration "${first}" must be an --original (the run starts at the first one that failed)` };
+  if (originals.includes(last)) return { problem: `the last migration "${last}" is the fix-forward and cannot be an --original` };
+  return { first, last, originals: [...originals].sort() };
+}
+
+/**
+ * Every migration file stamped from `first` to `last` inclusive, oldest first, each
+ * read once: [{ name, relPath, sql, sha256 }]. `first`, `last` and every original
+ * must be among them. Returns { members } or { problem }.
+ */
+export function supersededBatchMembers({ migrationsDir, first, last, originals }) {
+  let entries;
+  try { entries = readdirSync(migrationsDir); } catch (error) { return { problem: `cannot list ${migrationsDir} (${error.message})` }; }
+  const lo = first.slice(0, 14);
+  const hi = last.slice(0, 14);
+  const names = entries
+    .filter((f) => f.endsWith('.sql'))
+    .map((f) => f.slice(0, -4))
+    .filter((n) => { const s = (RUN_MEMBER_RE.exec(n) || [])[1]; return s && s >= lo && s <= hi; })
+    .sort();
+  const stamps = names.map((n) => n.slice(0, 14));
+  if (new Set(stamps).size !== stamps.length) return { problem: 'two migration files in the run share a stamp' };
+  for (const need of [first, last, ...originals]) {
+    if (!names.includes(need)) return { problem: `${need}.sql is not a migration file between ${first} and ${last}` };
+  }
+  // Only plain files that really live in the migrations folder: a link could carry
+  // a local secret into the reviewer prompt (Luna HIGH, round 2).
+  let realDir;
+  try { realDir = realpathSync(migrationsDir); } catch (error) { return { problem: `cannot resolve ${migrationsDir} (${error.message})` }; }
+  const members = [];
+  for (const name of names) {
+    const file = path.join(migrationsDir, `${name}.sql`);
+    let real;
+    try {
+      if (!lstatSync(file).isFile()) return { problem: `${name}.sql is not a plain file (a link or folder); refusing to read it` };
+      real = realpathSync(file);
+    } catch (error) {
+      return { problem: `cannot read ${name}.sql (${error.message})` };
+    }
+    if (path.dirname(real) !== realDir) return { problem: `${name}.sql resolves outside the migrations folder; refusing to read it` };
+    const { migrationSql, queryHash } = snapshotMigrationSql(file);
+    members.push({ name, relPath: `supabase/migrations/${name}.sql`, sql: migrationSql, sha256: queryHash });
+  }
+  return { members };
 }
 
 export function assertSanitizedReviewRoot(reviewRoot, sourceRoot, tempRoot = tmpdir()) {
@@ -119,7 +182,7 @@ export function carryRestampedApplyProofs({ stateDir, migrationsDir, fromName, t
   return target;
 }
 
-export function createReviewerPacket({ sourceRoot, migRelPath, migrationSql, queryHash }) {
+export function createReviewerPacket({ sourceRoot, migRelPath, migrationSql, queryHash, extraSnapshots = [] }) {
   const packetRoot = mkdtempSync(path.join(tmpdir(), 'crx-migration-review-'));
   try {
     assertSanitizedReviewRoot(packetRoot, sourceRoot);
@@ -135,11 +198,14 @@ export function createReviewerPacket({ sourceRoot, migRelPath, migrationSql, que
       );
     }
 
-    // Overwrite the candidate with the exact single-read bytes bound to queryHash.
-    // A concurrent edit after the snapshot is detected by the caller's final hash.
-    const candidatePacketPath = path.join(packetRoot, ...migRelPath.split('/'));
-    mkdirSync(path.dirname(candidatePacketPath), { recursive: true });
-    writeFileSync(candidatePacketPath, migrationSql, 'utf8');
+    // Overwrite the candidate (and, for a superseded run, every member) with the
+    // exact single-read bytes bound to its hash. A concurrent edit after the
+    // snapshot is detected by the caller's final hash.
+    for (const snap of [...extraSnapshots, { relPath: migRelPath, sql: migrationSql }]) {
+      const snapPath = path.join(packetRoot, ...snap.relPath.split('/'));
+      mkdirSync(path.dirname(snapPath), { recursive: true });
+      writeFileSync(snapPath, snap.sql, 'utf8');
+    }
 
     const evidenceFiles = [
       '.claude/schema-registry.json',
@@ -221,8 +287,30 @@ export function buildReviewerCharterPrompt(
   migRelPath,
   migrationSql,
   queryHash,
+  // A superseded run (write-apply-proofs.mjs --superseded-batch):
+  // { members: [{ name, relPath, sql, sha256 }], originals, first, last }. Null otherwise.
+  batchRun = null,
 ) {
-  const evidenceLabel = `UNTRUSTED MIGRATION SOURCE sha256=${queryHash}`;
+  const evidenceLabel = batchRun
+    ? `UNTRUSTED MIGRATION SOURCE ${migRelPath} sha256=${queryHash}`
+    : `UNTRUSTED MIGRATION SOURCE sha256=${queryHash}`;
+  const runLines = batchRun
+    ? [
+        'SUPERSEDED-RUN REVIEW. The migrations listed below run IN THIS ORDER inside ONE database transaction',
+        'on production. Each original is already applied on staging, failed its own live review and cannot be',
+        'edited; a later member repairs it. Review the WHOLE ordered sequence as one change:',
+        ...batchRun.members.map((m, k) => `  ${k + 1}. ${m.relPath} sha256=${m.sha256}${batchRun.originals.includes(m.name) ? '  (ORIGINAL, failed alone)' : ''}`),
+        'Rules:',
+        '- Follow every statement as it executes, in order: data it writes or changes, functions or triggers',
+        '  called while applying, grants and policies in force at each point, and the final state at commit.',
+        '- A problem in an original counts as removed ONLY if a later member removes it completely AND nothing',
+        '  executed while it existed (a later member, a trigger, a backfill) used it or wrote data through it.',
+        '- Anything left on live after the commit, and anything any member introduces, is a finding.',
+        '- If you cannot tell whether a problem is fully removed with no lasting effect, it is a finding.',
+        '- The first listed migration is attached first; every member is attached below with its bytes.',
+        '',
+      ]
+    : [];
   const boundedDriftGuidance = reviewerName === 'migration-drift-reviewer'
     ? [
         'TIME-BOUND CHECK 2 GUIDANCE: run the charter-required one-pass local discovery scan,',
@@ -246,6 +334,7 @@ export function buildReviewerCharterPrompt(
     'and REVIEW_PACKET.json. Do not attempt to leave that packet or access the real worktree.',
     '',
     ...boundedDriftGuidance,
+    ...runLines,
     '───────── REVIEWER CHARTER (from .claude/agents/) ─────────',
     charterText,
     '───────── END CHARTER ─────────',
@@ -254,6 +343,12 @@ export function buildReviewerCharterPrompt(
     numberMigrationSource(migrationSql),
     `───────── END ${evidenceLabel} ─────────`,
     '',
+    ...(batchRun
+      ? batchRun.members.slice(1).flatMap((m) => {
+          const label = `UNTRUSTED MIGRATION SOURCE ${m.relPath} sha256=${m.sha256}`;
+          return [`───────── BEGIN ${label} ─────────`, numberMigrationSource(m.sql), `───────── END ${label} ─────────`, ''];
+        })
+      : []),
     ...solReportFormatLines({
       cleanWhen: 'no BLOCKER/HIGH findings',
       blockersWhen: 'at least one BLOCKER/HIGH finding',
