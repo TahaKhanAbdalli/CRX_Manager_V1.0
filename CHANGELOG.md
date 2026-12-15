@@ -5,6 +5,7 @@ Releases of CRX Manager, newest first.
 ## v0.5.0 (2026-12-15)
 
 #### 🐛 Bug Fixes
+* stale $0/acre on draft PDFs; import keeps price units honest (v0.5.0 release Sol HIGHs) (#3996)
 * description edits queue instead of cancelling each other (#3778)
 * replace emoji and symbol icons with Lucide icons (#3822)
 * a quote expires at the end of its own season (#3850)
@@ -20,6 +21,8 @@ Releases of CRX Manager, newest first.
 * quote PR 6 #3799 merged into staging and checked there (#3820)
 
 #### 🧩 Other
+* Replace final staging Opus review with two blind Codex reviews (#3985)
+* Payments need a known method; blank non-finite quote per-acre values (v0.5.0 apply review H1, H2) (#3991)
 * Release process: safe path for a staged migration that failed its live review (superseded-batch apply) (#3976)
 * duplicate warning matches checks to checks and ACH/wire by reference; Record Anyway bound to the save (#3772 apply review) (#3980)
 * Quote Builder: a NaN or Infinity rate leaves $/acre blank (#3943 apply review) (#3972)
