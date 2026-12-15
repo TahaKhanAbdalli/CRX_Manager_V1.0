@@ -9,6 +9,10 @@
  *              it, the tier line takes $12 and the manual $15 survives, in the sent version and the converted order.
  *              A re-send of a sent quote after another catalog change is not refused (the price lock holds); a
  *              rollover draft (priced at today's tier price) sends.
+ *   Sol HIGH   a rolled-over Firm draft (588.77 gal on 58.88 rounded acres) whose old booking was drawn down to 538.77
+ *              left: the stale-price refusal asks for a save, the save stores 588.80 gal, and the retry is refused by
+ *              B7 (ROLLOVER_SOURCE_CHANGED, any Firm quantity above what is left); lowered to 538.77 it sends. Before
+ *              the candidate (and after the rollback) the saved 588.80 gal sends.
  *   fixture 2  a template draft with a rate but no acres is refused at send; a rate with no unit makes no draft
  *              (an existing guard), and a legacy no-unit line is refused at send; a valid one (rate, unit, acres)
  *              sends; a units line with no quantity is refused.
@@ -110,6 +114,7 @@ function save(q, edit = (l) => l) {
         'commission_split', commission_split, 'customer_id', customer_id, 'is_planned', is_planned,
         'valid_days', valid_days, 'row_version_expected', row_version, 'section_ids_v1', true),
       'sections', COALESCE((SELECT jsonb_agg(jsonb_build_object('id', s.id, 'section_name', s.section_name, 'sort_order', s.sort_order,
+          'confidence', s.confidence, 'needed_by_date', s.needed_by_date,
           'items', COALESCE((SELECT jsonb_agg(jsonb_build_object('id', i.id, 'product_id', i.product_id, 'sort_order', i.sort_order,
               'calc_mode', i.calc_mode, 'price_per_unit', i.price_per_unit, 'price_override', i.price_override,
               'actual_rate', i.actual_rate, 'rate_unit', i.rate_unit, 'acres', i.acres,
@@ -154,6 +159,34 @@ function story(phase) {
   const rolledFlag = rolloverFlag(rolled);
   out.rollover = `${lastLine(send(rolled))} | ${versions(rolled)}`;
   out.rolledAfterSend = rolloverFlag(rolled);
+
+  // Sol HIGH (KI-193): 1,000 gal Firm at 10 gal/ac, 411.23 drawn, rolled over (588.77 gal on 58.88 ac), 50 more drawn
+  // (538.77 left), catalog price moved. The stale-price refusal asks for a save; the save works the line out again
+  // from the rounded acres (588.80 gal). The retry must not reserve more than the old booking has left (B7).
+  const G = product(`${phase} rollover rate line`, 10);
+  const booking = must(rpc(REP, `public.save_quote(NULL, ${lit({ quote_number: `QK193-${RUN}-${phase}-b7`, status: 'draft', tier: 1,
+    commission_split: { splits: [] }, customer_id: farm(`${phase}-b7`), is_planned: true, section_ids_v1: true })},
+    ${lit([{ section_name: 'F', sort_order: 0, confidence: 'firm', needed_by_date: '2027-03-15',
+      items: [{ product_id: G, sort_order: 0, calc_mode: 'rate_acres', actual_rate: 10, rate_unit: 'Gal', acres: 100, unit_size: 'gal' }] }])},
+    '${REP}', '${key('b7')}')`), 'b7 booking').quote_id;
+  must(send(booking), 'b7 booking send');
+  const drawB7 = (n) => psql(`INSERT INTO public.quote_product_draws (quote_id, product_id, quantity_drawn) VALUES ('${booking}', '${G}', ${n})
+    ON CONFLICT (quote_id, product_id) DO UPDATE SET quantity_drawn = quote_product_draws.quantity_drawn + ${n};`);
+  drawB7(411.23);
+  const r7 = must(rpc(REP, `public.rollover_quote_to_season('${booking}', 2028, '${REP}', '${key('roll')}')`), 'b7 rollover').quote_id;
+  const firmLine = () => scalar(`SELECT trim_scale(total_units_needed) || ' gal on ' || trim_scale(acres) || ' ac' FROM public.quote_items WHERE quote_id = '${r7}';`);
+  assert.equal(firmLine(), '588.77 gal on 58.88 ac', 'the rollover copies 588.77 gal on rounded acres');
+  drawB7(50);
+  setTier1(G, 11);
+  out.b7First = lastLine(send(r7));
+  must(save(r7), 'b7 save');
+  out.b7Saved = firmLine();
+  out.b7Retry = `${lastLine(send(r7))} | ${versions(r7)}`;
+  if (versions(r7) === '0') {
+    // Lowered to what is left, it sends.
+    must(save(r7, (l) => ({ ...l, calc_mode: 'units_direct', total_units_needed: 538.77 })), 'b7 lower');
+    out.b7Lowered = `${lastLine(send(r7))} | ${versions(r7)}`;
+  }
 
   // A sent quote keeps its prices: a re-send after a catalog change is not this check's business.
   const q2 = newQuote(`${phase}-resend`, farm(`${phase}-resend`),
@@ -225,6 +258,12 @@ function assertFixed(after) {
   assert.match(after.noQty, /QUOTE_FIRST_SEND_NOT_READY: .* has no units needed set\. Nothing was sent\. \| 0$/);
   assert.equal(after.valid, 'sent | 1', 'a valid template draft sends');
   assert.equal(after.flags, 't f f f', 'quote_is_rollover_draft: a rollover draft yes; a template draft, a plain draft and a sent rollover no (D1)');
+  assert.match(after.b7First, /QUOTE_FIRST_SEND_NOT_READY: .* is at \$10\.00, not today's tier 1 price of \$11\.00\. Save the quote/,
+    'Sol HIGH: the unsaved rolled-over draft is refused for its old price');
+  assert.equal(after.b7Saved, '588.8 gal on 58.88 ac', 'Sol HIGH premise: the save works the copy out again as 588.80 gal');
+  assert.match(after.b7Retry, /ROLLOVER_SOURCE_CHANGED: Check .*: last season's booking now has 538\.77 Gal Firm left .* but this booking holds 588\.8 \(it copied 588\.77\)\. Lower its Firm quantity to 538\.77 or less, then send\. \| 0$/,
+    'Sol HIGH: the saved 588.80 gal is refused, not reserved past the 538.77 left');
+  assert.equal(after.b7Lowered, 'sent | 1', 'lowered to what is left, it sends');
   for (const k of ['unsaved', 'noAcres', 'noUnit', 'unknownUnit', 'noQty']) assert.match(after[k], NOT_READY);
 }
 function assertBug(before) {
@@ -239,6 +278,9 @@ function assertBug(before) {
   assert.equal(before.rollover, 'sent | 1');
   assert.equal(before.jobLine, '[10] sent | 1');
   assert.equal(before.flags, 'none none none none');
+  assert.match(before.b7First, /ROLLOVER_SOURCE_CHANGED/, 'staging B7 refuses the untouched copy');
+  assert.equal(before.b7Saved, '588.8 gal on 58.88 ac');
+  assert.equal(before.b7Retry, 'sent | 1', 'the bug (Sol HIGH): once saved as 588.80 gal it sends past the 538.77 left');
 }
 
 let applied = false;

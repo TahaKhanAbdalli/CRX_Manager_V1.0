@@ -551,6 +551,11 @@ async function pickCustomerThenReleaseField(held: ReturnType<typeof holdFieldRea
   });
 }
 
+
+/** save_quote's item_ids for a one-line save: the sent line's client key -> the stored line id. */
+const lineIds = (args: unknown, id: string) => Object.fromEntries(((args as { p_sections?: Array<{ items: Array<{ client_key: string }> }> })
+  ?.p_sections ?? []).flatMap((sec) => sec.items).map((item) => [item.client_key, id]));
+
 describe('QuoteBuilder', () => {
   const NOTES_PLACEHOLDER = 'Notes visible at the top of the quote...';
   const openMoreMenu = async () => {
@@ -2848,8 +2853,9 @@ describe('QuoteBuilder', () => {
       const fixture = makeQuoteFixture(status, 7);
       const section = { ...fixture.section, ...sectionOverrides };
       mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [section] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
-      mockRpc.mockImplementation((name: string) => Promise.resolve(name === 'save_quote'
-        ? { data: { status: 'saved', quote_id: fixture.quote.id, row_version: 8, item_ids: {}, section_ids: {} }, error: null }
+      // The save answers its one line's id, as save_quote does: a pre-send save stops on a line it did not answer.
+      mockRpc.mockImplementation((name: string, args?: unknown) => Promise.resolve(name === 'save_quote'
+        ? { data: { status: 'saved', quote_id: fixture.quote.id, row_version: 8, item_ids: lineIds(args, fixture.item.id), section_ids: {} }, error: null }
         : { data: { version_number: 1, row_version: 9 }, error: null }));
       renderQuoteBuilder(fixture.quote.id);
       return fixture;
@@ -3166,8 +3172,8 @@ describe('QuoteBuilder', () => {
       const fixture = makeQuoteFixture('draft', 7);
       mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [fixture.section] : table === 'quote_items' ? [fixture.item] : table === 'customers' ? [{ id: 'customer-1', farm_name: 'Farm', email: 'grower@example.com', assigned_tier: 1, is_active: true }] : table === 'products' ? [fixture.product] : [], error: null }));
       // The email's version freeze never answers, so the send stays in flight. A never-sent draft is saved first (KI-193).
-      mockRpc.mockImplementation((name: string) => (name === 'create_quote_version' ? new Promise(() => {})
-        : Promise.resolve(name === 'save_quote' ? { data: { status: 'saved', quote_id: fixture.quote.id, row_version: 8, item_ids: {} }, error: null }
+      mockRpc.mockImplementation((name: string, args?: unknown) => (name === 'create_quote_version' ? new Promise(() => {})
+        : Promise.resolve(name === 'save_quote' ? { data: { status: 'saved', quote_id: fixture.quote.id, row_version: 8, item_ids: lineIds(args, fixture.item.id) }, error: null }
           : name === 'quote_is_rollover_draft' ? { data: false, error: null } : { data: null, error: null })));
       renderQuoteBuilder(fixture.quote.id);
       fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
@@ -5281,9 +5287,9 @@ describe('QuoteBuilder', () => {
                 : [],
       error: null,
     }));
-    mockRpc.mockImplementation((name: string) => Promise.resolve(
+    mockRpc.mockImplementation((name: string, args?: unknown) => Promise.resolve(
       name === 'save_quote'
-        ? { data: { quote_id: quote.id, row_version: 8, item_ids: {} }, error: null }
+        ? { data: { quote_id: quote.id, row_version: 8, item_ids: lineIds(args, item.id) }, error: null }
         : name === 'create_quote_version'
           ? { data: { version_number: 1, status: 'created', row_version: 9 }, error: null }
           : name === 'convert_quote_to_order'
@@ -8360,8 +8366,9 @@ describe('QuoteBuilder', () => {
     });
 
     // Claude review (15 Dec): with the helper missing (rollback, or screen live before the migration), sending still works.
-    it('D1: a missing rollover helper is read as "not rolled over": saved first, then sent', async () => {
-      serveDraft({ price_per_unit: 10, total_price: 20 }, { todayPrice: 10 });
+    // KI-193 review MED: a rolled-over draft must never be saved for want of the answer, so the old Email runs (no save).
+    it('D1: a missing rollover helper keeps the old Email: no pre-send save, then sent', async () => {
+      serveDraft({ ...RATE_LINE, actual_rate: 3, rate_unit: 'gal', acres: 0.67, total_units_needed: 2, total_price: 20 });
       await screen.findByRole('button', { name: 'Preview & send' });
       const served = mockRpc.getMockImplementation()!;
       mockRpc.mockImplementation((name: string, args?: unknown) => (name === 'quote_is_rollover_draft'
@@ -8369,8 +8376,46 @@ describe('QuoteBuilder', () => {
         : served(name, args)));
       await emailIt();
       await waitFor(() => expect(mockSendEmail).toHaveBeenCalledTimes(1));
-      expect(rpcNames().indexOf('save_quote')).toBeGreaterThan(-1);
-      expect(rpcNames().indexOf('save_quote')).toBeLessThan(rpcNames().indexOf('create_quote_version'));
+      expect(rpcNames()).not.toContain('save_quote');
+      expect(rpcNames()).toContain('create_quote_version');
+    });
+
+    it('KI-193 review: a stored quantity that differs only past the cent (1.004 vs 1.00) still stops the send', async () => {
+      const fixture = serveDraft({ calc_mode: 'units_direct', total_units_needed: 1.004, price_per_unit: 10, total_price: 10.04 });
+      await screen.findByRole('button', { name: 'Preview & send' });
+      const loaded = mockFrom.getMockImplementation()!;
+      mockFrom.mockImplementation((table: string) => (table === 'quote_items'
+        ? buildChain({ data: [{ ...fixture.item, id: 'item-1', total_units_needed: '1.00', total_price: '10.04' }], error: null })
+        : loaded(table)));
+      await emailIt();
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('stored with a different quantity or total than this page shows')));
+      expect(rpcNames()).not.toContain('create_quote_version');
+      expect(mockSendEmail).not.toHaveBeenCalled();
+    });
+
+    it('KI-193 review: a save reply missing a sent line stops the send', async () => {
+      serveDraft({ price_per_unit: 10, total_price: 20 }, { todayPrice: 10 });
+      await screen.findByRole('button', { name: 'Preview & send' });
+      const served = mockRpc.getMockImplementation()!;
+      mockRpc.mockImplementation((name: string, args?: unknown) => (name === 'save_quote'
+        ? served(name, args).then((r: { data: Record<string, unknown> }) => ({ ...r, data: { ...r.data, item_ids: {}, item_prices: {} } }))
+        : served(name, args)));
+      await emailIt();
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('stored with a different quantity or total than this page shows')));
+      expect(rpcNames()).not.toContain('create_quote_version');
+    });
+
+    it('KI-193 review: Email stays off while Mark as presented is still saving', async () => {
+      serveDraft({ price_per_unit: 10, total_price: 20 }, { todayPrice: 10 });
+      await screen.findByRole('button', { name: 'Preview & send' });
+      const served = mockRpc.getMockImplementation()!;
+      mockRpc.mockImplementation((name: string, args?: unknown) => (name === 'save_quote' ? new Promise(() => {}) : served(name, args)));
+      fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+      const preview = await screen.findByRole('dialog', { name: 'Preview and send' });
+      await waitFor(() => expect(within(preview).getByRole('button', { name: 'Email to grower' })).toBeEnabled());
+      fireEvent.click(within(preview).getByRole('button', { name: 'Mark as presented' }));
+      await waitFor(() => expect(rpcNames()).toContain('save_quote'));
+      expect(within(preview).getByRole('button', { name: 'Email to grower' })).toBeDisabled();
     });
 
     it('fixture 2a: a template line with a rate but no acres is refused: no version, no email', async () => {

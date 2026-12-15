@@ -1308,7 +1308,9 @@ function QuoteBuilder() {
     () => JSON.stringify([customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned,
       // On a new quote any pick counts (even "No sales rep" over a blank default); on a saved one, picking the saved rep back is clean.
       quoteId ? (pick ? pickId : savedRepId) : (pick ? ['picked', pickId] : null)],
-    (key, value) => (key === 'rate_note' ? undefined : value)),
+    // A save writes "not reviewed" as false where it was unset: the same to the rep, so a save that changed
+    // nothing (the pre-send save, say) leaves the quote clean (KI-193 review).
+    (key, value) => (key === 'rate_note' || (key === 'confidence_reviewed' && value !== true) ? undefined : value)),
     [customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned, pick, pickId, savedRepId, quoteId],
   );
   const cleanSnapshotRef = useRef('');
@@ -3535,18 +3537,21 @@ function QuoteBuilder() {
       // later attempts wait for a reload, so the customer never gets a price they were not shown.
       // A line the screen shows as loaded (a rollover's copied quantity, say) can be stored differently: the save
       // works the quantity out again from rate x acres. Before a send, read the stored lines back and stop on any
-      // difference to the cent, so the grower never gets a quantity or total the version and order do not hold.
+      // difference, so the grower never gets a quantity or total the version and order do not hold. Every line sent
+      // must come back, compared as the exact decimal it is (1.004 is not 1.00), never as a rounded float.
       if (beforeSend && repricedLines === 0 && quoteIdAtSend) {
         const lineKeys = new Map([...savedLineIdsRef.current].map(([key, line]) => [line.id, key]));
         const { data: storedLines, error: storedErr } = lineKeys.size === 0 ? { data: [], error: null }
-          : await supabase.from('quote_items').select('id, total_units_needed, total_price').in('id', [...lineKeys.keys()]);
+          : await supabase.from('quote_items').select('id, total_units_needed::text, total_price::text').in('id', [...lineKeys.keys()]);
         if (editingSessionChanged()) return null;
-        const cents = (v: unknown) => Math.round(Number(v ?? 0) * 100);
-        const restated = storedErr || !Array.isArray(storedLines) || storedLines.length !== lineKeys.size
-          ? lineKeys.size
-          : (storedLines as Array<{ id: string; total_units_needed: number | null; total_price: number | null }>).filter((row) => {
+        // The decimal as written, trailing zeros dropped ('588.770' and 588.77 match; blank reads as 0).
+        const decimal = (v: unknown) => String(v ?? 0).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+        const restated = storedErr || !Array.isArray(storedLines) || lineKeys.size !== sentLineProducts.size
+          || storedLines.length !== lineKeys.size
+          ? Math.max(sentLineProducts.size, 1)
+          : (storedLines as Array<{ id: string; total_units_needed: unknown; total_price: unknown }>).filter((row) => {
               const sent = sentLineProducts.get(lineKeys.get(row.id) ?? '');
-              return !sent || cents(row.total_units_needed) !== cents(sent.units) || cents(row.total_price) !== cents(sent.total);
+              return !sent || decimal(row.total_units_needed) !== decimal(sent.units) || decimal(row.total_price) !== decimal(sent.total);
             }).length;
         if (restated > 0) {
           quoteVersionRecoveryRequiredRef.current = true;
@@ -4154,8 +4159,12 @@ function QuoteBuilder() {
     if (pdfWaitsForStaff()) return;
     if (!selectedCustomer?.email) { toast('error', 'This customer has no email address on file.'); return; }
     if (!profile) { toast('error', 'You must be signed in to send a quote.'); return; }
+    // Mark as presented runs its own save and freeze on this quote: one send at a time (KI-193 review).
+    if (markingPresented) return;
     const emailingFor = quoteId;
     if (emailingQuoteIdsRef.current.has(emailingFor)) return;
+    // This quote's version key, so a send confirmed after the rep opened another quote still retires it.
+    const retireVersionKey = resetCreateVersionIdempotencyKey;
     emailingQuoteIdsRef.current.add(emailingFor);
     setEmailingQuoteIds(new Set(emailingQuoteIdsRef.current));
     const emailLoad = quoteLoadSerialRef.current;
@@ -4177,10 +4186,11 @@ function QuoteBuilder() {
         // made, and the database's first-send check still checks it. Duplicates and template drafts are saved.
         const { data: rolledData, error: rolledErr } = await supabaseUntyped.rpc('quote_is_rollover_draft', { p_quote_id: quoteId });
         if (!emailMayContinue()) return;
-        // A missing helper (rolled back, or this screen live before its migration) reads as "not rolled over": save first.
+        // A missing helper (rolled back, or this screen live before its migration) keeps the old Email: no pre-send
+        // save, so a rolled-over draft is never saved here (its quantities worked out again) for want of the answer.
         const noHelper = isMissingLifecycleSignature(rolledErr, 'quote_is_rollover_draft');
         if (rolledErr && !noHelper) throw rolledErr;
-        if (noHelper || assertRpcResult<boolean>(rolledData, 'quote_is_rollover_draft') !== true) {
+        if (!noHelper && assertRpcResult<boolean>(rolledData, 'quote_is_rollover_draft') !== true) {
           if (!(await saveQuote(status, false, { beforeSend: true })) || !emailMayContinue()) return;
           // The save moved the quote to a new row version, so a freeze attempt held from an earlier failed send names
           // an old one: start a fresh attempt (Sol, KI-193). A freeze that did commit would have made this save fail.
@@ -4272,6 +4282,7 @@ function QuoteBuilder() {
       // succeeded — a failure before this point keeps the key so a retry replays the
       // same create_quote_version (returns 'duplicate') instead of snapshotting again.
       if (emailStillShown()) resetCreateVersionAttempt();
+      else retireVersionKey();
       if (result.deduplicated) {
         toast('info', 'This quote was already emailed (duplicate send skipped).');
       } else {
@@ -7599,7 +7610,7 @@ function QuoteBuilder() {
               icon={<Send className="w-4 h-4" />}
               onClick={() => withLevelReminder('Email', () => { void handleEmailToGrower(); })}
               loading={emailingGrower}
-              disabled={emailBlockedReason !== null}
+              disabled={emailBlockedReason !== null || markingPresented}
               aria-describedby={emailBlockedReason ? 'quote-email-blocked-reason' : undefined}
               className="h-11 w-full"
             >
@@ -7927,7 +7938,7 @@ function QuoteBuilder() {
         onClose={() => manualPriceCheck?.answer(false)}
         onConfirm={() => manualPriceCheck?.answer(true)}
         title="Check the prices set by hand"
-        message={`${manualPriceCheck?.lines.length === 1 ? '1 line keeps' : `${manualPriceCheck?.lines.length ?? 0} lines keep`} a price set by hand, not today's tier price: ${manualPriceCheck?.lines.join('; ') ?? ''}. A duplicated quote copies them. Keep them for this send?`}
+        message={`${manualPriceCheck?.lines.length === 1 ? '1 line keeps' : `${manualPriceCheck?.lines.length ?? 0} lines keep`} a price set by hand, shown beside the tier price on screen: ${manualPriceCheck?.lines.join('; ') ?? ''}. A duplicated quote copies them. Keep them for this send?`}
         confirmLabel="Keep them and send"
         cancelLabel="Let me check"
         variant="warning"
