@@ -19,6 +19,12 @@
       "description": "Migration 20270429020000 (Mason 2026-12-14): a payment with no, a blank or an unknown method is refused PAYMENT_METHOD_REQUIRED with no receipt or retry key, even when it matches an earlier payment; every listed method and a prepay check split still save. Terminal rollback.",
       "covers": ["_check_duplicate_receipt_20261213", "allocate_payment", "create_prepay_check_splits"]
     },
+    "release_apply_review_2": {
+      "chain": "smoke-release-apply-review-2.sql",
+      "area": ["billing", "security", "regression"],
+      "description": "Migration 20270429090000: the Record Anyway token is keyed by a server-only secret no API role can read (a token from another key is refused, the current one saves), the receipt lock triggers are in place, and non-finite or negative conversion factors are refused. Terminal rollback.",
+      "covers": ["_check_duplicate_receipt_20261213", "allocate_payment", "_lock_receipt_customer_20261215", "unit_conversions"]
+    },
     "check_duplicate_blend_ticket": {
       "chain": "smoke-blend-duplicate-access.sql",
       "area": ["regression", "security"],
