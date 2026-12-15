@@ -1,0 +1,298 @@
+#!/usr/bin/env node
+/**
+ * Real-schema proof for 20270430120000_quote_first_send_check (KI-193, #2182): the first send of a never-sent draft
+ * is checked in the database. Builds the production baseline plus every replayable migration before the candidate
+ * (Docker, no network), then runs the same story before the candidate, after it, after the rollback text
+ * (scripts/smoke/quote-first-send-check-reverse.sql) and after a re-apply:
+ *   fixture 1  a sent quote (a tier-priced line at $10, a manual $15 line) is duplicated after the tier price moved
+ *              to $12. Sending the copy unsaved is refused (no version, still a draft). Saved as the screen sends
+ *              it, the tier line takes $12 and the manual $15 survives, in the sent version and the converted order.
+ *              A re-send of a sent quote after another catalog change is not refused (the price lock holds); a
+ *              rollover draft (priced at today's tier price) sends.
+ *   fixture 2  a template draft with a rate but no acres is refused at send; a rate with no unit makes no draft
+ *              (an existing guard), and a legacy no-unit line is refused at send; a valid one (rate, unit, acres)
+ *              sends; a units line with no quantity is refused.
+ *   before (the bug)   the unsaved duplicate goes out at $10, into the version and the order; the bad lines send.
+ *   apply              refused in autocommit; a second apply refused.
+ *   rollback           the bug is back; a second rollback refused; re-apply.
+ *
+ * Run: node scripts/smoke/prove-first-send-check-real-schema.mjs   (needs Docker)
+ * Prints FIRST_SEND_CHECK_PROOF_PASS on success. CRX_PROVER_REUSE=1 with UNDO_PATHS_CONTAINER=<a kept container
+ * built without the candidate, users seeded> skips the build (and keeps the container; the proof leaves it rolled back).
+ * KI193_RED=1: skip the candidate and run the AFTER checks on the staging bodies (the red run: it must fail).
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+const REUSE = process.env.CRX_PROVER_REUSE === '1';
+const RED = process.env.KI193_RED === '1';
+process.env.UNDO_PATHS_CONTAINER ||= `crx-ki193-${process.pid}-${Date.now().toString(36)}`;
+const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, NAME, docker, ROOT, applyAsOneMessage } =
+  await import('./undo-paths/harness.mjs');
+
+const CANDIDATE = '20270430120000_quote_first_send_check.sql';
+const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
+const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'quote-first-send-check-reverse.sql');
+const { rep: REP, admin: ADMIN } = USERS;
+const RUN = Date.now().toString(36);
+const lit = (v) => `'${JSON.stringify(v).replaceAll("'", "''")}'::jsonb`;
+const as = (uid) => `BEGIN; ${claims(uid)} SET LOCAL ROLE authenticated;`;
+
+function applyText(name, text) {
+  const local = path.join(tmpdir(), `k193-${RUN}-${name}`);
+  writeFileSync(local, text);
+  docker(['cp', local, `${NAME}:/tmp/k193-${RUN}-${name}`]);
+  unlinkSync(local);
+  const r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+    ...(name.startsWith('auto') ? [] : ['-1']), '-f', `/tmp/k193-${RUN}-${name}`], { allowFailure: true });
+  return { status: r.status, output: `${r.stdout}\n${r.stderr}` };
+}
+const installed = () => scalar(`SELECT count(*) FROM pg_trigger WHERE tgname = 'a_quote_first_send_ready_20270430120000';`);
+
+function rpc(uid, call) {
+  const r = psql(`${as(uid)} SELECT ${call}; COMMIT;`, { allowFailure: true });
+  const row = r.stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('{')).at(-1);
+  return { ok: r.status === 0, out: `${r.stdout}\n${r.stderr}`, json: r.status === 0 && row ? JSON.parse(row) : null };
+}
+function must(res, what) { assert.ok(res.ok, `${what} failed:\n${res.out}`); return res.json; }
+const lastLine = (res) => (res.ok ? 'sent' : res.out.trim().split('\n').find((l) => l.startsWith('ERROR')) ?? res.out.trim().split('\n').at(-1));
+let keyN = 0;
+const key = (t) => `ki193-${RUN}-${t}-${(keyN += 1)}`;
+
+function product(tag, tier1) {
+  const id = randomUUID();
+  psql(`BEGIN; ALTER TABLE public.products DISABLE TRIGGER trigger_y_require_governed_product_pricing;
+    INSERT INTO public.products (id, product_name, unit_size, current_cost, tier1_price, inventory_unit, product_form)
+      VALUES ('${id}', '[KI193 ${RUN}] ${tag}', 'gal', 3.00, ${tier1}, 'Gal', 'liquid');
+    ALTER TABLE public.products ENABLE TRIGGER trigger_y_require_governed_product_pricing;
+    INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked, unit_size)
+      VALUES ('${id}', 'Main Warehouse', 1000, 0, 'Gal'); COMMIT;`);
+  return id;
+}
+/** Fixture switch, as postgres: the catalog review is not what this proof is about. */
+const setTier1 = (id, price) => psql(`BEGIN; ALTER TABLE public.products DISABLE TRIGGER trigger_y_require_governed_product_pricing;
+  UPDATE public.products SET tier1_price = ${price} WHERE id = '${id}';
+  ALTER TABLE public.products ENABLE TRIGGER trigger_y_require_governed_product_pricing; COMMIT;`);
+function farm(tag) {
+  const id = randomUUID();
+  psql(`INSERT INTO public.customers (id, farm_name, assigned_tier) VALUES ('${id}', '[KI193 ${RUN}] ${tag} Farm', 1);`);
+  return id;
+}
+const rowVersion = (q) => scalar(`SELECT row_version FROM public.quotes WHERE id = '${q}';`);
+const send = (q) => rpc(REP, `public.create_quote_version('${q}', '${REP}', 'emailed', '${key('send')}', ${rowVersion(q)})`);
+/** quote_is_rollover_draft as the rep (D1); 'none' before the candidate is installed. */
+function rolloverFlag(q) {
+  if (installed() !== '1') return 'none';
+  const r = psql(`${as(REP)} SELECT public.quote_is_rollover_draft('${q}'); COMMIT;`, { allowFailure: true });
+  return r.status === 0 ? r.stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l === 't' || l === 'f').at(-1) : `error ${r.stderr}`;
+}
+const versions = (q) => scalar(`SELECT count(*) FROM public.quote_versions WHERE quote_id = '${q}';`);
+const status = (q) => scalar(`SELECT status FROM public.quotes WHERE id = '${q}';`);
+const prices = {
+  lines: (q) => JSON.parse(scalar(`SELECT jsonb_object_agg(product_id, trim_scale(price_per_unit)) FROM public.quote_items WHERE quote_id = '${q}';`)),
+  version: (q) => JSON.parse(scalar(`SELECT jsonb_object_agg(i->>'product_id', trim_scale((i->>'price_per_unit')::numeric))
+    FROM public.quote_versions v, jsonb_array_elements(v.snapshot_data->'sections') s, jsonb_array_elements(s->'items') i
+    WHERE v.quote_id = '${q}' AND v.version_number = (SELECT max(version_number) FROM public.quote_versions WHERE quote_id = '${q}');`) || 'null'),
+  order: (q) => JSON.parse(scalar(`SELECT jsonb_object_agg(oi.product_id, trim_scale(oi.price_per_unit)) FROM public.order_items oi
+    JOIN public.orders o ON o.id = oi.order_id WHERE o.quote_id = '${q}' AND o.deleted_at IS NULL;`) || 'null'),
+};
+const newQuote = (tag, customer, items) => must(rpc(REP, `public.save_quote(NULL, ${lit({ quote_number: `QK193-${RUN}-${tag}`,
+  status: 'draft', tier: 1, commission_split: { splits: [] }, customer_id: customer, is_planned: false })},
+  ${lit([{ section_name: 'S1', sort_order: 0, items }])}, '${REP}', '${key(tag)}')`), `${tag} save`).quote_id;
+
+/** Save the quote as the screen sends it back: every line as stored, with `edit(line)` applied. */
+function save(q, edit = (l) => l) {
+  const cur = JSON.parse(scalar(`SELECT jsonb_build_object(
+      'quote', jsonb_build_object('quote_number', quote_number, 'status', status, 'tier', tier,
+        'commission_split', commission_split, 'customer_id', customer_id, 'is_planned', is_planned,
+        'valid_days', valid_days, 'row_version_expected', row_version, 'section_ids_v1', true),
+      'sections', COALESCE((SELECT jsonb_agg(jsonb_build_object('id', s.id, 'section_name', s.section_name, 'sort_order', s.sort_order,
+          'items', COALESCE((SELECT jsonb_agg(jsonb_build_object('id', i.id, 'product_id', i.product_id, 'sort_order', i.sort_order,
+              'calc_mode', i.calc_mode, 'price_per_unit', i.price_per_unit, 'price_override', i.price_override,
+              'actual_rate', i.actual_rate, 'rate_unit', i.rate_unit, 'acres', i.acres,
+              'total_units_needed', i.total_units_needed, 'unit_size', i.unit_size) ORDER BY i.sort_order, i.id)
+            FROM public.quote_items i WHERE i.section_id = s.id), '[]'::jsonb))
+          ORDER BY s.sort_order, s.id) FROM public.quote_sections s WHERE s.quote_id = q.id), '[]'::jsonb))
+    FROM public.quotes q WHERE q.id = '${q}';`));
+  const sections = cur.sections.map((s) => ({ ...s, items: s.items.map(edit) }));
+  return rpc(REP, `public.save_quote('${q}', ${lit(cur.quote)}, ${lit(sections)}, '${REP}', '${key('save')}')`);
+}
+
+/** The whole story on the current bodies; returns what happened. */
+function story(phase) {
+  const out = {};
+  // Fixture 1: a duplicate after the tier price moved.
+  const T = product(`${phase} tier line`, 10);
+  const M = product(`${phase} manual line`, 10);
+  const src = newQuote(`${phase}-src`, farm(`${phase}-dup`), [
+    { product_id: T, sort_order: 0, calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal', price_per_unit: 10 },
+    { product_id: M, sort_order: 1, calc_mode: 'units_direct', total_units_needed: 10, unit_size: 'gal', price_per_unit: 15, price_override: 15 },
+  ]);
+  must(send(src), 'source send');
+  setTier1(T, 12);
+  const dup = must(rpc(REP, `public.duplicate_quote('${src}', '${REP}', '${key('dup')}')`), 'duplicate').quote_id;
+  assert.deepEqual(prices.lines(dup), { [T]: 10, [M]: 15 }, 'the duplicate copies the old prices (the bug\'s premise)');
+  const unsaved = send(dup);
+  out.unsaved = lastLine(unsaved);
+  out.unsavedState = `${versions(dup)} ${status(dup)}`;
+  if (versions(dup) === '0') {
+    must(save(dup), 'duplicate save');
+    assert.deepEqual(prices.lines(dup), { [T]: 12, [M]: 15 }, 'the save reprices the tier line and keeps the manual price');
+    must(send(dup), 'duplicate send after save');
+  }
+  // Compare by key, not by JSON text: the key order follows the random product ids.
+  const todayPlusManual = (p) => (Object.keys(p).length === 2 && p[T] === 12 && p[M] === 15 ? 'today+manual' : JSON.stringify(p));
+  out.version = todayPlusManual(prices.version(dup));
+  must(rpc(ADMIN, `public.convert_quote_to_order('${dup}', '${ADMIN}', '${key('convert')}', ${rowVersion(dup)})`), 'convert');
+  out.order = todayPlusManual(prices.order(dup));
+
+  // A rollover draft is priced at today's tier price, so its first send passes (B7's own Send check is separate).
+  const rolled = must(rpc(REP, `public.rollover_quote_to_season('${src}', 2028, '${REP}', '${key('roll')}')`), 'rollover').quote_id;
+  const rolledFlag = rolloverFlag(rolled);
+  out.rollover = `${lastLine(send(rolled))} | ${versions(rolled)}`;
+  out.rolledAfterSend = rolloverFlag(rolled);
+
+  // A sent quote keeps its prices: a re-send after a catalog change is not this check's business.
+  const q2 = newQuote(`${phase}-resend`, farm(`${phase}-resend`),
+    [{ product_id: T, sort_order: 0, calc_mode: 'units_direct', total_units_needed: 5, unit_size: 'gal', price_per_unit: 12 }]);
+  must(send(q2), 'q2 first send');
+  setTier1(T, 13);
+  out.resend = lastLine(send(q2));
+
+  // A line whose section has a live job keeps its stored price on a draft (save_quote, Mason 2026-11-18): it still sends.
+  const J = product(`${phase} job line`, 10);
+  const jobFarm = farm(`${phase}-job`);
+  const jq = newQuote(`${phase}-job`, jobFarm,
+    [{ product_id: J, sort_order: 0, calc_mode: 'units_direct', total_units_needed: 4, unit_size: 'gal', price_per_unit: 10 }]);
+  psql(`INSERT INTO public.jobs (job_number, customer_id, job_date, quote_id, quote_section_id)
+    SELECT 'J-K193-${RUN}-${phase}', '${jobFarm}', (now() AT TIME ZONE 'America/Chicago')::date + 7, '${jq}', id
+      FROM public.quote_sections WHERE quote_id = '${jq}';`);
+  setTier1(J, 12);
+  must(save(jq), 'job draft save');
+  out.jobLine = `${JSON.stringify(Object.values(prices.lines(jq)))} ${lastLine(send(jq))} | ${versions(jq)}`;
+
+  // Fixture 2: template drafts.
+  const R = product(`${phase} rate line`, 10);
+  const template = (tag, unit) => {
+    const id = randomUUID();
+    psql(`INSERT INTO public.quote_templates (id, template_name, sections) VALUES ('${id}', '[KI193 ${RUN}] ${phase} ${tag}', ${lit([{ section_name: 'S1',
+      sort_order: 0, items: [{ product_id: R, sort_order: 0, calc_mode: 'rate_acres', actual_rate: 2, rate_unit: unit }] }])});`);
+    return rpc(REP, `public.create_quote_from_template('${id}', '${farm(`${phase}-${tag}`)}', '${REP}', '${key('tmpl')}')`);
+  };
+  const noAcres = must(template('no-acres', 'oz'), 'template no-acres').quote_id;
+  out.noAcres = `${lastLine(send(noAcres))} | ${versions(noAcres)}`;
+  out.flags = `${rolledFlag} ${rolloverFlag(noAcres)}`;
+  // A rate with no unit is refused when the draft is made (20270121110000's QUOTE_RATE_UNIT_UNKNOWN on every line write).
+  out.noUnitDraft = lastLine(template('no-unit', null));
+  // A legacy line from before that guard is refused at first send.
+  const legacy = must(template('legacy', 'oz'), 'template legacy').quote_id;
+  must(save(legacy, (l) => ({ ...l, acres: 40 })), 'legacy save');
+  psql(`SET session_replication_role = replica; UPDATE public.quote_items SET rate_unit = NULL WHERE quote_id = '${legacy}';`);
+  out.noUnit = `${lastLine(send(legacy))} | ${versions(legacy)}`;
+  // A units line with no quantity (legacy rows; Save refuses it too).
+  const units = newQuote(`${phase}-units`, farm(`${phase}-units`),
+    [{ product_id: R, sort_order: 0, calc_mode: 'units_direct', total_units_needed: 3, unit_size: 'gal', price_per_unit: 10 }]);
+  psql(`SET session_replication_role = replica; UPDATE public.quote_items SET total_units_needed = 0 WHERE quote_id = '${units}';`);
+  out.noQty = `${lastLine(send(units))} | ${versions(units)}`;
+  out.flags += ` ${rolloverFlag(units)} ${out.rolledAfterSend}`;
+  const valid = must(template('valid', 'oz'), 'template valid').quote_id;
+  must(save(valid, (l) => ({ ...l, acres: 40 })), 'valid save');
+  out.valid = `${lastLine(send(valid))} | ${versions(valid)}`;
+  return out;
+}
+
+const NOT_READY = /^ERROR:\s+QUOTE_FIRST_SEND_NOT_READY: /;
+function assertFixed(after) {
+  assert.match(after.unsaved, /QUOTE_FIRST_SEND_NOT_READY: ".*tier line" in "S1" is at \$10\.00, not today's tier 1 price of \$12\.00\. Save the quote/,
+    'an unsaved duplicate at an old tier price is refused, naming the line and both prices');
+  assert.equal(after.unsavedState, '0 draft', 'no sent version; still a draft');
+  assert.equal(after.version, 'today+manual', 'the sent version has today\'s $12 and the kept manual $15');
+  assert.equal(after.order, 'today+manual', 'the converted order has $12 and $15');
+  assert.equal(after.resend, 'sent', 'a re-send of a sent quote is not checked again');
+  assert.equal(after.jobLine, '[10] sent | 1', 'a live job\'s line keeps its stored $10 through the save and sends (Luna r2)');
+  assert.equal(after.rollover, 'sent | 1', 'a rollover draft (today\'s prices) sends');
+  assert.match(after.noAcres, /QUOTE_FIRST_SEND_NOT_READY: ".*rate line" in "S1" has a rate but no acres\. Nothing was sent\. \| 0$/);
+  assert.match(after.noUnitDraft, /QUOTE_RATE_UNIT_UNKNOWN/, 'a template rate with no unit makes no draft');
+  assert.match(after.noUnit, /QUOTE_FIRST_SEND_NOT_READY: .* has a rate but no rate unit\. Nothing was sent\. \| 0$/);
+  assert.match(after.noQty, /QUOTE_FIRST_SEND_NOT_READY: .* has no units needed set\. Nothing was sent\. \| 0$/);
+  assert.equal(after.valid, 'sent | 1', 'a valid template draft sends');
+  assert.equal(after.flags, 't f f f', 'quote_is_rollover_draft: a rollover draft yes; a template draft, a plain draft and a sent rollover no (D1)');
+  for (const k of ['unsaved', 'noAcres', 'noUnit', 'noQty']) assert.match(after[k], NOT_READY);
+}
+function assertBug(before) {
+  assert.equal(before.unsaved, 'sent', 'the bug: an unsaved duplicate is frozen at its old price');
+  assert.notEqual(before.version, 'today+manual', 'the bug: the sent version keeps the old $10');
+  assert.notEqual(before.order, 'today+manual', 'the bug: the converted order keeps the old $10');
+  assert.equal(before.noAcres, 'sent | 1', 'the bug: a rate with no acres is frozen');
+  assert.equal(before.noUnit, 'sent | 1');
+  assert.equal(before.noQty, 'sent | 1');
+  assert.equal(before.valid, 'sent | 1');
+  assert.equal(before.rollover, 'sent | 1');
+  assert.equal(before.jobLine, '[10] sent | 1');
+  assert.equal(before.flags, 'none none none none');
+}
+
+let applied = false;
+let built = false;
+try {
+  if (!REUSE) { buildContainer({ stopBefore: CANDIDATE }); seedUsers(); built = true; }
+  assert.equal(installed(), '0', 'the container must not have the candidate yet');
+
+  if (RED) {
+    assertFixed(story('red'));
+    throw new Error('KI193_RED: the AFTER checks passed on the staging bodies; the red run must fail');
+  }
+
+  // ---- BEFORE: the bug on the staging bodies.
+  assertBug(story('before'));
+  console.log('[ki193] BEFORE: an unsaved duplicate goes out at its old price (version and order); bad lines are frozen');
+
+  // ---- Candidate: refused in autocommit, applied as one message, a second apply refused.
+  const text = readFileSync(CANDIDATE_PATH, 'utf8');
+  const auto = applyText('auto.sql', text);
+  assert.notEqual(auto.status, 0);
+  assert.match(auto.output, /QUOTE_FIRST_SEND_CHECK_PREFLIGHT: apply this file as one transaction/);
+  assert.equal(installed(), '0');
+  const ok = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
+  assert.equal(ok.status, 0, `${ok.stdout}\n${ok.stderr}`);
+  applied = true;
+  assert.equal(installed(), '1');
+  const again = applyText('again.sql', text);
+  assert.notEqual(again.status, 0);
+  assert.match(again.output, /QUOTE_FIRST_SEND_CHECK_PREFLIGHT: already applied/);
+  console.log('[ki193] candidate: refused in autocommit; applied; a second apply refused');
+
+  // ---- AFTER.
+  assertFixed(story('after'));
+  console.log('[ki193] AFTER: unsaved duplicate refused (no version); saved, $12 tier and $15 manual reach the version and the order; re-send of a sent quote unchecked; a live job keeps its stored price and sends; no-acres, no-unit and no-quantity lines refused; a valid template sends');
+
+  // ---- Rollback, then re-apply.
+  const back = applyText('reverse.sql', readFileSync(REVERSE, 'utf8'));
+  assert.equal(back.status, 0, back.output);
+  assert.equal(installed(), '0');
+  assertBug(story('rollback'));
+  const backAgain = applyText('reverse-again.sql', readFileSync(REVERSE, 'utf8'));
+  assert.notEqual(backAgain.status, 0, 'a second rollback is refused');
+  assert.match(backAgain.output, /QUOTE_FIRST_SEND_CHECK_REVERSE/);
+  const reapply = applyText('reapply.sql', text);
+  assert.equal(reapply.status, 0, reapply.output);
+  assertFixed(story('reapply'));
+  console.log('[ki193] rollback brings the bug back (a second one refused); the candidate re-applies and holds');
+  if (REUSE) {
+    assert.equal(applyText('reverse-final.sql', readFileSync(REVERSE, 'utf8')).status, 0);
+    psql(`DELETE FROM supabase_migrations.schema_migrations WHERE version = '${CANDIDATE.slice(0, 14)}';`);
+    applied = false;
+  }
+  console.log('FIRST_SEND_CHECK_PROOF_PASS');
+} finally {
+  // A reused container goes back to the staging bodies even when a check failed.
+  if (REUSE && applied && installed() !== '0') {
+    const undo = applyText('reverse-cleanup.sql', readFileSync(REVERSE, 'utf8'));
+    if (undo.status === 0) psql(`DELETE FROM supabase_migrations.schema_migrations WHERE version = '${CANDIDATE.slice(0, 14)}';`);
+    else console.error(`[ki193] cleanup could not drop the check:\n${undo.output}`);
+  } else if (REUSE && applied) psql(`DELETE FROM supabase_migrations.schema_migrations WHERE version = '${CANDIDATE.slice(0, 14)}';`);
+  if (built && !REUSE) removeContainer();
+}

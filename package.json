@@ -51,6 +51,7 @@
     "proof:m14-rep-scope": "node scripts/smoke/prove-m14-rep-scope-real-schema.mjs",
     "proof:undo-paths": "node scripts/smoke/undo-paths/run.mjs",
     "proof:rollover-close-prompt": "node scripts/smoke/prove-rollover-close-prompt-real-schema.mjs",
+    "proof:quote-first-send-check": "node scripts/smoke/prove-first-send-check-real-schema.mjs",
     "proof:pricing-phase1a": "node scripts/smoke/prove-supplier-pricing-phase1a.mjs",
     "proof:pricing-phase2": "node scripts/smoke/prove-supplier-cost-basis-phase2.mjs",
     "check:pricing-phase2-live-smoke": "node scripts/smoke/check-supplier-cost-basis-phase2-live.mjs",

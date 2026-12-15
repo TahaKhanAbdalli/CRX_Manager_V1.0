@@ -116,6 +116,8 @@ quantities and prices, as a Phase B line item.
 
 ### KI-193 — A duplicated or template quote can be emailed without being repriced or checked
 
+> **2026-12-11: FIXED in a PR, not applied (Taha).** Migration `20270430120000_quote_first_send_check` refuses a never-sent quote's first version unless its lines are ready and at today's tier price (`QUOTE_FIRST_SEND_NOT_READY`); "Email to grower" saves a never-sent draft first and lists the prices set by hand before it goes. Proof: `scripts/smoke/prove-first-send-check-real-schema.mjs`. Closes when applied and merged.
+
 > **Re-checked 2026-12-02: still present.** The newest definition of `duplicate_quote` is `20261110160000_bind_money_inventory_replay_receipts_batch4c.sql`; no PR touches the email-readiness check.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Taha (to 2026-12-15) · plan W2-02 · #2182.

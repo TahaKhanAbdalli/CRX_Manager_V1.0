@@ -981,4 +981,8 @@ describe('M9 refund and returned-check refusals', () => {
     expect(sanitizeError({ message: 'ROLLOVER_SEASON_REQUIRED: choose the season to roll this booking over to' }))
       .toBe('Choose the season to roll this booking over to');
   });
+  it('keeps the first-send check refusal, without control characters (KI-193)', () => {
+    expect(sanitizeError({ message: 'QUOTE_FIRST_SEND_NOT_READY: "Atra\u202Ezine\n4L" in "Pre-plant" has a rate but no acres. Nothing was sent.' }))
+      .toBe('"Atrazine 4L" in "Pre-plant" has a rate but no acres. Nothing was sent.');
+  });
 });
