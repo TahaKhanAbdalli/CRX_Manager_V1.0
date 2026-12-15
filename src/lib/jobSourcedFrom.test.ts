@@ -264,6 +264,8 @@ describe('job sourced-from readiness', () => {
     expect(jobSaveErrorMessage({ message: 'OTHER_SAVE_ERROR: keep the normal error' })).toBeNull();
     expect(jobSaveErrorMessage({ message: 'CHEM_COST_SUPPLIER_CONFLICT: an admin must enter the cost', details: 'Test product (gal)' }))
       .toContain('Check Test product (gal). An admin must enter the cost');
+    expect(jobSaveErrorMessage({ message: 'JOB_UNIT_UNCONVERTIBLE', details: 'Dry herbicide' }))
+      .toContain('converts to the product’s stock unit. Check Dry herbicide. Change the line');
   });
 });
 

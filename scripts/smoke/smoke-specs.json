@@ -1220,6 +1220,19 @@
         "lifecycle"
       ]
     },
+    "just_quoting_demand": {
+      "chain": "smoke-just-quoting-demand.sql",
+      "container_only": true,
+      "container_prover": "prove-booking-draws-firm-first-real-schema.mjs",
+      "description": "#3577. Price-only passes create no purchasing demand. Preserve real draws, jobs, Maybe and excess-draw warnings. #3546 rejects mixed units before scheduling and retries once corrected. Terminal rollback.",
+      "covers": [
+        "get_purchasing_plan",
+        "create_job_from_quote_section"
+      ],
+      "area": [
+        "inventory"
+      ]
+    },
     "purchasing_plan": {
       "chain": "smoke-purchasing-plan.sql",
       "container_prover": "prove-purchasing-plan-reservations-real-schema.mjs",

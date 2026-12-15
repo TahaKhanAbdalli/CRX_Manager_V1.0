@@ -187,6 +187,7 @@ vi.mock('../lib/db', async () => {
       CUSTOMER_STALE_WRITE: 'CUSTOMER_STALE_WRITE', COMMISSION_SPLIT_CONFLICT: 'COMMISSION_SPLIT_CONFLICT',
       IDEMPOTENCY_PAYLOAD_CONFLICT: 'IDEMPOTENCY_PAYLOAD_CONFLICT',
       QUOTE_VERSION_LEGACY_UNTRUSTED: 'QUOTE_VERSION_LEGACY_UNTRUSTED',
+      JOB_QUOTE_UNIT_MISMATCH: 'JOB_QUOTE_UNIT_MISMATCH',
       QUOTE_RESEND_REQUIRED: 'QUOTE_RESEND_REQUIRED', ROLLOVER_ALREADY_ROLLED: 'ROLLOVER_ALREADY_ROLLED',
       BOOKING_FULLY_DRAWN: 'BOOKING_FULLY_DRAWN', QUOTE_ALL_PRODUCTS_TURNED_OFF: 'QUOTE_ALL_PRODUCTS_TURNED_OFF',
       ROLLOVER_PRODUCT_TURNED_OFF: 'ROLLOVER_PRODUCT_TURNED_OFF',
@@ -204,7 +205,7 @@ vi.mock('../lib/db', async () => {
 });
 
 // The signed-in role; a test may change it to re-run the reference load (a role change does).
-const authState = vi.hoisted(() => ({ role: 'admin' }));
+const authState = vi.hoisted(() => ({ role: 'admin', denied: [] as string[] }));
 
 // The credit line (To-Do 1.8) has its own tests; its RPC would consume these tests' save_quote answers.
 // The saved tier re-read (KI-105) answers Tier 1, like the fixtures' customers; a test overrides it.
@@ -216,7 +217,7 @@ vi.mock('../components/quotes/QuoteCustomerChecks', async (importOriginal) => ({
 vi.mock('../lib/customerTier', () => ({ readAssignedTier: mockReadAssignedTier }));
 
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ profile: { id: 'user-1', role: authState.role, full_name: 'Test Admin' }, role: authState.role, deniedPages: [] }),
+  useAuth: () => ({ profile: { id: 'user-1', role: authState.role, denied_pages: authState.denied, full_name: 'Test Admin' }, role: authState.role, deniedPages: authState.denied }),
 }));
 
 vi.mock('../components/ui/Toast', () => ({
@@ -596,8 +597,10 @@ describe('QuoteBuilder', () => {
     expect(mockRpc.mock.calls.some(([name]) => name === 'save_quote')).toBe(false);
   });
 
-  // #3866: the booking's saved rep (salesman_id) schedules even when someone else created the draft.
-  it('keeps Schedule job working for the booking rep on a draft someone else created, without saving the draft', async () => {
+  // #3866: the booking's saved rep (salesman_id) schedules even when someone else created the draft, without saving it,
+  // and even without the Job Schedule page (Mason 2026-12-14), staying on the booking instead of opening the job.
+  it.each(['allowed', 'denied', 'mixed units'])('the booking rep schedules on a draft someone else created, separate from editing (%s)', async (scenario) => {
+    if (scenario === 'denied') authState.denied = ['jobs'];
     authState.role = 'sales_rep';
     const fixture = makeQuoteFixture('draft', 7);
     const quote = { ...fixture.quote, created_by: 'other-user', salesman_id: 'user-1', is_planned: true };
@@ -606,18 +609,30 @@ describe('QuoteBuilder', () => {
       : table === 'quote_sections' ? [section] : table === 'quote_items' ? [fixture.item]
         : table === 'products' ? [fixture.product] : table === 'fields' ? [HOME_QUARTER_OF_CUSTOMER_1] : [], error: null }));
     mockRpc.mockImplementation((name: string) => Promise.resolve({
-      data: name === 'create_job_from_quote_section' ? { job_id: 'job-1881' } : null, error: null,
+      data: name === 'create_job_from_quote_section' ? { job_id: 'job-1881' } : null,
+      error: name === 'create_job_from_quote_section' && scenario === 'mixed units' ? { message: 'JOB_QUOTE_UNIT_MISMATCH' } : null,
     }));
     renderQuoteBuilder(quote.id);
+    expect(await screen.findByText(/Only this draft’s creator or an admin can edit it/)).toBeInTheDocument();
     const schedule = await screen.findByRole('button', { name: 'Schedule job' });
     expect(schedule).toBeEnabled();
-    expect(screen.getByText(/Only this draft’s creator or an admin can edit it/)).toBeInTheDocument();
     fireEvent.click(schedule);
     fireEvent.click(await screen.findByRole('button', { name: 'Schedule anyway' }));
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('create_job_from_quote_section', expect.objectContaining({
       p_quote_id: quote.id, p_section_id: section.id, p_performed_by: 'user-1',
     })));
     expect(mockRpc.mock.calls.some(([name]) => name === 'save_quote')).toBe(false);
+    if (scenario === 'mixed units') {
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/Price unit.*stock unit/)));
+      expect(mockNavigate).not.toHaveBeenCalledWith('/jobs/job-1881');
+      expect(schedule).toBeEnabled();
+      return;
+    }
+    if (scenario === 'denied') {
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('success', expect.stringMatching(/^Job .*scheduled from/)));
+      expect(mockNavigate).not.toHaveBeenCalledWith('/jobs/job-1881');
+      return;
+    }
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/jobs/job-1881'));
   });
 
@@ -755,6 +770,7 @@ describe('QuoteBuilder', () => {
     quoteIdempotencyHandles.clear();
     sessionStorage.clear();
     dirtyStates.length = 0;
+    authState.denied = [];
     authState.role = 'admin';
     mockFrom.mockImplementation(() => buildChain({ data: [], error: null }));
     mockRpc.mockImplementation((name: string) => Promise.resolve({

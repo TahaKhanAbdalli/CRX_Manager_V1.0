@@ -226,6 +226,7 @@ export default function PurchasingTab() {
             <h3 className="text-lg font-semibold text-nav-dark">Purchasing</h3>
             <p className="text-sm text-secondary">
               Read-only buy plan through {day(plan.horizon_end)}. Order-by dates are {plan.lead_days} days before the need. Quantities are in each product's stock unit.
+              {' '}Just quoting adds no stock hold or purchase. Scheduling a job reserves what it needs and uses any Firm or Maybe quantity for the same product on that booking.
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -265,9 +266,9 @@ export default function PurchasingTab() {
 
       {plan.drawn_section_unknown.length > 0 && (
         <Card>
-          <h4 className="font-semibold text-nav-dark">Drawn, section unknown</h4>
+          <h4 className="font-semibold text-nav-dark">Draws shared across passes</h4>
           <p className="text-sm text-secondary mb-2">
-            Already drawn from these bookings by orders or jobs that do not record which section they came from. The plan takes it off each booking's least certain lines first (Maybe, then Likely or not set, then Firm), latest-needed first within each (estimated).
+            These totals include orders and job quantities that could not be matched to their own Firm or Maybe pass. Purchasing subtracts only what fits, from Maybe first, then Firm, starting with the latest needed date in each group.
           </p>
           <ul className="text-sm space-y-1">
             {plan.drawn_section_unknown.map((r, i) => (
@@ -318,7 +319,6 @@ export default function PurchasingTab() {
                   <th className="px-3 py-2 text-right font-medium">Incoming</th>
                   <th className="px-3 py-2 text-right font-medium">Committed</th>
                   <th className="px-3 py-2 text-right font-medium">To buy</th>
-                  <th className="px-3 py-2 text-right font-medium">Could add</th>
                   <th className="px-3 py-2" />
                 </tr>
               </thead>
@@ -340,7 +340,6 @@ export default function PurchasingTab() {
                         <td className="px-3 py-2 text-right font-mono">{qty(p.incoming)}</td>
                         <td className="px-3 py-2 text-right font-mono">{qty(p.committed)}</td>
                         <td className={`px-3 py-2 text-right font-mono ${num(p.suggested) > 0 ? 'text-red-600 font-bold' : ''}`}>{buyQty(p.suggested)}</td>
-                        <td className="px-3 py-2 text-right font-mono">{qty(p.could_add)}</td>
                         <td className="px-3 py-2 text-right">
                           <button type="button" onClick={() => setOpen(isOpen ? null : p.product_id)} aria-expanded={isOpen}
                             aria-label={`${isOpen ? 'Hide' : 'Show'} details for ${p.product_name}`} className="text-secondary hover:text-nav-dark p-1">
@@ -350,7 +349,7 @@ export default function PurchasingTab() {
                       </tr>
                       {isOpen && (
                         <tr className="bg-gray-50">
-                          <td colSpan={7} className="px-4 py-3 space-y-3">
+                          <td colSpan={6} className="px-4 py-3 space-y-3">
                             <ProductDetails p={p} />
                           </td>
                         </tr>
