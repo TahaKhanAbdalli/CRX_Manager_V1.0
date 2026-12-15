@@ -9,6 +9,9 @@ export const releaseNotes: ReleaseNotes = {
   "version": "0.5.0",
   "date": "2026-12-15",
   "items": [
+    "While a job is starting, its form is briefly locked so nothing you type can be lost.",
+    "Section menus explain disabled actions, PO import supports keyboard removal, and reports distinguish planned acres and show zero without a minus sign.",
+    "Nothing in the app. Only agents see the clearer guard message.",
     "My Day locks fields during submission, and a late receipt no longer closes a newer receiving form.",
     "Cancelling Add User clears the draft before the next person is entered.",
     "The PDF button shows progress and ignores extra clicks while preparing the file. You can try again after a failed download.",

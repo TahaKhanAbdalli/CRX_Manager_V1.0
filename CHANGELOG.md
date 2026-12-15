@@ -5,6 +5,8 @@ Releases of CRX Manager, newest first.
 ## v0.5.0 (2026-12-15)
 
 #### 🐛 Bug Fixes
+* v0.5.0 apply review 3 fix-forwards (receipts lock order, Office batch start, quote finite + prepay insert, CMP-2 label link + job rate units) (#4047)
+* finish the cut-off "ask an admin to" in duplicate-payment messages (#3884)
 * stale $0/acre on draft PDFs; import keeps price units honest (v0.5.0 release Sol HIGHs) (#3996)
 * description edits queue instead of cancelling each other (#3778)
 * replace emoji and symbol icons with Lucide icons (#3822)
@@ -21,6 +23,17 @@ Releases of CRX Manager, newest first.
 * quote PR 6 #3799 merged into staging and checked there (#3820)
 
 #### 🧩 Other
+* Restore Codex Cloud connectivity for staging branch reviews (#4035)
+* Feature PR migrations get the release's apply review before staging (--pre-staging) (#4005)
+* CMP-2 Brand vs Generic (2 of 2): page (#3993)
+* Record Anyway can't be faked; edits wait for payment saves; conversion factors must be real numbers (v0.5.0 apply review 2) (#4004)
+* Keep Just quoting out of stock holds and Purchasing and protect scheduled jobs (#3751)
+* CMP-2 Brand vs Generic (1 of 2): database (#3947)
+* Job Detail: pause editing while Start saves so edits are not lost (#3804) (#3935)
+* Improve keyboard access, upload instructions and report labels (#3906)
+* Supplier POs — preserve save results and show cancellation progress across navigation (#3920)
+* Merge guard says when it could not search other worktrees for a Sol review (#3959)
+* Revert #3985: keep the final staging Opus review until Taha reviews the change (#3998)
 * Replace final staging Opus review with two blind Codex reviews (#3985)
 * Payments need a known method; blank non-finite quote per-acre values (v0.5.0 apply review H1, H2) (#3991)
 * Release process: safe path for a staged migration that failed its live review (superseded-batch apply) (#3976)
