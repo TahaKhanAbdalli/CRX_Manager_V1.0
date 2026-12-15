@@ -20,6 +20,11 @@ Releases of CRX Manager, newest first.
 * quote PR 6 #3799 merged into staging and checked there (#3820)
 
 #### 🧩 Other
+* Release process: safe path for a staged migration that failed its live review (superseded-batch apply) (#3976)
+* duplicate warning matches checks to checks and ACH/wire by reference; Record Anyway bound to the save (#3772 apply review) (#3980)
+* Quote Builder: a NaN or Infinity rate leaves $/acre blank (#3943 apply review) (#3972)
+* Field jobs: Start and Complete refuse a forged user with ACTOR_MISMATCH (#3867 apply review) (#3969)
+* Sol round stop: verified branch PR for an unpushed follow-up commit, #3947 (#3962)
 * Quote Builder: hand-typed quantity keeps $/acre from the rate; Refigure qty/acres (#3943)
 * Document Office read access to delivery remainders (#3665) (#3890)
 * Quote auto-save: a stuck save on one quote no longer turns auto-save off for the next, #3889 (#3955)
