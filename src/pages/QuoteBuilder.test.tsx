@@ -5701,6 +5701,91 @@ describe('QuoteBuilder', () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   }
 
+  it('KI-193 review: A succeeding cannot retire B email retry after a lost reply', async () => {
+    const a = makeSwitchFixture('quote-a', 'Q-A');
+    const b = makeSwitchFixture('quote-b', 'Q-B');
+    a.quote.status = b.quote.status = 'sent';
+    mockRpc.mockImplementation((name: string) => Promise.resolve({
+      data: name === 'get_quote_versions' ? [] : name === 'create_quote_version' ? { version_number: 1 } : null,
+      error: null,
+    }));
+    let finishA!: (value: { deduplicated: boolean }) => void;
+    mockSendEmail.mockImplementationOnce(() => new Promise(resolve => { finishA = resolve; }))
+      .mockRejectedValueOnce(new Error('Reply lost'))
+      .mockResolvedValue({ deduplicated: true });
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:quote');
+    const router = renderQuoteSwitch([a, b], {});
+    async function emailShownQuote() {
+      fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+      const preview = await screen.findByRole('dialog', { name: 'Preview and send' });
+      const email = within(preview).getByRole('button', { name: 'Email to grower' });
+      await waitFor(() => expect(email).toBeEnabled());
+      fireEvent.click(email);
+    }
+    await emailShownQuote();
+    await waitFor(() => expect(mockSendEmail).toHaveBeenCalledTimes(1));
+    await goToQuote(router, b.quote.id);
+    await screen.findAllByText('Q-B');
+    await emailShownQuote();
+    await waitFor(() => expect(mockSendEmail).toHaveBeenCalledTimes(2));
+    const bKey = mockSendEmail.mock.calls[1][0].idempotency_key;
+    expect(bKey).not.toBe(mockSendEmail.mock.calls[0][0].idempotency_key);
+    await act(async () => { finishA({ deduplicated: false }); });
+    const preview = await screen.findByRole('dialog', { name: 'Preview and send' });
+    const retry = within(preview).getByRole('button', { name: 'Email to grower' });
+    await waitFor(() => expect(retry).toBeEnabled());
+    fireEvent.click(retry);
+    await waitFor(() => expect(mockSendEmail).toHaveBeenCalledTimes(3));
+    expect(mockSendEmail.mock.calls[2][0].idempotency_key).toBe(bKey);
+  });
+
+  it('KI-193 review: a late email freeze cannot mark the newly opened draft sent', async () => {
+    const a = makeSwitchFixture('quote-a', 'Q-A');
+    const b = makeSwitchFixture('quote-b', 'Q-B');
+    a.quote.status = 'sent';
+    let finish!: (value: unknown) => void;
+    mockRpc.mockImplementation((name: string) => name === 'quote_is_rollover_draft'
+      ? Promise.resolve({ data: true, error: null })
+      : name === 'create_quote_version' ? new Promise(resolve => { finish = resolve; })
+      : Promise.resolve({ data: null, error: null }));
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:quote');
+    const router = renderQuoteSwitch([a, b], {});
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+    const preview = await screen.findByRole('dialog', { name: 'Preview and send' });
+    fireEvent.click(within(preview).getByRole('button', { name: 'Email to grower' }));
+    await waitFor(() => expect(finish).toBeTypeOf('function'));
+    await goToQuote(router, b.quote.id);
+    await screen.findAllByText('Q-B');
+    await act(async () => { finish({ data: { version_number: 1, row_version: 8 }, error: null }); });
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+    const nextPreview = await screen.findByRole('dialog', { name: 'Preview and send' });
+    expect(within(nextPreview).getByRole('button', { name: 'Mark as presented' })).toBeEnabled();
+    expect(mockSendEmail).not.toHaveBeenCalled();
+  });
+
+  it('KI-193 review: concurrent rollovers retain each quote lock when returning to A', async () => {
+    const a = makeSwitchFixture('quote-a', 'Q-A');
+    const b = makeSwitchFixture('quote-b', 'Q-B');
+    mockRpc.mockImplementation((name: string) => name === 'rollover_quote_to_season'
+      ? new Promise(() => {}) : Promise.resolve({ data: null, error: null }));
+    const router = renderQuoteSwitch([a, b], {});
+    async function openRollover() {
+      fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Roll over to next season' }));
+      return screen.findByRole('button', { name: 'Roll over' });
+    }
+    fireEvent.click(await openRollover());
+    await goToQuote(router, b.quote.id);
+    await screen.findAllByText('Q-B');
+    // The open dialog travels with the mounted page.
+    fireEvent.click(await screen.findByRole('button', { name: 'Roll over' }));
+    await waitFor(() => expect(mockRpc.mock.calls.filter(([name]) => name === 'rollover_quote_to_season')).toHaveLength(2));
+    await goToQuote(router, a.quote.id);
+    await screen.findAllByText('Q-A');
+    expect(screen.getByRole('button', { name: 'Roll over' })).toBeDisabled();
+    expect(screen.getByRole('spinbutton', { name: 'Target season' })).toBeDisabled();
+  });
+
   it('ignores a late new-quote number after a saved quote opens', async () => {
     const quoteB = makeSwitchFixture('quote-b', 'Q-BBB-2');
     let resolveNumber!: (result: { data: string; error: null }) => void;
@@ -8124,6 +8209,27 @@ describe('QuoteBuilder', () => {
       fireEvent.click(email);
     }
     const RATE_LINE = { calc_mode: 'rate_acres', actual_rate: 2, rate_unit: 'oz', total_units_needed: null, total_price: null, profit: null, net_margin: null };
+
+    it('KI-193 review: presented asks before saving inherited manual prices', async () => {
+      serveDraft({ price_per_unit: 15, price_override: 15, total_price: 30 }, { todayPrice: 12 });
+      fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+      const preview = await screen.findByRole('dialog', { name: 'Preview and send' });
+      fireEvent.click(within(preview).getByRole('button', { name: 'Mark as presented' }));
+      const check = await screen.findByRole('alertdialog', { name: 'Check the prices set by hand' });
+      expect(rpcNames()).not.toContain('save_quote');
+      fireEvent.click(within(check).getByRole('button', { name: 'Keep them and send' }));
+      await waitFor(() => expect(rpcNames()).toContain('create_quote_version'));
+    });
+
+    it('KI-193 review: email uses and retires the quote-specific retry key', async () => {
+      serveDraft({}, { status: 'sent' });
+      await emailIt();
+      await waitFor(() => expect(mockSendEmail).toHaveBeenCalled());
+      expect(mockSendEmail).toHaveBeenCalledWith(expect.objectContaining({
+        idempotency_key: 'test-idem-key-quote-sent-7-0',
+      }));
+      expect(mockResetIdempotencyKey).toHaveBeenCalledWith('quote-sent-7');
+    });
 
     it('fixture 1a: a duplicate at an old tier price is saved first; today\'s price stops the send for a reload', async () => {
       // Copied at $10; the catalog is $12 today. save_quote stores $12, so nothing is frozen or emailed at $10.

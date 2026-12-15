@@ -1054,9 +1054,10 @@ function QuoteBuilder() {
   );
   const [reverting, setReverting] = useState(false);
   // #3 Stage A: email the quote PDF to the grower via the send-email Edge Function.
-  // The quote an email send is running for: another quote opened meanwhile is not locked (Sol, KI-193).
-  const [emailingQuoteId, setEmailingQuoteId] = useState<string | null>(null);
-  const emailingGrower = emailingQuoteId !== null && emailingQuoteId === quoteId;
+  // Retain every pending quote: opening another quote neither locks it nor forgets the first send.
+  const [emailingQuoteIds, setEmailingQuoteIds] = useState<ReadonlySet<string>>(new Set());
+  const emailingQuoteIdsRef = useRef(new Set<string>());
+  const emailingGrower = quoteId !== null && emailingQuoteIds.has(quoteId);
   const [lastQuoteEmailAt, setLastQuoteEmailAt] = useState<string | null>(null);
   const [customerView, setCustomerView] = useState(false);
   const [showPreviewModal, setShowPreviewModal] = useState(false);
@@ -1096,9 +1097,9 @@ function QuoteBuilder() {
   const rolloverOpeningRef = useRef(0);
   const [rolloverSeason, setRolloverSeason] = useState(() => computeSeason() + 1);
   // #3409 Sol r5 MED: one rollover at a time per quote; a second click's late reply could close the wrong dialog.
-  // Holds the id of the quote being rolled over, so another quote opened meanwhile is not locked (Luna, KI-193).
-  const [rollingOverId, setRollingOverId] = useState<string | null>(null);
-  const rollingOverRef = useRef<string | null>(null);
+  // Retain every pending quote so A stays locked after starting a rollover on B.
+  const [rollingOverIds, setRollingOverIds] = useState<ReadonlySet<string>>(new Set());
+  const rollingOverRef = useRef(new Set<string>());
   const isPhone = useIsPhone();
   // The line table needs 1280 px (at 1024 with the sidebar open its number boxes cut values off); below that each line is a card.
   const lineCards = useIsBelowXl();
@@ -1462,6 +1463,7 @@ function QuoteBuilder() {
   useEffect(() => { setActivePlannedHolds([]); }, [quoteId]);
 
   const loadQuoteEmailStatus = useCallback(async (targetQuoteNumber: string) => {
+    const emailStatusLoad = quoteLoadSerialRef.current;
     // send-email records this quote reference as its attachment_name, not resource_id.
     const { data, error } = await supabase
       .from('email_log')
@@ -1471,6 +1473,7 @@ function QuoteBuilder() {
       .eq('status', 'sent')
       .order('created_at', { ascending: false })
       .limit(1);
+    if (quoteLoadSerialRef.current !== emailStatusLoad) return;
     if (error) {
       setLastQuoteEmailAt(null);
       return;
@@ -1665,11 +1668,13 @@ function QuoteBuilder() {
     expectedRowVersion: number | null,
     action: string,
   ): Promise<boolean> => {
+    const mutationLoad = quoteLoadSerialRef.current;
     const { data, error } = await supabase
       .from('quotes')
       .select('id, row_version')
       .eq('id', mutatedQuoteId)
       .maybeSingle();
+    if (routeQuoteIdRef.current !== mutatedQuoteId || quoteLoadSerialRef.current !== mutationLoad) return false;
     const nextRowVersion = readRowVersion((data as { row_version?: unknown } | null)?.row_version);
 
     if (!error
@@ -3738,17 +3743,15 @@ function QuoteBuilder() {
 
   // Seasonal rollover handler
   const handleRollover = async () => {
-    if (!quoteId || !profile || rollingOverRef.current === quoteId) return;
+    if (!quoteId || !profile || rollingOverRef.current.has(quoteId)) return;
     if (saveFirstReason) { setShowRolloverModal(false); toast('warning', saveFirstReason); return; }
-    rollingOverRef.current = quoteId;
-    setRollingOverId(quoteId);
+    rollingOverRef.current.add(quoteId);
+    setRollingOverIds(new Set(rollingOverRef.current));
     try {
       await rollOver(quoteId, profile.id);
     } finally {
-      if (rollingOverRef.current === quoteId) {
-        rollingOverRef.current = null;
-        setRollingOverId(null);
-      }
+      rollingOverRef.current.delete(quoteId);
+      setRollingOverIds(new Set(rollingOverRef.current));
     }
   };
   const rollOver = async (quoteId: string, performedBy: string) => {
@@ -4151,20 +4154,31 @@ function QuoteBuilder() {
     if (!selectedCustomer?.email) { toast('error', 'This customer has no email address on file.'); return; }
     if (!profile) { toast('error', 'You must be signed in to send a quote.'); return; }
     const emailingFor = quoteId;
-    setEmailingQuoteId(emailingFor);
+    if (emailingQuoteIdsRef.current.has(emailingFor)) return;
+    emailingQuoteIdsRef.current.add(emailingFor);
+    setEmailingQuoteIds(new Set(emailingQuoteIdsRef.current));
+    const emailLoad = quoteLoadSerialRef.current;
+    const emailStillShown = () => routeQuoteIdRef.current === emailingFor && quoteLoadSerialRef.current === emailLoad;
+    // Before dispatch, leaving the saved snapshot cancels this send; an already-dispatched email still settles.
+    const emailMayContinue = () => {
+      if (emailStillShown()) return true;
+      toast('warning', `Quote ${quoteNumber} was NOT emailed. Reopen it and send again.`);
+      return false;
+    };
     try {
       // KI-193: a draft never sent is saved first, as Mark presented does, so it goes out at today's tier price and
       // passes Save's line checks. A save that priced a line differently from the screen stops here and asks for a
       // reload, so the grower never gets a price the rep was not shown. Prices set by hand are named first.
       if (!priceLocked) {
-        if (!(await confirmManualPrices())) return;
+        if (!(await confirmManualPrices()) || !emailMayContinue()) return;
         // D1 (Taha 2026-12-11): a rolled-over draft is sent as it was rolled over. Its save would work the copied
         // quantities out again from rounded acres and slip past B7's Send check; it was priced at today's tier when
         // made, and the database's first-send check still checks it. Duplicates and template drafts are saved.
         const { data: rolledData, error: rolledErr } = await supabaseUntyped.rpc('quote_is_rollover_draft', { p_quote_id: quoteId });
+        if (!emailMayContinue()) return;
         if (rolledErr) throw rolledErr;
         if (assertRpcResult<boolean>(rolledData, 'quote_is_rollover_draft') !== true) {
-          if (!(await saveQuote(status, false, { beforeSend: true }))) return;
+          if (!(await saveQuote(status, false, { beforeSend: true })) || !emailMayContinue()) return;
           // The save moved the quote to a new row version, so a freeze attempt held from an earlier failed send names
           // an old one: start a fresh attempt (Sol, KI-193). A freeze that did commit would have made this save fail.
           resetCreateVersionAttempt();
@@ -4186,6 +4200,7 @@ function QuoteBuilder() {
         p_idempotency_key: freezeAttempt.key,
         p_expected_row_version: freezeAttempt.expectedRowVersion,
       });
+      if (!emailMayContinue()) return;
       if (freezeErr) throw freezeErr;
       const freezeResult = freezeVer;
       setStatus('sent');
@@ -4195,6 +4210,7 @@ function QuoteBuilder() {
         previousRowVersion === null ? null : readRowVersion(freezeResult.row_version),
         'sent',
       );
+      if (!emailMayContinue()) return;
       fetchVersions();
       // The snapshot/status change committed, but a missing or jumped token
       // means the local lines may no longer match that frozen snapshot. Never
@@ -4215,6 +4231,7 @@ function QuoteBuilder() {
         .select('expires_at')
         .eq('id', quoteId)
         .maybeSingle();
+      if (!emailMayContinue()) return;
       const sentExpiry = (sentQuote as { expires_at?: string | null } | null)?.expires_at;
       if (expiryErr || !sentExpiry) {
         if (expiryErr) Sentry.captureException(expiryErr, { tags: { source: 'read', action: 'email_quote_expiry' } });
@@ -4228,8 +4245,9 @@ function QuoteBuilder() {
         expires_at: parseLocalDate(sentExpiry).toISOString(),
       });
       const doc = await generateQuotePdf(pdfData, customColumns || getTemplateColumns(selectedTemplateId));
+      if (!emailMayContinue()) return;
       const base64 = pdfToBase64(doc);
-      const idemKey = emailQuoteIdem.getKey();
+      const idemKey = emailQuoteIdem.getKeyFor(emailingFor);
       const result = await sendEmail({
         to: selectedCustomer.email,
         subject: `Quote ${quoteNumber} from Crop Rx Solutions`,
@@ -4246,17 +4264,17 @@ function QuoteBuilder() {
         idempotency_key: idemKey,
         attachments: [{ filename: `Quote-${quoteNumber}.pdf`, content: base64 }],
       });
-      emailQuoteIdem.resetKey();
+      emailQuoteIdem.resetKeyFor(emailingFor);
       // Codex round-8 P2: reset the version idem key only now that the whole send
       // succeeded — a failure before this point keeps the key so a retry replays the
       // same create_quote_version (returns 'duplicate') instead of snapshotting again.
-      resetCreateVersionAttempt();
+      if (emailStillShown()) resetCreateVersionAttempt();
       if (result.deduplicated) {
         toast('info', 'This quote was already emailed (duplicate send skipped).');
       } else {
         toast('success', `Quote emailed to ${selectedCustomer.email}`);
       }
-      await loadQuoteEmailStatus(quoteNumber);
+      if (emailStillShown()) await loadQuoteEmailStatus(quoteNumber);
       await logActivity({
         event: 'quote_emailed',
         description: `Quote ${quoteNumber} emailed to ${selectedCustomer.email}`,
@@ -4267,6 +4285,7 @@ function QuoteBuilder() {
       });
     } catch (err) {
       Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'critical_action', action: 'email_quote_to_grower' } });
+      if (!emailStillShown()) return;
       if (hasRpcCode(err, RpcErrorCodes.QUOTE_STALE_WRITE)
         || hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_PAYLOAD_CONFLICT)) {
         resetCreateVersionAfterReloadRef.current = true;
@@ -4278,7 +4297,8 @@ function QuoteBuilder() {
         toast('error', sanitizeError(err));
       }
     } finally {
-      setEmailingQuoteId((current) => (current === emailingFor ? null : current));
+      emailingQuoteIdsRef.current.delete(emailingFor);
+      setEmailingQuoteIds(new Set(emailingQuoteIdsRef.current));
     }
   };
 
@@ -4288,6 +4308,7 @@ function QuoteBuilder() {
       return false;
     }
     if (!profile) return false;
+    if (!priceLocked && !(await confirmManualPrices())) return false;
     // Save current state first
     const savedId = await saveQuote(status === 'draft' ? 'draft' : status, false, { beforeSend: true });
     if (!savedId) return false;
@@ -4407,8 +4428,10 @@ function QuoteBuilder() {
 
   const fetchVersions = useCallback(async () => {
     if (!quoteId) return;
+    const versionsLoad = quoteLoadSerialRef.current;
     // Cost keys arrive NULL for non-admins (get_quote_versions).
     const { data, error } = await supabase.rpc('get_quote_versions', { p_quote_id: quoteId });
+    if (routeQuoteIdRef.current !== quoteId || quoteLoadSerialRef.current !== versionsLoad) return;
     if (error) {
       Sentry.captureException(error, { tags: { source: 'read', action: 'load_quote_versions' } });
       return;
@@ -7720,7 +7743,7 @@ function QuoteBuilder() {
             <Button variant="secondary" onClick={() => setShowRolloverModal(false)} className="min-h-11 w-full sm:w-auto">
               Cancel
             </Button>
-            <Button onClick={handleRollover} disabled={rollingOverId !== null && rollingOverId === quoteId} className="min-h-11 w-full sm:w-auto">
+            <Button onClick={handleRollover} disabled={quoteId !== null && rollingOverIds.has(quoteId)} className="min-h-11 w-full sm:w-auto">
               Roll over
             </Button>
           </div>
@@ -7740,7 +7763,7 @@ function QuoteBuilder() {
               <input
                 id="rollover-season"
                 type="number"
-                disabled={rollingOverId !== null && rollingOverId === quoteId}
+                disabled={quoteId !== null && rollingOverIds.has(quoteId)}
                 value={rolloverSeason}
                 onChange={(e) => setRolloverSeason(parseInt(e.target.value))}
                 className="w-32 px-3 py-2 text-sm border border-gray-200 rounded-lg"

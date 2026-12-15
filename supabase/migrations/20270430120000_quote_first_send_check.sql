@@ -94,6 +94,9 @@ BEGIN
                  THEN 'has no rate or acres set'
                WHEN COALESCE((i->>'actual_rate')::numeric, 0) > 0 AND NULLIF(btrim(i->>'rate_unit'), '') IS NULL
                  THEN 'has a rate but no rate unit'
+               WHEN COALESCE((i->>'actual_rate')::numeric, 0) > 0 AND NOT EXISTS
+                 (SELECT 1 FROM unit_conversions u WHERE lower(u.unit) = lower(i->>'rate_unit'))
+                 THEN 'has an unknown rate unit; pick a unit from the list'
                WHEN COALESCE((i->>'actual_rate')::numeric, 0) > 0 AND COALESCE((i->>'acres')::numeric, 0) <= 0
                  THEN 'has a rate but no acres'
                WHEN COALESCE((i->>'acres')::numeric, 0) > 0 AND COALESCE((i->>'actual_rate')::numeric, 0) <= 0
@@ -169,7 +172,7 @@ BEGIN
                   AND tgfoid = to_regprocedure('public._quote_first_send_ready_20270430120000()')
                   AND (tgtype & 2) <> 0 AND (tgtype & 4) <> 0 AND (tgtype & 1) <> 0)  -- BEFORE, INSERT, ROW
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._quote_first_send_ready_20270430120000()')
-                  AND md5(replace(p.prosrc, chr(13), '')) = '642df837181a72cff25a7ee388dc600e'
+                  AND md5(replace(p.prosrc, chr(13), '')) = '4ae5f1dae2c9702c58937cd408c9fea9'
                   AND p.proowner = 'postgres'::regrole AND p.prosecdef
                   AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
                   AND ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END

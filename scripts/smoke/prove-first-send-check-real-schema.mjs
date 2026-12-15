@@ -192,6 +192,10 @@ function story(phase) {
   must(save(legacy, (l) => ({ ...l, acres: 40 })), 'legacy save');
   psql(`SET session_replication_role = replica; UPDATE public.quote_items SET rate_unit = NULL WHERE quote_id = '${legacy}';`);
   out.noUnit = `${lastLine(send(legacy))} | ${versions(legacy)}`;
+  const unknown = must(template('unknown-unit', 'oz'), 'template unknown-unit').quote_id;
+  must(save(unknown, (l) => ({ ...l, acres: 40 })), 'unknown-unit save');
+  psql(`SET session_replication_role = replica; UPDATE public.quote_items SET rate_unit = 'not-a-unit' WHERE quote_id = '${unknown}';`);
+  out.unknownUnit = `${lastLine(send(unknown))} | ${versions(unknown)}`;
   // A units line with no quantity (legacy rows; Save refuses it too).
   const units = newQuote(`${phase}-units`, farm(`${phase}-units`),
     [{ product_id: R, sort_order: 0, calc_mode: 'units_direct', total_units_needed: 3, unit_size: 'gal', price_per_unit: 10 }]);
@@ -217,10 +221,11 @@ function assertFixed(after) {
   assert.match(after.noAcres, /QUOTE_FIRST_SEND_NOT_READY: ".*rate line" in "S1" has a rate but no acres\. Nothing was sent\. \| 0$/);
   assert.match(after.noUnitDraft, /QUOTE_RATE_UNIT_UNKNOWN/, 'a template rate with no unit makes no draft');
   assert.match(after.noUnit, /QUOTE_FIRST_SEND_NOT_READY: .* has a rate but no rate unit\. Nothing was sent\. \| 0$/);
+  assert.match(after.unknownUnit, /QUOTE_FIRST_SEND_NOT_READY: .* has an unknown rate unit; pick a unit from the list\. Nothing was sent\. \| 0$/);
   assert.match(after.noQty, /QUOTE_FIRST_SEND_NOT_READY: .* has no units needed set\. Nothing was sent\. \| 0$/);
   assert.equal(after.valid, 'sent | 1', 'a valid template draft sends');
   assert.equal(after.flags, 't f f f', 'quote_is_rollover_draft: a rollover draft yes; a template draft, a plain draft and a sent rollover no (D1)');
-  for (const k of ['unsaved', 'noAcres', 'noUnit', 'noQty']) assert.match(after[k], NOT_READY);
+  for (const k of ['unsaved', 'noAcres', 'noUnit', 'unknownUnit', 'noQty']) assert.match(after[k], NOT_READY);
 }
 function assertBug(before) {
   assert.equal(before.unsaved, 'sent', 'the bug: an unsaved duplicate is frozen at its old price');
@@ -228,6 +233,7 @@ function assertBug(before) {
   assert.notEqual(before.order, 'today+manual', 'the bug: the converted order keeps the old $10');
   assert.equal(before.noAcres, 'sent | 1', 'the bug: a rate with no acres is frozen');
   assert.equal(before.noUnit, 'sent | 1');
+  assert.equal(before.unknownUnit, 'sent | 1');
   assert.equal(before.noQty, 'sent | 1');
   assert.equal(before.valid, 'sent | 1');
   assert.equal(before.rollover, 'sent | 1');
