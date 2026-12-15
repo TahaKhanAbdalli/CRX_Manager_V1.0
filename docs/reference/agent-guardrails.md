@@ -127,6 +127,13 @@
 > live ledger; without one it judges this checkout's `applied-migrations.json` and, with no snapshot, says it skipped.
 > The apply gate remains the authority (PR #1586 spent a full review on a stamp the apply then refused).
 >
+> **Pre-staging apply review (Mason, 2026-12-15).** `node scripts/write-apply-proofs.mjs --pre-staging <name>` runs the
+> same two reviewer charters on the same packet as a release apply review, for a feature PR's migration before it merges
+> to staging (`ship.md` Step 5a). Review only: it skips the live-ordering check, never clears or writes an apply proof,
+> and writes `pre-staging-review-<name>.json` (format `crx-pre-staging-review/v1`, SQL hash, 7-day life), outside the
+> `migration-review-*` / `codex-review-mig-*` scan, so the apply gate never reads it. `pr-readiness` prints its state;
+> the merge gates do not check it yet.
+>
 > **Superseded runs (2026-12-14, v0.5.0).** A migration already on staging whose own live-apply review fails cannot be
 > edited or removed (CI refuses both), so a newer fix-forward repairs it. `node scripts/write-apply-proofs.mjs
 > --superseded-batch <first> <last> --original <name> [...]` reviews every migration file stamped from `<first>` to

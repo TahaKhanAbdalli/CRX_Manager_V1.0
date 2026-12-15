@@ -112,7 +112,7 @@ For each confirmed BLOCKER or HIGH (read the cited line first): fix, re-run Step
 
 ## Step 5 — Migration: prepare the live apply
 
-**Live applies are only for a hotfix or the release PR** (Staging, below). A feature PR's migration is applied to the staging database by the `Database` workflow after its merge, so it skips this step (including the cost-exposure re-keys, which the release does); its reviewers (Step 3) and its smoke chain (Step 2.5) still apply. For a hotfix, items 1–2 happen here and items 3–7 at Step 8 item 5.
+**Live applies are only for a hotfix or the release PR** (Staging, below). A feature PR's migration is applied to the staging database by the `Database` workflow after its merge, so it skips this step (including the cost-exposure re-keys, which the release does); its reviewers (Step 3) and its smoke chain (Step 2.5) still apply, plus Step 5a. For a hotfix, items 1–2 happen here and items 3–7 at Step 8 item 5.
 
 **Carry cost-exposure re-keys in the PR** if the migration replaces an existing function: run `scripts/db-invariant-sweeps/predicates/cost-exposure-review.sql` read-only on live with each replaced function's body and settings overridden by the migration's (or on the prover's post-apply database), and swap in the new key with a dated note for every allowlisted root whose key changes. Item 7 confirms.
 
@@ -123,6 +123,16 @@ For each confirmed BLOCKER or HIGH (read the cited line first): fix, re-run Step
 5. **Ledger reconciliation:** read the new ledger row's `version` and `name` and normalize them as `.claude/hooks/migration-ordering-lib.mjs` does. Keep the disk filename when the normalized name matches; rename the file and record only when it does not.
 6. **Schema registry:** `/regen-schema-registry` if the migration added a status enum, generated column or table (where it goes: `docs/reference/sol-proof-mechanics.md`, post-apply row).
 7. **Sweeps (post-apply gate):** `npm run db-sweeps:live` sends every predicate byte-exact and read-only to live, saves each `sweep_result` packet (`predicate`, `rows`, `function_contracts`) to a private capture, and adjudicates the full set. Only where it cannot run, `npm run db-sweeps` prints each predicate: execute every block read-only via MCP `execute_sql`, capture each packet as a private local JSON array, then run `node scripts/db-invariant-sweeps/run-sweeps.mjs --adjudicate <capture.json>`. Do not compare violation keys alone: exemptions need exact parameter and function/dependency contract matches. Missing, duplicate, unknown or drifting packets block. Any unallowlisted violation blocks the ship; never allowlist a real hole.
+
+## Step 5a — Feature PR migration: the release's apply review, before staging (Mason, 2026-12-15)
+
+Release v0.5.0 was blocked twice by HIGH findings the release's live-apply reviewers found in migrations whose per-PR Sol was clean. So every PR into `staging` that adds a `supabase/migrations/*.sql` runs those same two reviewers now, not first at release:
+
+1. From the PR's checkout, on a branch that holds the staged migrations it builds on (`origin/staging` merged or based): `node scripts/write-apply-proofs.mjs --pre-staging <migration-name-without-.sql>`. Same packet, charters and Sol/high model as the release review, CLEAN required, no owner skip. It is REVIEW ONLY: no ordering check, it never touches an apply proof, and it writes `pre-staging-review-<name>.json`, which the apply gate does not read, so it can never authorize a live apply.
+2. Any BLOCKER/HIGH: fix the migration, re-run Step 3, and re-run the command until it is CLEAN (fix-and-rerun as Step 4; the `AGENTS.md` stop rule applies). Editing the SQL voids the review; a restamp does not (it binds the SQL bytes).
+3. Do it before the final Sol (Step 7), and do not merge without it. `npm run pr-readiness -- <n>` prints `pre-staging apply review: CLEAN` or `MISSING - NOT READY` (this computer's proofs only, valid 7 days). The merge gates do not read it yet, so the lander checks that line.
+
+The release-day review (Step 5) is unchanged and still required.
 
 ## Step 6 — Luna, then Sol
 
