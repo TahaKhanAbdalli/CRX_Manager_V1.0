@@ -43,6 +43,9 @@ DECLARE
   v_batch  uuid;
   v_ms     numeric;
 BEGIN
+  -- v0.5.0 apply review 5: this smoke moves its jobs to in_progress with a plain write, which only an at-completion job
+  -- may take (a batch job starts from field work), so this rolled-back run pins the batch switch off.
+  UPDATE public.app_settings SET setting_value = 'false' WHERE setting_key = 'field_batch_stock_enabled';
   SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active ORDER BY created_at LIMIT 1;
   SELECT id INTO v_rep   FROM profiles WHERE role = 'sales_rep' AND is_active ORDER BY created_at LIMIT 1;
   SELECT id INTO v_rep2  FROM profiles WHERE role = 'sales_rep' AND is_active AND id <> v_rep ORDER BY created_at LIMIT 1;

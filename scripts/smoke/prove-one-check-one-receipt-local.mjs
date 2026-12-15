@@ -494,7 +494,12 @@ red('P37', 'the override description names the number that matched (the referenc
   const token = tokenOf(mustRefuse(pay(office, farm, { total: 10001, check: 'AAA-1', ref: REF, key }), 'second payment with a different check number but the same reference'));
   okResult(pay(office, farm, { total: 10001, check: 'AAA-1', ref: REF, key, token }), 'Record Anyway');
   const text = localSql(`SELECT description FROM public.activity_feed WHERE event_type = 'duplicate_check_recorded_anyway' AND customer_id = ${q(farm.id)}`);
-  assert(text.startsWith(`Check ${REF} for `), `description should name the matched number: ${text}`);
+  // 20270429120000 (v0.5.0 apply review 5, H2): every override entry carries one generic text that names no receipt.
+  if (localSql("SELECT to_regprocedure('public._activity_duplicate_override_generic_text()') IS NOT NULL") === 't') {
+    assert.equal(text, 'A receipt was recorded again on purpose after a duplicate warning (Record Anyway). Admins can see the matching receipt in the financial audit log.');
+  } else {
+    assert(text.startsWith(`Check ${REF} for `), `description should name the matched number: ${text}`);
+  }
 });
 red('E15', 'a matched receipt whose date or total is edited while the warning is open: the old token is refused again with a new token', () => {
   const farm = newFarm('E15');

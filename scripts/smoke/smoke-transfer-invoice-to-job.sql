@@ -31,6 +31,9 @@ DECLARE
   v_apprec uuid; v_inv2 uuid; v_posted_job uuid; v_posted_inv uuid;
   v_eng_inv uuid; v_grp_job uuid; v_grp jsonb; v_anchor uuid;
 BEGIN
+  -- v0.5.0 apply review 5: this smoke moves its jobs to in_progress with a plain write, which only an at-completion job
+  -- may take (a batch job starts from field work), so this rolled-back run pins the batch switch off.
+  UPDATE public.app_settings SET setting_value = 'false' WHERE setting_key = 'field_batch_stock_enabled';
   SELECT id INTO v_admin FROM profiles WHERE role='admin' AND is_active=true ORDER BY created_at LIMIT 1;
   IF v_admin IS NULL THEN RAISE EXCEPTION 'SMOKE_SETUP: no admin'; END IF;
   INSERT INTO customers (farm_name) VALUES ('[SMOKE] RT A '||v_sfx) RETURNING id INTO v_cust;

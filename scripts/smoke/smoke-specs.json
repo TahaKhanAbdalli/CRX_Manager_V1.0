@@ -32,6 +32,13 @@
       "description": "Migration 20270429100200: a rate x acres quote line cannot store a NaN or Infinity oz/acre or $/acre (zero-factor stock unit case refused, finite rate still saves), and prepay credits take no direct inserts (no INSERT policy, a signed-in admin is refused, the check split writer still saves). Terminal rollback.",
       "covers": ["save_quote", "quote_items", "prepay_credits", "create_prepay_check_splits"]
     },
+    "release_apply_review_5": {
+      "chain": "smoke-release-apply-review-5.sql",
+      "container_prover": "prove-release-apply-review-fixes-5-real-schema.mjs",
+      "area": ["lifecycle", "security", "billing", "regression"],
+      "description": "Migration 20270429120000 (v0.5.0 apply review 5): save_job refuses a new batch job sent as in progress (BATCH_JOB_MUST_BE_BORN_OPEN; with no status it saves scheduled); an update that is not field work cannot move a scheduled batch job to in progress (BATCH_JOB_IN_PROGRESS_FROM_FIELD_WORK), while at-completion jobs still move and the first confirmed load, a saved work pass and Job done still start a batch job; an admin's Record Anyway on a check payment and a Prepayment Manager check leaves an activity entry a sales rep reads with no earlier-receipt detail, and the admin-only audit keeps the match. Terminal rollback.",
+      "covers": ["_assign_and_lock_job_stock_path", "save_job", "confirm_field_load", "save_field_work_pass", "set_field_job_done", "allocate_payment", "create_prepay_check_splits", "activity_feed"]
+    },
     "release_apply_review_4": {
       "chain": "smoke-release-apply-review-4.sql",
       "container_prover": "prove-release-apply-review-fixes-4-real-schema.mjs",

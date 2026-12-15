@@ -46,6 +46,9 @@ DECLARE
   v_label text;
   v_fails text := '';
 BEGIN
+  -- v0.5.0 apply review 5: this smoke moves its jobs to in_progress with a plain write, which only an at-completion job
+  -- may take (a batch job starts from field work), so this rolled-back run pins the batch switch off.
+  UPDATE public.app_settings SET setting_value = 'false' WHERE setting_key = 'field_batch_stock_enabled';
   SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active = true ORDER BY created_at, id LIMIT 1;
   SELECT id INTO v_rep FROM public.profiles
    WHERE role = 'sales_rep' AND is_active = true AND NOT ('jobs' = ANY (COALESCE(denied_pages, ARRAY[]::text[])))

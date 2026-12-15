@@ -34,6 +34,9 @@ DECLARE
   v_who uuid;
   v_n int := 0;
 BEGIN
+  -- v0.5.0 apply review 5: this smoke moves its jobs to in_progress with a plain write, which only an at-completion job
+  -- may take (a batch job starts from field work), so this rolled-back run pins the batch switch off.
+  UPDATE public.app_settings SET setting_value = 'false' WHERE setting_key = 'field_batch_stock_enabled';
   INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES
     (v_admin, 'd1-admin-' || v_sfx || '@example.invalid', '{"full_name":"[SMOKE] D1 Admin","role":"admin"}'::jsonb),
     (v_rep_a, 'd1-repa-' || v_sfx || '@example.invalid', '{"full_name":"[SMOKE] D1 Rep A","role":"sales_rep"}'::jsonb),
