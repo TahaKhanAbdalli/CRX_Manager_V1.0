@@ -4,6 +4,7 @@ import {
   unitsForAcres,
   sellsWholeItems,
   savedPriceUnit,
+  pdfLineRate,
   getTierPrice,
   getQuoteTierPrice,
   isTierPriceMissing,
@@ -220,6 +221,24 @@ describe('getConversionFactor', () => {
 // ---------------------------------------------------------------------------
 // recalcItem — core pricing logic
 // ---------------------------------------------------------------------------
+
+describe('pdfLineRate (Sol, v0.5.0 release review)', () => {
+  const line = { product: null, rate_unit: 'fl oz', actual_rate: 8, acres: null, price_per_unit: 16 };
+  it('keeps a stale saved 0 $/acre off a priced hand-typed line', () => {
+    expect(pdfLineRate({ ...line, calc_mode: 'units_direct', price_per_acre: 0 }).price_per_acre).toBeUndefined();
+  });
+  it('prints a hand-typed line $/acre from its rate, and a real $0.00 on a free product', () => {
+    expect(pdfLineRate({ ...line, calc_mode: 'units_direct', price_per_acre: 1 }).price_per_acre).toBe(1);
+    expect(pdfLineRate({ ...line, calc_mode: 'units_direct', price_per_acre: 0, price_per_unit: 0 }).price_per_acre).toBe(0);
+    // A tiny rate that rounds to $0.00 is rate-figured (it has oz/acre), so it prints.
+    expect(pdfLineRate({ ...line, calc_mode: 'units_direct', actual_rate: 0.1, oz_per_acre: 0.1, price_per_acre: 0 }).price_per_acre).toBe(0);
+  });
+  it('needs a rate on a hand-typed line and acres on a rate x acres line', () => {
+    expect(pdfLineRate({ ...line, calc_mode: 'units_direct', actual_rate: 0, price_per_acre: 1 }).price_per_acre).toBeUndefined();
+    expect(pdfLineRate({ ...line, calc_mode: 'rate_acres', price_per_acre: 1 }).price_per_acre).toBeUndefined();
+    expect(pdfLineRate({ ...line, calc_mode: 'rate_acres', acres: 10, price_per_acre: 0 }).price_per_acre).toBe(0);
+  });
+});
 
 describe('savedPriceUnit (#3582)', () => {
   const product = makeProduct({ inventory_unit: 'Gallon' });
