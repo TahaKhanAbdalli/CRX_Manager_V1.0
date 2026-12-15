@@ -78,7 +78,7 @@ import { formatMsrp } from '../lib/productMsrp';
 import BookingDrawLines, { type DrawRow } from '../components/quotes/BookingDrawLines';
 import RolloverClosePrompt from '../components/quotes/RolloverClosePrompt';
 import { BelowCostApprovalHandledError, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
-import { acresForUnits, catalogPricePerAcre, computeQuoteTotals, exactRound2, rateUnitOf, sellsWholeItems, unitsForAcres, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine, savedPriceUnit } from '../lib/quoteCalc';
+import { acresForUnits, catalogPricePerAcre, computeQuoteTotals, exactRound2, finiteQuoteRate, rateUnitOf, sellsWholeItems, unitsForAcres, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine, savedPriceUnit } from '../lib/quoteCalc';
 import { findQuoteSaveProblems, notSavedMessage, type SaveProblemTarget } from '../lib/quoteSaveCheck';
 import { buildCommissionSplitPatch, nextLoadedSplitSnapshot } from '../lib/commissionSplitConcurrency';
 import {
@@ -1927,7 +1927,7 @@ function QuoteBuilder() {
               ? { rowId: item.id, productId: item.product_id, cost: item.current_cost }
               : undefined,
             suggested_rate: item.suggested_rate,
-            actual_rate: item.actual_rate,
+            actual_rate: finiteQuoteRate(item.actual_rate),
             rate_unit: item.rate_unit,
             oz_per_acre: item.oz_per_acre,
             price_per_acre: item.price_per_acre,
@@ -3348,7 +3348,7 @@ function QuoteBuilder() {
             ...(item.grower_confirmed_cents === Math.round(item.price_per_unit * 100) ? { grower_confirmed: true } : {}),
             current_cost: item.current_cost,
             suggested_rate: item.suggested_rate,
-            actual_rate: item.actual_rate,
+            actual_rate: finiteQuoteRate(item.actual_rate),
             rate_unit: item.rate_unit,
             oz_per_acre: item.oz_per_acre,
             price_per_acre: item.price_per_acre,

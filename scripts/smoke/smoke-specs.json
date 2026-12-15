@@ -1161,6 +1161,12 @@
         "lifecycle"
       ]
     },
+    "_quote_item_per_acre_from_rate_20270428": {
+      "chain": "smoke-quote-per-acre-finite-rate.sql",
+      "area": ["pricing", "regression"],
+      "description": "REQUIRES 20270428230900. Save typed quantities with missing, nonpositive, non-finite and valid rates. Check both per-acre values and the billed total including a rounded-up purchase.",
+      "covers": ["_quote_item_per_acre_from_rate_20270428", "save_quote"]
+    },
     "save_quote": {
       "chain": "smoke-save-quote-drawn-guard.sql",
       "description": "Drawn-product edit guard (A4): reducing a booking below its drawn quantity and removing a drawn product both raise BOOKING_OVERDRAWN; a legal reduce keeps booked/drawn/status consistent and the booking still closes at the new total; a no-draws control quote edits freely.",
