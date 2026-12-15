@@ -39,6 +39,24 @@ describe('readDuplicateOutcome', () => {
 });
 
 describe('parseDuplicateDetail', () => {
+  const redacted = (over: object = {}) => JSON.stringify({
+    kind: 'receipt', payment_date: null, match_count: null, matches: [], redacted: true, match_token: 'tok',
+    entered: [{ field: 'reference', number: '111' }], ...over,
+  });
+
+  it('reads a redacted refusal: the token and the entries that matched, no receipts and no count', () => {
+    expect(parseDuplicateDetail(redacted())).toEqual({
+      token: 'tok', matchCount: null, matches: [], entered: [{ field: 'reference', number: '111' }],
+    });
+    expect(parseDuplicateDetail(redacted({ matches: [match()] }))).toBeNull();
+    expect(parseDuplicateDetail(redacted({ match_token: '' }))).toBeNull();
+  });
+
+  it('never invents an entry the database did not send', () => {
+    expect(parseDuplicateDetail(redacted({ entered: [{ field: 'memo', number: '1' }, { field: 'reference', number: ' ' }] }))?.entered)
+      .toBeUndefined();
+  });
+
   it('never reports fewer matches than it lists', () => {
     expect(parseDuplicateDetail(detail({ match_count: 0 }))?.matchCount).toBe(1);
     expect(parseDuplicateDetail(detail({ match_count: 9 }))?.matchCount).toBe(9);
@@ -69,6 +87,25 @@ describe('duplicateCheckMessage', () => {
     const text = duplicateCheckMessage({ refusal: parseDuplicateDetail(detail()) }, ' #1234 ');
     expect(text.startsWith('You entered check number #1234. ')).toBe(true);
     expect(duplicateCheckMessage({ refusal: parseDuplicateDetail(detail()) })).not.toContain('You entered');
+  });
+
+  it('names the entry that matched, not the first field typed (Sol r2)', () => {
+    const refusal = parseDuplicateDetail(detail({ entered: [{ field: 'reference', number: '111' }] }));
+    const text = duplicateCheckMessage({ refusal }, '222');
+    expect(text.startsWith('You entered reference number 111. ')).toBe(true);
+    expect(text).not.toContain('222');
+    expect(text).toContain('a receipt with this reference number and amount');
+  });
+
+  it('shows a redacted refusal without any receipt or count', () => {
+    const refusal = parseDuplicateDetail(JSON.stringify({
+      kind: 'receipt', match_count: null, matches: [], redacted: true, match_token: 'tok',
+      entered: [{ field: 'check_number', number: '222' }, { field: 'reference', number: '222' }],
+    }));
+    const text = duplicateCheckMessage({ refusal });
+    expect(text).toBe('You entered check number 222 and reference number 222. This customer already has at least one receipt with '
+      + 'this number and amount. Check Payment History first, or ask an admin to check it. Record it again only if this is a different check.');
+    expect(text).not.toMatch(/\$|dated|1\. /);
   });
 
   it('falls back to plain words without a usable detail', () => {

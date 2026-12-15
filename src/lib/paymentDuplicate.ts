@@ -29,11 +29,19 @@ export interface DuplicateMatch {
   shownDiffers: boolean;
 }
 
+/** One of the person's OWN entries that matched: the check number or the reference, as they typed it. */
+export interface EnteredMatch {
+  field: 'check_number' | 'reference';
+  number: string;
+}
+
 export interface DuplicateRefusal {
   token: string;
   effectivePaymentDate?: string;
-  matchCount: number;
+  /** Null when the database withholds the count (callers outside admin and Office get no receipt details). */
+  matchCount: number | null;
   matches: DuplicateMatch[];
+  entered?: EnteredMatch[];
 }
 
 /** A duplicate refusal: `refusal` is null when the database's detail is missing or malformed (no Record Anyway then). */
@@ -59,20 +67,35 @@ function readMatch(value: unknown): DuplicateMatch | null {
   };
 }
 
-/** The token and matches from the refusal's DETAIL text, or null when anything is missing or malformed. */
+function readEntered(value: unknown): EnteredMatch[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const read = value.filter((e): e is EnteredMatch => isRecord(e) && (e.field === 'check_number' || e.field === 'reference')
+    && typeof e.number === 'string' && e.number.trim() !== '');
+  return read.length ? read.map(({ field, number }) => ({ field, number: number.trim() })) : undefined;
+}
+
+/**
+ * The token and matches from the refusal's DETAIL text, or null when anything is missing or malformed. A redacted
+ * refusal (sales reps and others outside admin and Office) lists no receipts and no count, only the token and which of
+ * the person's own entries matched.
+ */
 export function parseDuplicateDetail(details: unknown): DuplicateRefusal | null {
   if (typeof details !== 'string') return null;
   let parsed: unknown;
   try { parsed = JSON.parse(details); } catch { return null; }
   if (!isRecord(parsed)) return null;
   const { match_token: token, match_count: count, matches } = parsed;
-  if (typeof token !== 'string' || token === '' || !Array.isArray(matches) || matches.length === 0) return null;
+  const redacted = parsed.redacted === true;
+  if (typeof token !== 'string' || token === '' || !Array.isArray(matches)) return null;
+  if (redacted ? matches.length !== 0 : matches.length === 0) return null;
   const read = matches.map(readMatch);
   if (read.some((m) => m === null)) return null;
-  const total = typeof count === 'number' && Number.isSafeInteger(count) && count >= matches.length ? count : matches.length;
+  const total = redacted ? null
+    : typeof count === 'number' && Number.isSafeInteger(count) && count >= matches.length ? count : matches.length;
   const day = parsed.effective_payment_date;
   if (day !== undefined && (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day))) return null;
-  return { token, effectivePaymentDate: day, matchCount: total, matches: read as DuplicateMatch[] };
+  const entered = readEntered(parsed.entered);
+  return { token, effectivePaymentDate: day, matchCount: total, matches: read as DuplicateMatch[], ...(entered ? { entered } : {}) };
 }
 
 /** Null when this is not the duplicate-check refusal; otherwise the refusal (or null detail to fall back to plain words). */
@@ -111,12 +134,23 @@ function dated(day: string | null): string {
  * The dialog text: the number the person typed, then each earlier receipt as its own numbered sentence (up to the five
  * the database sends, then "and N more"). The dialog shows plain text, so the receipts are numbered, not line-broken.
  */
+const FIELD_WORDS = { check_number: 'check number', reference: 'reference number' } as const;
+
 export function duplicateCheckMessage(outcome: DuplicateOutcome, typedNumber?: string): string {
   const refusal = outcome.refusal;
   if (!refusal) return plainDuplicateMessage(outcome);
-  const number = outcome.nonCheck ? 'reference number' : 'check number';
+  const entered = refusal.entered ?? [];
+  // The database says which of the person's own entries matched; older refusals fall back to the number passed in.
+  const number = entered.length === 1 ? FIELD_WORDS[entered[0].field]
+    : entered.length > 1 ? 'number' : outcome.nonCheck ? 'reference number' : 'check number';
   const payment = outcome.nonCheck ? 'payment' : 'check';
-  const typed = typedNumber?.trim() ? `You entered ${number} ${typedNumber.trim()}. ` : '';
+  const typed = entered.length
+    ? `You entered ${entered.map((e) => `${FIELD_WORDS[e.field]} ${e.number}`).join(' and ')}. `
+    : typedNumber?.trim() ? `You entered ${number} ${typedNumber.trim()}. ` : '';
+  if (refusal.matchCount === null) {
+    return `${typed}This customer already has at least one receipt with this ${number} and amount. `
+      + `Check Payment History first, or ask an admin to check it. Record it again only if this is a different ${payment}.`;
+  }
   const lines = refusal.matches.map((m, i) => {
     const what = KIND_WORDS[m.kind] ?? 'receipt';
     const shown = m.shownNumber ? ` Payment History shows its number as ${m.shownNumber}.` : '';
