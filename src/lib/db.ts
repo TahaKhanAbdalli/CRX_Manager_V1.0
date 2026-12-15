@@ -236,6 +236,7 @@ export const RpcErrorCodes = {
   BOOKING_HAS_ACTIVE_JOBS: 'BOOKING_HAS_ACTIVE_JOBS',
   // create_job_from_quote_section — an accepted booking is a chemical sale; make a standalone job (U5 #103)
   QUOTE_ALREADY_CONVERTED: 'QUOTE_ALREADY_CONVERTED',
+  JOB_QUOTE_UNIT_MISMATCH: 'JOB_QUOTE_UNIT_MISMATCH',
   // post_invoice / post_invoice_group ship-now-price-later gate (sell-side roadmap #2)
   PRICING_INCOMPLETE: 'PRICING_INCOMPLETE',
   // post_invoice / post_invoice_group deliver-before-billing gate (Wave A fix #5,
