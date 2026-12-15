@@ -1,0 +1,7 @@
+## 2026-12-14 — Sol round stop names the branch's PR for an unpushed follow-up commit
+
+A later commit on an open PR's branch gets its Sol review before it is pushed, so no PR has it as its head. The full run then took the "no PR yet" path, which refuses whenever the branch has a PR, while `--dry-run` named the PR from an unverified `gh pr view` and reported the round as unlocked (CMP-2, #3947: dry run "found", real run "SOL ROUND STOP").
+
+`scripts/write-codex-push-proof.mjs` now uses one strict lookup, `verifiedBranchPr()`, in both the dry run and the full run, for the round count, its report and the round-6 stop only. The branch's PR counts only when the full open-PR list reads cleanly, exactly one open PR from any repository uses the branch name, it is from this repository into the Sol target's branch under exactly that name, no open PR (that one included) has this commit as its head, and its published head is a strictly earlier ancestor of the reviewed commit. Anything else counts as no PR. The pre-flight, carries, skips and the proof still use only the PR whose head is exactly the reviewed commit.
+
+Proof: `node scripts/write-codex-push-proof.test.mjs` passes with new positive and denial cases (a mutation that drops the ancestor check fails it); a read-only call against real GitHub data returns #3947 for the unpushed CMP-2 commit `6466d8e5` on `codex/cmp2-db` and no PR for the wrong base, a non-descendant commit, a case-changed branch name or another branch. Not run: a real round-6 Sol run on CMP-2 (that is the CMP-2 owner's next step).

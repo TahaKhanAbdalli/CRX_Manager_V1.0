@@ -35,6 +35,7 @@ import {
   solRoundGate,
   solRoundStatusLine,
   verifiedPreprIssue,
+  verifiedBranchPr,
   PREPR_APPROVAL_LINE,
   futureDecisionLogDates,
   centralDate,
@@ -2686,6 +2687,54 @@ not json
       assert.equal(verifiedPreprIssue({ decisionLog: filled.replace(/^(\*\*Decision[^\n]*)$/m, `$1\n${yes}`), branch, today, gh: gh(), owner: "o", name: "n", headSha: "a".repeat(40) }), 3330, "pre-PR: the filled template plus the approval line counts");
       assert.match(solRoundStatusLine({ round: 6, prNumber: null, decisionLog: issueLog, today, preprIssue: 3330, branch }), /before it opens an open issue and this branch: found\)\.$/, "pre-PR: status line says found");
       assert.match(solRoundStatusLine({ round: 6, prNumber: null, decisionLog: issueLog, today, branch }), /: none yet\)\.$/, "pre-PR: status line says none yet without verification");
+    }
+    // Round PR for an unpushed follow-up (Mason, 2026-12-14, CMP-2 #3947): strict, unique, same repo, right base, ancestor head.
+    {
+      const branch = "codex/cmp-2";
+      const repo = { full_name: "croprxsolutions/CRX_Manager_V1.0" };
+      const head = "d".repeat(40);
+      const published = "e".repeat(40);
+      const pr = (over = {}) => ({ number: 3947, state: "open", head: { ref: branch, sha: published, repo }, base: { ref: "staging", repo }, ...over });
+      const other = { number: 7, state: "open", head: { ref: "other/branch", sha: "b".repeat(40), repo }, base: { ref: "staging", repo } };
+      const asked = [];
+      const find = ({ pulls = [[other, pr()]], fail = false, ancestor = true, b = branch, baseRef = "staging", headSha = head, owner = "croprxsolutions" } = {}) =>
+        verifiedBranchPr({
+          owner, name: "CRX_Manager_V1.0", branch: b, baseRef, headSha,
+          gh: (args) => { if (fail) throw new Error("gh failed"); return JSON.stringify(pulls); },
+          isAncestor: (a, d) => { asked.push([a, d]); return typeof ancestor === "function" ? ancestor(a, d) : ancestor; },
+        });
+      assert.equal(find(), 3947, "branch PR: the one same-repo PR on this branch into staging, published head an ancestor, counts");
+      assert.deepEqual(asked.at(-1), [published, head], "branch PR: asks git whether the PR's published head is an ancestor of the reviewed commit");
+      assert.equal(find({ pulls: [[other], [pr()]] }), 3947, "branch PR: found on a later page");
+      assert.equal(find({ ancestor: false }), null, "branch PR: a published head that is not an ancestor refuses (diverged or unknown commit)");
+      assert.equal(find({ ancestor: (a, d) => a === d }), null, "branch PR: only a true ancestor answer counts");
+      assert.equal(find({ pulls: [[pr(), pr({ number: 3950, base: { ref: "main", repo } })]] }), null, "branch PR: two open PRs on this branch (any base) refuse as ambiguous");
+      assert.equal(find({ pulls: [[pr(), pr({ number: 3951, head: { ref: branch.toUpperCase(), sha: "f".repeat(40), repo: { full_name: "fork/CRX" } } })]] }), null, "branch PR: a fork's same-named PR (any case) refuses as ambiguous");
+      assert.equal(find({ pulls: [[pr({ head: { ref: branch, sha: published, repo: { full_name: "fork/CRX_Manager_V1.0" } } })]] }), null, "branch PR: a PR from a fork refuses");
+      assert.equal(find({ pulls: [[pr({ head: { ref: branch, sha: published, repo: null } })]] }), null, "branch PR: a PR whose head repository is gone refuses");
+      assert.equal(find({ pulls: [[pr({ base: { ref: "staging", repo: { full_name: "other/repo" } } })]] }), null, "branch PR: a PR into another repository refuses");
+      assert.equal(find({ pulls: [[pr({ base: { ref: "main", repo } })]] }), null, "branch PR: a PR into the wrong base refuses");
+      assert.equal(find({ baseRef: "main" }), null, "branch PR: the base must be the Sol target's branch");
+      assert.equal(find({ pulls: [[pr({ head: { ref: branch.toUpperCase(), sha: published, repo } })]] }), null, "branch PR: a case-only name match refuses");
+      assert.equal(find({ pulls: [[pr(), { ...other, head: { ...other.head, sha: head.toUpperCase() } }]] }), null, "branch PR: another open PR with this exact commit as its head refuses");
+      assert.equal(find({ pulls: [[pr({ head: { ref: branch, sha: head, repo } })]] }), null, "branch PR: a PR whose head is already this commit takes the exact-head path, never this one (Luna MED r2)");
+      assert.equal(find({ pulls: [[pr({ state: "closed" })]] }), null, "branch PR: a non-open record refuses");
+      assert.equal(find({ pulls: [[other]] }), null, "branch PR: no PR on this branch is no PR");
+      assert.equal(find({ pulls: [[other, { number: 9, state: "open", head: { ref: "x" } }]] }), null, "branch PR: any malformed record refuses the whole list");
+      assert.equal(find({ pulls: [[other, pr({ number: 0 })]] }), null, "branch PR: a PR number of 0 refuses");
+      assert.equal(find({ pulls: [] }), null, "branch PR: an answer with no pages refuses");
+      assert.equal(find({ pulls: {} }), null, "branch PR: an answer that is not pages refuses");
+      assert.equal(find({ fail: true }), null, "branch PR: an unreadable PR list refuses");
+      assert.equal(find({ b: "" }), null, "branch PR: a detached head refuses");
+      assert.equal(find({ b: "-x" }), null, "branch PR: an unsafe branch name refuses");
+      assert.equal(find({ headSha: "abc" }), null, "branch PR: a head that is not a full SHA refuses");
+      assert.equal(find({ owner: "a b" }), null, "branch PR: an unsafe owner refuses");
+      // The found PR takes the PR path: today's entry naming it unlocks; the pre-PR path never applies to it.
+      const named = logWith("2026-11-09 — PR #3947 Sol round 6", "**Decision (Mason, 2026-11-09):** run round 6 on #3947.");
+      assert.equal(solRoundGate({ round: 6, prNumber: find(), decisionLog: named, today }).refuse, false, "branch PR: today's decision naming the verified PR unlocks the real run");
+      assert.equal(solRoundGate({ round: 6, prNumber: find(), decisionLog: named, today, dryRun: true }).message, null, "branch PR: the dry run agrees with the real run");
+      assert.equal(solRoundGate({ round: 6, prNumber: find({ ancestor: false }) ?? undefined, decisionLog: named, today }).refuse, true, "branch PR: an unverified PR leaves the stop in place");
+      assert.match(solRoundStatusLine({ round: 6, prNumber: find(), decisionLog: named, today }), /round 6 on PR #3947 .*: found\)\.$/, "branch PR: the status line names the PR");
     }
     assert.deepEqual(solRoundGate({ round: 5, prNumber: 1653, decisionLog: "", today }), { refuse: false, message: null }, "round stop: round 5 proceeds");
     // #3150: lines appended under an older entry did not count, and the stop did not say so.
