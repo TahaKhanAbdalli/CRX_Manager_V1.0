@@ -8,7 +8,6 @@ const b2ProductWriterSurfaces = [
   'src/pages/BlendTicketDetail.tsx',
   'src/components/field-app/FieldAppChemicalEntry.tsx',
   'src/pages/JobDetail.tsx',
-  'src/pages/NewPurchaseOrder.tsx',
   'src/pages/PurchaseOrderDetail.tsx',
   'src/components/receiving/QuickReceivePanel.tsx',
   'src/pages/Rebates.tsx',
@@ -21,6 +20,17 @@ describe('Stage B2 Product presentation adoption', () => {
     const source = readFileSync(resolve(root, file), 'utf8');
     expect(source.includes('ProductOptionPresentation') || source.includes('ProductSearchResultRow')).toBe(true);
     expect(source).toContain('product_family:product_families(name)');
+  });
+
+  it('keeps exact-SKU details in both the New PO lines and its product picker', () => {
+    const page = readFileSync(resolve(root, 'src/pages/NewPurchaseOrder.tsx'), 'utf8');
+    expect(page).toContain('product_family:product_families(name)');
+    expect(page).toContain('<NewPurchaseOrderItems');
+    expect(page).toContain('<NewPurchaseOrderProductPicker');
+    const lines = readFileSync(resolve(root, 'src/components/purchase-orders/NewPurchaseOrderItems.tsx'), 'utf8');
+    const picker = readFileSync(resolve(root, 'src/components/purchase-orders/NewPurchaseOrderProductPicker.tsx'), 'utf8');
+    expect(lines).toContain('<ProductOptionDetails product={product}');
+    expect(picker).toContain('<ProductSearchResultRow');
   });
 
   it('keeps PurchaseOrderDetail in the persistent Product-ID writer guard', () => {
