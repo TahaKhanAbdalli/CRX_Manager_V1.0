@@ -371,6 +371,11 @@ function LineAcres({ item, onAcres, disabled }: { item: LocalItem; onAcres: (acr
   );
 }
 
+/** KI-193: the database names the line or rolled-over product a first send refused and what to do. */
+const isNamedSendRefusal = (err: unknown) =>
+  [RpcErrorCodes.QUOTE_FIRST_SEND_NOT_READY, RpcErrorCodes.ROLLOVER_SOURCE_CHANGED,
+    RpcErrorCodes.ROLLOVER_FIRM_NEEDS_DATE, RpcErrorCodes.ROLLOVER_SOURCE_NOT_SENT].some((code) => hasRpcCode(err, code));
+
 /** A section note's box, drawn where its text prints. Clear empties it and keeps it open; Remove
  *  closes it. An empty note saves as none either way. */
 function SectionNoteEditor({ id, where, value, disabled, onChange, onClear, onRemove }: {
@@ -4381,10 +4386,7 @@ function QuoteBuilder() {
         setStaleSaveOpen(true);
         toast('error', 'The quote changed before it could be marked presented. Reload and review it before trying again.');
       } else {
-        // KI-193: the database names the line or rolled-over product a first send refused and what to do.
-        const named = [RpcErrorCodes.QUOTE_FIRST_SEND_NOT_READY, RpcErrorCodes.ROLLOVER_SOURCE_CHANGED,
-          RpcErrorCodes.ROLLOVER_FIRM_NEEDS_DATE, RpcErrorCodes.ROLLOVER_SOURCE_NOT_SENT].some((code) => hasRpcCode(err, code));
-        toast('error', named ? sanitizeError(err) : 'Failed to mark as presented');
+        toast('error', isNamedSendRefusal(err) ? sanitizeError(err) : 'Failed to mark as presented');
       }
       return false;
     }
