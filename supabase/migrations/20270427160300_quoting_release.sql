@@ -7,7 +7,8 @@
 --   quote expiry       _create_quote_version_owner_impl (#3850, 20270428100000): a sent quote expires at the end of its
 --                      own season (a rollover's later season), never before the end of today's.
 --   Schedule job       _create_job_from_quote_section_replay_impl_20261015 (#3866 + #3751; 20270428130000, 20270429070000):
---                      only the booking's saved rep or an admin, and only from a Firm or Maybe pass, as Mason decided.
+--                      only the booking's saved rep or an admin (Mason 2026-12-14). The rule is WHO may schedule, not which
+--                      pass: a Just quoting pass can be scheduled, as on live today.
 --   job units          _job_chemical_unit_convertible and its two triggers (20270429070000, 20270429100300, 20270429110000):
 --                      a job line scheduled from a booking must use a unit the stock converter can read.
 --   $/acre             _quote_item_per_acre_from_rate_20270428 and its trigger (#3943/#3972; 20270428170000,
