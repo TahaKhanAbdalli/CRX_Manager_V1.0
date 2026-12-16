@@ -151,6 +151,9 @@ Live had one draft quote, no open booking and no active job when these were logg
   while open in another tab can still be scheduled. A saved quantity labelled "Gallon" on "Gal" stock is refused.
 - A mistyped rollover season (2207 for 2027) is accepted and sets how long the booked price holds.
 - A hand-typed line whose rate unit does not fit its product still prints that rate on the PDF.
+- A new download of a quote sent before this release can print a section $/acre a few cents different on ordinary rate
+  lines: it is now price × rate, not the rounded total ÷ acres (Mason 2026-12-14). Totals do not move.
+- The 0-acre Schedule job refusal is on the screen only; an old open tab can still plan a job on 0 acres.
 - A quote left open across the season change can show the next season's expiry; downloading an already sent quote
   rebuilds it from today's lines.
 - $/acre: a rate so small that both per-acre figures round to 0 is left off the PDF; the catalog figure can be a cent
