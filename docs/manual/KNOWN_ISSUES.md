@@ -130,10 +130,14 @@ frozen version in the service. Rule needed first: may a rep email another rep's 
 - Reopening the quote before the mail call finishes: the screen can show no email sent, and a second click sends a second copy.
 - Two sends in flight, and the first one's mail call fails: its retry asks for a reload instead of retrying the saved version.
 - The read that checks a save fails: the screen says the lines changed and asks for a reload when they did not.
-- A rolled-over remainder so small that its acres round to 0: the first send is refused until the line is set by quantity.
+- The mail service refuses a send after the rep has moved to another quote: the rep is not told on screen (it is logged).
+- PDF layout and column choices stay usable while Email is saving: the attachment uses the choices at the click.
+- The "Check the prices set by hand" question lists products without their section, so the same product with two manual
+  prices is not told apart. The rollover-draft lookup answers yes for a cancelled rollover that was never sent (no visible effect).
 - Already there before KI-193: a late Mark as presented reply can change the next quote's status on screen; a rollover reply
-  can take over a reopened rollover window; a cancelled rollover keeps its season for the next one; Mark as presented and Book
-  and draw all save a rolled-over draft first, which works its quantities out again from rounded acres.
+  can take over a reopened rollover window; a cancelled rollover keeps its season for the next one; a draft rolled
+  over before KI-193 goes live still has acres kept to 0.01, so a save can move its quantity by a few hundredths; and
+  `save_quote` called directly can mark a draft sent without a version (the app never does).
 
 ### KI-193 — A duplicated or template quote can be emailed without being repriced or checked
 

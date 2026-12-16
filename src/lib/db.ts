@@ -134,6 +134,10 @@ export const RpcErrorCodes = {
   QUOTE_ALL_PRODUCTS_TURNED_OFF: 'QUOTE_ALL_PRODUCTS_TURNED_OFF',
   // 20270424000000: an open booking whose turned-off product still has anything left to roll over (Taha 2026-12-11, option 2).
   ROLLOVER_PRODUCT_TURNED_OFF: 'ROLLOVER_PRODUCT_TURNED_OFF',
+  // 20270420170000 (B7): a rolled-over booking's first send names the product or section to fix.
+  ROLLOVER_SOURCE_CHANGED: 'ROLLOVER_SOURCE_CHANGED',
+  ROLLOVER_FIRM_NEEDS_DATE: 'ROLLOVER_FIRM_NEEDS_DATE',
+  ROLLOVER_SOURCE_NOT_SENT: 'ROLLOVER_SOURCE_NOT_SENT',
   // 20270427160200 (KI-193): a never-sent draft's first send names a line that is not ready (save it first).
   QUOTE_FIRST_SEND_NOT_READY: 'QUOTE_FIRST_SEND_NOT_READY',
   EMPTY_DRAW: 'EMPTY_DRAW',

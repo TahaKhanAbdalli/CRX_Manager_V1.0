@@ -190,6 +190,8 @@ vi.mock('../lib/db', async () => {
       QUOTE_RESEND_REQUIRED: 'QUOTE_RESEND_REQUIRED', ROLLOVER_ALREADY_ROLLED: 'ROLLOVER_ALREADY_ROLLED',
       BOOKING_FULLY_DRAWN: 'BOOKING_FULLY_DRAWN', QUOTE_ALL_PRODUCTS_TURNED_OFF: 'QUOTE_ALL_PRODUCTS_TURNED_OFF',
       ROLLOVER_PRODUCT_TURNED_OFF: 'ROLLOVER_PRODUCT_TURNED_OFF',
+      QUOTE_FIRST_SEND_NOT_READY: 'QUOTE_FIRST_SEND_NOT_READY', ROLLOVER_SOURCE_CHANGED: 'ROLLOVER_SOURCE_CHANGED',
+      ROLLOVER_FIRM_NEEDS_DATE: 'ROLLOVER_FIRM_NEEDS_DATE', ROLLOVER_SOURCE_NOT_SENT: 'ROLLOVER_SOURCE_NOT_SENT',
     },
     rpcCodeDetail: (error: { message?: string }, code: string) => (
       hasRpcCode(error, code) ? (error.message ?? '').slice(code.length + 1).trim() : null
@@ -8225,6 +8227,18 @@ describe('QuoteBuilder', () => {
       expect(rpcNames()).not.toContain('save_quote');
       fireEvent.click(within(check).getByRole('button', { name: 'Keep them and send' }));
       await waitFor(() => expect(rpcNames()).toContain('create_quote_version'));
+    });
+
+    it('Mark as presented shows why a rolled-over booking was refused (KI-193, Sol r5 MED)', async () => {
+      serveDraft({ price_per_unit: 10, total_price: 20 });
+      const served = mockRpc.getMockImplementation()!;
+      mockRpc.mockImplementation((name: string, args?: unknown) => (name === 'create_quote_version'
+        ? Promise.resolve({ data: null, error: { code: 'P0001', message: "ROLLOVER_SOURCE_CHANGED: Check Atrazine 4L: last season's booking now has 538.77 Gal Firm left, but this booking holds 588.77." } })
+        : served(name, args)));
+      fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+      const preview = await screen.findByRole('dialog', { name: 'Preview and send' });
+      fireEvent.click(within(preview).getByRole('button', { name: 'Mark as presented' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('now has 538.77 Gal Firm left')));
     });
 
     it('KI-193 review: the price check says "not set" for a product with no tier price, not $0.00', async () => {
