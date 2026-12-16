@@ -1,7 +1,7 @@
 -- ============================================================================
--- 20270430120000_quote_first_send_check
+-- 20270427160200_quote_first_send_check
 -- KI-193 (#2182): a never-sent draft is checked before its first version is frozen (Taha 2026-12-11).
--- STATUS: NOT APPLIED. Main restamps at merge time.
+-- STATUS: NOT APPLIED. Hotfix ahead of v0.5.0, so it is stamped below the migrations waiting on staging.
 -- ============================================================================
 -- WHY: create_quote_version freezes whatever the quote rows hold. A duplicated quote (duplicate_quote) keeps the
 --   old quote's prices; a template draft (create_quote_from_template) has rates but no acres. Emailed without the
@@ -9,7 +9,7 @@
 --   2026-10-14) and without the screen's line checks, it went out at the old price or at $0.00, and conversion then
 --   treated that as the sent price. docs/manual/KNOWN_ISSUES.md KI-193.
 --
--- WHAT: trigger a_quote_first_send_ready_20270430120000, BEFORE INSERT on quote_versions, first version of a quote
+-- WHAT: trigger a_quote_first_send_ready_20270427160200, BEFORE INSERT on quote_versions, first version of a quote
 --   only (no earlier version: the moment save_quote's price lock starts). It reads the version's own snapshot (the
 --   exact lines being frozen) and refuses with QUOTE_FIRST_SEND_NOT_READY, naming the first line in document order:
 --     - a units line with no quantity;
@@ -38,20 +38,20 @@
 
 SET LOCAL lock_timeout = '5s';
 
-CREATE TEMP TABLE quote_first_send_check_20270430120000_tx ON COMMIT DROP AS
+CREATE TEMP TABLE quote_first_send_check_20270427160200_tx ON COMMIT DROP AS
 SELECT pg_current_xact_id()::text AS transaction_id;
 
 DO $preflight$
 BEGIN
-  IF to_regclass('pg_temp.quote_first_send_check_20270430120000_tx') IS NULL THEN
+  IF to_regclass('pg_temp.quote_first_send_check_20270427160200_tx') IS NULL THEN
     RAISE EXCEPTION 'QUOTE_FIRST_SEND_CHECK_PREFLIGHT: apply this file as one transaction';
   END IF;
-  IF (SELECT transaction_id FROM pg_temp.quote_first_send_check_20270430120000_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+  IF (SELECT transaction_id FROM pg_temp.quote_first_send_check_20270427160200_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'QUOTE_FIRST_SEND_CHECK_PREFLIGHT: apply this file as one transaction';
   END IF;
-  IF to_regprocedure('public._quote_first_send_ready_20270430120000()') IS NOT NULL
+  IF to_regprocedure('public._quote_first_send_ready_20270427160200()') IS NOT NULL
      OR to_regprocedure('public.quote_is_rollover_draft(uuid)') IS NOT NULL
-     OR EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'a_quote_first_send_ready_20270430120000') THEN
+     OR EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'a_quote_first_send_ready_20270427160200') THEN
     RAISE EXCEPTION 'QUOTE_FIRST_SEND_CHECK_PREFLIGHT: already applied';
   END IF;
   -- The snapshot this trigger reads is built by the one function that inserts versions: pin it.
@@ -59,8 +59,9 @@ BEGIN
         AND p.prosrc ~* 'insert\s+into\s+(public\.)?quote_versions') <> 1
      OR NOT EXISTS (SELECT 1 FROM pg_proc p
         WHERE p.oid = to_regprocedure('public._create_quote_version_owner_impl(uuid,uuid,text,text)')
-          AND md5(replace(p.prosrc, chr(13), '')) = '2bdc517b52fcc63ac6c626449aafd43f') THEN
-    RAISE EXCEPTION 'QUOTE_FIRST_SEND_CHECK_PREFLIGHT: create_quote_version''s body is not the one staging has';
+          -- live's body (20261029100000), or staging's (20270428100000): they differ only in how expires_at is worked out.
+          AND md5(replace(p.prosrc, chr(13), '')) IN ('595999efb59402a23a4273beb30b42be', '2bdc517b52fcc63ac6c626449aafd43f')) THEN
+    RAISE EXCEPTION 'QUOTE_FIRST_SEND_CHECK_PREFLIGHT: create_quote_version''s body is neither live''s nor staging''s';
   END IF;
   -- B7's Send check, re-emitted below with one change: the staging body, owner only.
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
@@ -83,7 +84,7 @@ BEGIN
 END
 $preflight$;
 
-CREATE FUNCTION public._quote_first_send_ready_20270430120000()
+CREATE FUNCTION public._quote_first_send_ready_20270427160200()
  RETURNS trigger
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -151,7 +152,7 @@ BEGIN
 END;
 $function$;
 
-REVOKE ALL ON FUNCTION public._quote_first_send_ready_20270430120000() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public._quote_first_send_ready_20270427160200() FROM PUBLIC, anon, authenticated, service_role;
 
 -- Read-only, for the quote screen: is this a never-sent draft made by a rollover? (Taha 2026-12-11, D1: a rolled-over
 -- draft skips the screen's pre-send save, which would re-derive its copied quantities from rounded acres and slip
@@ -291,18 +292,18 @@ $b7_guard$;
 
 REVOKE ALL ON FUNCTION public._rollover_send_guard_20270417() FROM PUBLIC, anon, authenticated, service_role;
 
-CREATE TRIGGER a_quote_first_send_ready_20270430120000
+CREATE TRIGGER a_quote_first_send_ready_20270427160200
   BEFORE INSERT ON public.quote_versions
   FOR EACH ROW
-  EXECUTE FUNCTION public._quote_first_send_ready_20270430120000();
+  EXECUTE FUNCTION public._quote_first_send_ready_20270427160200();
 
 DO $postflight$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.quote_versions'::regclass
-                  AND tgname = 'a_quote_first_send_ready_20270430120000' AND tgenabled = 'O'
-                  AND tgfoid = to_regprocedure('public._quote_first_send_ready_20270430120000()')
+                  AND tgname = 'a_quote_first_send_ready_20270427160200' AND tgenabled = 'O'
+                  AND tgfoid = to_regprocedure('public._quote_first_send_ready_20270427160200()')
                   AND (tgtype & 2) <> 0 AND (tgtype & 4) <> 0 AND (tgtype & 1) <> 0)  -- BEFORE, INSERT, ROW
-     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._quote_first_send_ready_20270430120000()')
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._quote_first_send_ready_20270427160200()')
                   AND md5(replace(p.prosrc, chr(13), '')) = '4ae5f1dae2c9702c58937cd408c9fea9'
                   AND p.proowner = 'postgres'::regrole AND p.prosecdef
                   AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
