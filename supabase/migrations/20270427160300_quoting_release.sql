@@ -19,6 +19,8 @@
 --                      _booking_line_remaining (20270429060000) takes shared draws from Firm before Maybe.
 -- DATA: one pass over hand-typed quote lines (calc_mode units_direct) refigures their two per-acre columns only, as
 --   20270428170000 does. Quantity, unit price, line and quote totals do not change; sent PDFs keep their own figures.
+--   It refuses if a quote already sent has a hand-typed line with acres or a rate: a new download of that quote would
+--   print another $/acre under the same number (Sol HIGH). Live had no hand-typed line on 2026-12-16 (read only).
 -- NOT HERE: receipts, field jobs, brand, prepay. Those stay in v0.5.0.
 -- v0.5.0 AFTER THIS: its original files pin the old bodies and refuse. Its batch needs a handover step first (see the
 --   migration record).
@@ -1194,6 +1196,22 @@ REVOKE ALL ON FUNCTION public._quote_item_per_acre_from_rate_20270428() FROM PUB
 CREATE TRIGGER trigger_d_quote_item_per_acre_from_rate
   BEFORE INSERT OR UPDATE ON public.quote_items
   FOR EACH ROW EXECUTE FUNCTION public._quote_item_per_acre_from_rate_20270428();
+
+-- A sent quote keeps the $/acre the grower was given. quote_items is locked by the ALTER above, so this holds to commit.
+DO $sent_quotes$
+DECLARE
+  v_sent text;
+BEGIN
+  SELECT string_agg(DISTINCT q.quote_number, ', ') INTO v_sent
+    FROM public.quote_items qi
+    JOIN public.quotes q ON q.id = qi.quote_id
+   WHERE qi.calc_mode = 'units_direct' AND (qi.acres > 0 OR qi.actual_rate > 0)
+     AND (q.status <> 'draft' OR EXISTS (SELECT 1 FROM public.quote_versions v WHERE v.quote_id = q.id));
+  IF v_sent IS NOT NULL THEN
+    RAISE EXCEPTION 'QUOTING_RELEASE_SENT_QUOTE: a new download would print another price per acre on: %', v_sent;
+  END IF;
+END;
+$sent_quotes$;
 
 UPDATE public.quote_items
    SET price_per_acre = price_per_acre

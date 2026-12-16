@@ -524,6 +524,17 @@ try {
   assert.notEqual(auto.status, 0);
   assert.match(auto.output, /run as one transaction/);
   assert.equal(md5Now(), OLD_MD5);
+  // A sent quote with a hand-typed line that has a rate or acres stops the apply: its $/acre would print differently.
+  for (const column of ['actual_rate', 'acres']) {
+    const setLine = (value) => psql(`BEGIN; SET LOCAL session_replication_role = replica;
+      UPDATE public.quote_items SET ${column} = ${value} WHERE quote_id = '${P1}'; COMMIT;`);
+    setLine('1');
+    const sentLine = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
+    assert.notEqual(sentLine.status, 0, column);
+    assert.match(`${sentLine.stdout}${sentLine.stderr}`, /QUOTING_RELEASE_SENT_QUOTE.*-P1/i);
+    assert.equal(md5Now(), OLD_MD5);
+    setLine('NULL');
+  }
   const applied = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
   assert.equal(applied.status, 0, `${applied.stdout}\n${applied.stderr}`);
   assert.equal(md5Now(), NEW_MD5);
