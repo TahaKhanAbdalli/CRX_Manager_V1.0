@@ -7,7 +7,7 @@ export interface ReleaseNotes {
 
 export const releaseNotes: ReleaseNotes = {
   "version": "0.5.0",
-  "date": "2026-12-16",
+  "date": "2026-12-17",
   "items": [
     "While a job is starting, its form is briefly locked so nothing you type can be lost.",
     "Section menus explain disabled actions, PO import supports keyboard removal, and reports distinguish planned acres and show zero without a minus sign.",

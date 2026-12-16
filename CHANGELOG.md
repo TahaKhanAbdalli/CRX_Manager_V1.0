@@ -2,7 +2,7 @@
 
 Releases of CRX Manager, newest first.
 
-## v0.5.0 (2026-12-16)
+## v0.5.0 (2026-12-17)
 
 #### 🐛 Bug Fixes
 * v0.5.0 apply review 7: receipt/payment feed admin+Office only, jobs start scheduled, owner-only jobs writes (#4103)
