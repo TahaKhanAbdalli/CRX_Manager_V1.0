@@ -9,10 +9,10 @@
  *              it, the tier line takes $12 and the manual $15 survives, in the sent version and the converted order.
  *              A re-send of a sent quote after another catalog change is not refused (the price lock holds); a
  *              rollover draft (priced at today's tier price) sends.
- *   Sol HIGH   a rolled-over Firm draft (588.77 gal on 58.88 rounded acres) whose old booking was drawn down to 538.77
- *              left: the stale-price refusal asks for a save, the save stores 588.80 gal, and the retry is refused by
- *              B7 (ROLLOVER_SOURCE_CHANGED, any Firm quantity above what is left); lowered to 538.77 it sends. Before
- *              the candidate (and after the rollback) the saved 588.80 gal sends.
+ *   Sol HIGH   (r1, r3) a partly drawn Firm line is rolled over and its acres rounded to 0.01. The save the stale-price
+ *              refusal asks for keeps the copied quantity: 588.77 gal stays (was 588.80, over-held) and 588.89 gal
+ *              stays (was 588.80, 0.09 gal lost). Acres that divide exactly keep their rate. More Firm than the old
+ *              booking has left is refused (ROLLOVER_SOURCE_CHANGED); lowered to what is left, it sends.
  *   fixture 2  a template draft with a rate but no acres is refused at send; a rate with no unit makes no draft
  *              (an existing guard), and a legacy no-unit line is refused at send; a valid one (rate, unit, acres)
  *              sends; a units line with no quantity is refused.
@@ -188,24 +188,41 @@ function story(phase) {
     out.b7Lowered = `${lastLine(send(r7))} | ${versions(r7)}`;
   }
 
-  // Sol HIGH, hotfix round 1: the same rollover with the old booking untouched (copy = what is left). The save alone
-  // takes it to 588.80 gal, 0.03 more than the 588.77 left, and the retry must not send that.
-  const U = product(`${phase} rollover untouched source`, 10);
-  const booking2 = must(rpc(REP, `public.save_quote(NULL, ${lit({ quote_number: `QK193-${RUN}-${phase}-b7u`, status: 'draft', tier: 1,
-    commission_split: { splits: [] }, customer_id: farm(`${phase}-b7u`), is_planned: true, section_ids_v1: true })},
-    ${lit([{ section_name: 'F', sort_order: 0, confidence: 'firm', needed_by_date: '2027-03-15',
-      items: [{ product_id: U, sort_order: 0, calc_mode: 'rate_acres', actual_rate: 10, rate_unit: 'Gal', acres: 100, unit_size: 'gal' }] }])},
-    '${REP}', '${key('b7u')}')`), 'b7u booking').quote_id;
-  must(send(booking2), 'b7u booking send');
-  psql(`INSERT INTO public.quote_product_draws (quote_id, product_id, quantity_drawn) VALUES ('${booking2}', '${U}', 411.23);`);
-  const r8 = must(rpc(REP, `public.rollover_quote_to_season('${booking2}', 2028, '${REP}', '${key('rollu')}')`), 'b7u rollover').quote_id;
-  setTier1(U, 11);
-  must(save(r8), 'b7u save');
-  out.b7uRetry = `${lastLine(send(r8))} | ${versions(r8)}`;
-  if (versions(r8) === '0') {
-    must(save(r8, (l) => ({ ...l, acres: 58.87 })), 'b7u lower acres');
-    out.b7uLowered = `${lastLine(send(r8))} | ${versions(r8)}`;
+  // Sol HIGH, hotfix rounds 1 and 3: the old booking is untouched since the rollover, so the copy equals what is left.
+  // The save the stale-price refusal asks for used to work the copy out again from acres kept to 0.01: up (588.77 ->
+  // 588.80, over-held) or down (588.89 -> 588.80, the grower loses 0.09 gal). Now it keeps the copied quantity.
+  const rolledLine = (tag, rate, acres, drawn) => {
+    const P = product(`${phase} rollover ${tag}`, 10);
+    const source = must(rpc(REP, `public.save_quote(NULL, ${lit({ quote_number: `QK193-${RUN}-${phase}-${tag}`, status: 'draft', tier: 1,
+      commission_split: { splits: [] }, customer_id: farm(`${phase}-${tag}`), is_planned: true, section_ids_v1: true })},
+      ${lit([{ section_name: 'F', sort_order: 0, confidence: 'firm', needed_by_date: '2027-03-15',
+        items: [{ product_id: P, sort_order: 0, calc_mode: 'rate_acres', actual_rate: rate, rate_unit: 'Gal', acres, unit_size: 'gal' }] }])},
+      '${REP}', '${key(tag)}')`), `${tag} booking`).quote_id;
+    must(send(source), `${tag} booking send`);
+    psql(`INSERT INTO public.quote_product_draws (quote_id, product_id, quantity_drawn) VALUES ('${source}', '${P}', ${drawn});`);
+    const next = must(rpc(REP, `public.rollover_quote_to_season('${source}', 2028, '${REP}', '${key(`roll-${tag}`)}')`), `${tag} rollover`).quote_id;
+    const line = () => scalar(`SELECT calc_mode || ' ' || trim_scale(total_units_needed) || ' gal on ' || trim_scale(acres) || ' ac' FROM public.quote_items WHERE quote_id = '${next}';`);
+    const copied = line();
+    setTier1(P, 11);
+    const first = lastLine(send(next));
+    must(save(next), `${tag} save`);
+    return { next, copied, first, saved: line() };
+  };
+  const up = rolledLine('b7up', 10, 100, 411.23);
+  // A rep can still not raise it past what is left before the first send.
+  let raised = 'not run';
+  if (up.saved.startsWith('units_direct')) {
+    must(save(up.next, (l) => ({ ...l, total_units_needed: 588.8 })), 'b7up raise');
+    raised = `${lastLine(send(up.next))} | ${versions(up.next)}`;
+    must(save(up.next, (l) => ({ ...l, total_units_needed: 588.77 })), 'b7up back');
   }
+  const down = rolledLine('b7down', 20, 50, 411.11);
+  const exact = rolledLine('b7exact', 10, 100, 500);
+  out.rollUp = `${up.copied} -> ${up.saved} -> ${lastLine(send(up.next))} | ${versions(up.next)}`;
+  out.rollRaised = raised;
+  out.rollDown = `${down.copied} -> ${down.saved} -> ${lastLine(send(down.next))} | ${versions(down.next)}`;
+  out.rollExact = `${exact.copied} -> ${exact.saved} -> ${lastLine(send(exact.next))} | ${versions(exact.next)}`;
+  out.rollStale = up.first;
 
   // A sent quote keeps its prices: a re-send after a catalog change is not this check's business.
   const q2 = newQuote(`${phase}-resend`, farm(`${phase}-resend`),
@@ -279,13 +296,16 @@ function assertFixed(after) {
   assert.equal(after.flags, 't f f f', 'quote_is_rollover_draft: a rollover draft yes; a template draft, a plain draft and a sent rollover no (D1)');
   assert.match(after.b7First, /QUOTE_FIRST_SEND_NOT_READY: .* is at \$10\.00, not today's tier 1 price of \$11\.00\. Save the quote/,
     'Sol HIGH: the unsaved rolled-over draft is refused for its old price');
-  assert.equal(after.b7Saved, '588.8 gal on 58.88 ac', 'Sol HIGH premise: the save works the copy out again as 588.80 gal');
-  assert.match(after.b7Retry, /ROLLOVER_SOURCE_CHANGED: Check .*: last season's booking now has 538\.77 Gal Firm left, but this booking holds 588\.8 \(it copied 588\.77\)\. Lower its Firm quantity to 538\.77 or less \(on a rate line, lower the acres\), then send\. To book more, revise it after it is sent\. \| 0$/,
-    'Sol HIGH: the saved 588.80 gal is refused, not reserved past the 538.77 left');
+  assert.equal(after.b7Saved, '588.77 gal on 58.88 ac', 'Sol HIGH: the save keeps the copied quantity');
+  assert.match(after.b7Retry, /ROLLOVER_SOURCE_CHANGED: Check .*: last season's booking now has 538\.77 Gal Firm left, but this booking holds 588\.77 \(it copied 588\.77\)\. Lower its Firm quantity to 538\.77 or less \(on a rate line, lower the acres\), then send\. To book more, revise it after it is sent\. \| 0$/,
+    'Sol HIGH: more than the 538.77 left is refused');
   assert.equal(after.b7Lowered, 'sent | 1', 'lowered to what is left, it sends');
-  assert.match(after.b7uRetry, /ROLLOVER_SOURCE_CHANGED: Check .*: last season's booking now has 588\.77 Gal Firm left, but this booking holds 588\.8 .* \| 0$/,
-    'Sol HIGH (hotfix r1): an untouched old booking is not over-held by the save either');
-  assert.equal(after.b7uLowered, 'sent | 1', 'one 0.01 acre lower, it sends');
+  assert.match(after.rollStale, /QUOTE_FIRST_SEND_NOT_READY: .* is at \$10\.00, not today's tier 1 price of \$11\.00/);
+  assert.equal(after.rollUp, 'units_direct 588.77 gal on 58.88 ac -> units_direct 588.77 gal on 58.88 ac -> sent | 1', 'Sol r1: never rounded up');
+  assert.equal(after.rollDown, 'units_direct 588.89 gal on 29.44 ac -> units_direct 588.89 gal on 29.44 ac -> sent | 1', 'Sol r3: never rounded down');
+  assert.equal(after.rollExact, 'rate_acres 500 gal on 50 ac -> rate_acres 500 gal on 50 ac -> sent | 1', 'acres that divide exactly keep the rate');
+  assert.match(after.rollRaised, /ROLLOVER_SOURCE_CHANGED: Check .*: last season's booking now has 588\.77 Gal Firm left, but this booking holds 588\.8 .* \| 0$/,
+    'a rep cannot raise it past what is left');
   for (const k of ['unsaved', 'noAcres', 'noUnit', 'unknownUnit', 'noQty']) assert.match(after[k], NOT_READY);
 }
 function assertBug(before) {
@@ -303,7 +323,9 @@ function assertBug(before) {
   assert.match(before.b7First, /ROLLOVER_SOURCE_CHANGED/, 'staging B7 refuses the untouched copy');
   assert.equal(before.b7Saved, '588.8 gal on 58.88 ac');
   assert.equal(before.b7Retry, 'sent | 1', 'the bug (Sol HIGH): once saved as 588.80 gal it sends past the 538.77 left');
-  assert.equal(before.b7uRetry, 'sent | 1', 'the bug (Sol HIGH, hotfix r1): an untouched old booking is over-held by 0.03 gal');
+  assert.equal(before.rollUp, 'rate_acres 588.77 gal on 58.88 ac -> rate_acres 588.8 gal on 58.88 ac -> sent | 2', 'the bug (Sol r1): over-held by 0.03 gal');
+  assert.equal(before.rollDown, 'rate_acres 588.89 gal on 29.44 ac -> rate_acres 588.8 gal on 29.44 ac -> sent | 2', 'the bug (Sol r3): 0.09 gal lost');
+  assert.equal(before.rollExact, 'rate_acres 500 gal on 50 ac -> rate_acres 500 gal on 50 ac -> sent | 2');
 }
 
 let applied = false;

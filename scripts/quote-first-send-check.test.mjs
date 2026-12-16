@@ -16,8 +16,15 @@ test('postflight and rollback pin the exact trigger body', () => {
 });
 test('B7 re-emit (Sol HIGH): postflight and rollback pin the new body; the rollback restores the staging body', () => {
   const reverse = readFileSync(new URL('./smoke/quote-first-send-check-reverse.sql', import.meta.url), 'utf8');
-  const md5 = (text) => createHash('md5').update(text.split('$b7_guard$')[1].replace(/\r/g, '')).digest('hex');
+  const md5 = (text) => createHash('md5').update(text.split('$guard$')[1].replace(/\r/g, '')).digest('hex');
   assert.equal(md5(reverse), 'bab68894c218d0b1548d65ab024b8022');
   assert.ok(sql.includes(`= '${md5(sql)}'`) && reverse.includes(`= '${md5(sql)}'`));
-  assert.match(sql.split('$b7_guard$')[1], /WHERE COALESCE\(\(public\._rollover_firm_qty_20270417\(NEW\.id\)->>c\.key\)::numeric, 0\) > COALESCE\(r\.value::numeric, 0\)/);
+  assert.match(sql.split('$guard$')[1], /WHERE COALESCE\(\(public\._rollover_firm_qty_20270417\(NEW\.id\)->>c\.key\)::numeric, 0\) > COALESCE\(r\.value::numeric, 0\)/);
+});
+test('rollover copy re-emit (Sol HIGH): postflight and rollback pin the new body; the rollback restores the old one', () => {
+  const reverse = readFileSync(new URL('./smoke/quote-first-send-check-reverse.sql', import.meta.url), 'utf8');
+  const md5 = (text) => createHash('md5').update(text.split('$rollover$')[1].replace(/\r/g, '')).digest('hex');
+  assert.equal(md5(reverse), '574248557abac82cdb88594f7030b21f');
+  assert.ok(sql.includes(`= '${md5(sql)}'`) && reverse.includes(`= '${md5(sql)}'`));
+  assert.match(sql.split('$rollover$')[1], /IS DISTINCT FROM \(v_item\.acres \* v_new_tun\)\s*THEN 'units_direct' ELSE v_item\.calc_mode END/);
 });
