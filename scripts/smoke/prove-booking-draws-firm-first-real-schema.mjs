@@ -538,6 +538,34 @@ try {
       setLine('NULL', 'units_direct');
     }
   }
+  // Mason's own sent quote passes exactly as he left it; sent again, at another time, in another state or under another number it does not.
+  const own = randomUUID();
+  const SENT_AT = '2026-12-16 20:33:42.100102+00';
+  const addVersion = `INSERT INTO public.quote_versions (quote_id, version_number, sent_by, sent_at, snapshot_data)
+    SELECT '${own}', 1 + count(*), '${ADMIN}', '${SENT_AT}', '{}'::jsonb FROM public.quote_versions WHERE quote_id = '${own}';`;
+  const asReplica = (sql) => psql(`BEGIN; SET LOCAL session_replication_role = replica; ${sql} COMMIT;`);
+  asReplica(`INSERT INTO public.quotes (id, quote_number, customer_id, created_by, status, tier, commission_split, sent_at)
+      SELECT '${own}', 'Q-2026-0007', customer_id, created_by, 'revised', 1, '{"splits":[]}'::jsonb, '${SENT_AT}' FROM public.quotes WHERE id = '${P1}';
+    INSERT INTO public.quote_sections (id, quote_id, section_name, sort_order) VALUES ('${own}', '${own}', 'S', 0);
+    INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, calc_mode, total_units_needed, unit_size, price_per_unit,
+      current_cost, total_price, actual_rate, rate_unit, acres, price_per_acre)
+      VALUES ('${own}', '${own}', '${product}', 0, 'rate_acres', 0.02, 'Gal', 12, 3, 0.24, 3, 'fl oz', 1, 0.24); ${addVersion}`);
+  const setOwn = (set) => asReplica(`UPDATE public.quotes SET ${set} WHERE id = '${own}';`);
+  for (const [what, change, undo, number = 'Q-2026-0007'] of [
+    ['a second version', () => asReplica(addVersion), () => asReplica(`DELETE FROM public.quote_versions WHERE quote_id = '${own}' AND version_number = 2;`)],
+    ['no version', () => asReplica(`DELETE FROM public.quote_versions WHERE quote_id = '${own}';`), () => asReplica(addVersion)],
+    ['another send time', () => setOwn(`sent_at = '2026-12-16 20:33:42.100103+00'`), () => setOwn(`sent_at = '${SENT_AT}'`)],
+    ['no send time', () => setOwn('sent_at = NULL'), () => setOwn(`sent_at = '${SENT_AT}'`)],
+    ['sent', () => setOwn(`status = 'sent'`), () => setOwn(`status = 'revised'`)],
+    ['another number', () => setOwn(`quote_number = 'Q-2026-0008'`), () => setOwn(`quote_number = 'Q-2026-0007'`), 'Q-2026-0008'],
+  ]) {
+    change();
+    const refused = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
+    assert.notEqual(refused.status, 0, what);
+    assert.match(`${refused.stdout}${refused.stderr}`, new RegExp(`QUOTING_RELEASE_SENT_QUOTE.*: ${number}\\b`), what);
+    assert.equal(md5Now(), OLD_MD5);
+    undo();
+  }
   const draft = randomUUID();
   psql(`BEGIN; ${claims(ADMIN)} SET LOCAL session_replication_role = replica;
     INSERT INTO public.quotes (id, quote_number, customer_id, created_by, status, tier, commission_split)
@@ -557,6 +585,7 @@ try {
   // Only the hand-typed line's $/acre moves; the draft's row version moves once, so an open tab cannot send the old figure.
   assert.equal(draftState(), `${Number(versionBefore) + 1}|50:600:12,40:600:15`);
   console.log('[dff] candidate: refused for a sent quote (hand-typed and rate lines); a draft passes, refigured, with its row version moved');
+  console.log('[dff] candidate: Q-2026-0007 passes as Mason left it; refused with a second or no version, another or no send time, sent, or another number');
   const again = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
   assert.notEqual(again.status, 0);
   assert.match(`${again.stdout}${again.stderr}`, /QUOTING_RELEASE_PREFLIGHT/);

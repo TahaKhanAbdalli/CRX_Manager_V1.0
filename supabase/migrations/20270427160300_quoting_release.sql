@@ -24,7 +24,7 @@
 --   Those quotes move their row version, so a page opened before this reloads instead of sending its old figures.
 --   It refuses if a quote already sent has any line with acres or a rate: the section's $/acre is now the sum of
 --   price x rate, so a new download of that quote could print another $/acre under the same number (Sol HIGH).
---   Live had one draft and no sent quote on 2026-12-16 (read only).
+--   One quote is let through as it stood, Mason's own Q-2026-0007 (see the check).
 -- NOT HERE: receipts, field jobs, brand, prepay. Those stay in v0.5.0.
 -- v0.5.0 AFTER THIS: its original files pin the old bodies and refuse. Its batch needs a handover step first (see the
 --   migration record).
@@ -1213,7 +1213,11 @@ BEGIN
     FROM public.quote_items qi
     JOIN public.quotes q ON q.id = qi.quote_id
    WHERE (qi.acres > 0 OR qi.actual_rate > 0)
-     AND (q.status <> 'draft' OR EXISTS (SELECT 1 FROM public.quote_versions v WHERE v.quote_id = q.id));
+     AND (q.status <> 'draft' OR EXISTS (SELECT 1 FROM public.quote_versions v WHERE v.quote_id = q.id))
+     -- Mason's own quote, as he left it: he keeps the copy he downloaded (2026-12-16,
+     -- decision-log.d/2026-12-16-pr4123-per-acre-from-rate-sent-quote.md). Sent again, it is refused too.
+     AND (q.quote_number = 'Q-2026-0007' AND q.status = 'revised' AND q.sent_at = '2026-12-16 20:33:42.100102+00'
+          AND (SELECT count(*) FROM public.quote_versions v WHERE v.quote_id = q.id) = 1) IS NOT TRUE;
   IF v_sent IS NOT NULL THEN
     RAISE EXCEPTION 'QUOTING_RELEASE_SENT_QUOTE: a new download could print another price per acre on: %', v_sent;
   END IF;
