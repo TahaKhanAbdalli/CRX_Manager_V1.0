@@ -28,6 +28,7 @@ Releases of CRX Manager, newest first.
 * quote PR 6 #3799 merged into staging and checked there (#3820)
 
 #### 🧩 Other
+* MERGE COMMIT ONLY: chore(staging): back-merge main after fa69f585c (resolves #4113 conflict) (#4114)
 * Restore Codex Cloud connectivity for staging branch reviews (#4035)
 * Feature PR migrations get the release's apply review before staging (--pre-staging) (#4005)
 * CMP-2 Brand vs Generic (2 of 2): page (#3993)
