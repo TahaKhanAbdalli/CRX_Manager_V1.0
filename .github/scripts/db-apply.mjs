@@ -319,7 +319,20 @@ export function migrationChanges({ toStaging, removedOrEdited, deleted, added, b
   const targets = new Set(pairs.map((p) => p.to));
   if (tops) problems.push(...added.filter((f) => !targets.has(f) && f.slice(0, 14) < tops).map((f) => `${f}: sorts below ${tops}, a migration this PR restamps; on main it would run first. Stamp it after the restamps`));
   const restamped = new Set(pairs.map((p) => p.from));
-  return { changed: removedOrEdited.filter((f) => !restamped.has(f)), problems, pairs };
+  return { changed: removedOrEdited.filter((f) => !restamped.has(f) && !neverAppliedFix(f, { toStaging, deleted, baseBlob, headBlob, onMain })), problems, pairs };
+}
+
+// One pinned correction of a migration that never applied anywhere (Taha, 2026-12-16, release v0.5.0): staging's
+// apply of 20270429120000 refused in its own preflight (a role list built locally lacked supabase_realtime_admin),
+// so no ledger row exists on staging and the file never reached main. Only this exact edit, from the merged blob to
+// the corrected blob, into staging and never once the file is on main, is exempt; any other edit to it, or to any
+// other migration, is still refused.
+const NEVER_APPLIED_FIXES = {
+  '20270429120000_release_apply_review_fixes_5.sql': { from: '819d33e09af156cef419cefd1a9ede40674dbcd6', to: '29aa6c40aa0d89469a2f61f1811e4ef3ff94923c' },
+};
+export function neverAppliedFix(f, { toStaging, deleted, baseBlob, headBlob, onMain }) {
+  const pin = Object.hasOwn(NEVER_APPLIED_FIXES, f) ? NEVER_APPLIED_FIXES[f] : null;
+  return Boolean(pin && toStaging && !deleted.includes(f) && !onMain(f) && baseBlob(f) === pin.from && headBlob(f) === pin.to);
 }
 
 // PR check: the one-shot list moves only on purpose. A stem may leave it only when this PR restamps that
