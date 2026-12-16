@@ -10,9 +10,10 @@ process.env.UNDO_PATHS_CONTAINER = `crx-dff-${process.pid}-${Date.now().toString
 const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, NAME, docker, ROOT, applyAsOneMessage } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270429060000_booking_draws_firm_first.sql';
+// Hotfix 2026-12-16: on this branch the change ships inside the quoting release, so the proof runs that one file.
+const CANDIDATE = '20270427160300_quoting_release.sql';
 const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
-const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'booking-draws-firm-first-reverse.sql');
+const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'quoting-release-reverse.sql');
 const SIG = 'public._booking_line_remaining(uuid)';
 const OLD_MD5 = 'ca21a846e2d802d78b69251b700ddc61';
 const NEW_MD5 = '1e79a6f8ca90199ca4b675fc98636c71';
@@ -137,9 +138,9 @@ function planned(tag, eligible, blank, priceUnit = null, prod = product) {
       VALUES ('${q}', 'QJ-${RUN}-${tag}', '${farm}', '${REP}', '${REP}', 'draft', true, '{"splits":[]}', CURRENT_DATE+60);
     INSERT INTO public.quote_sections (id,quote_id,section_name,sort_order,confidence,needed_by_date) VALUES
       ('${a}','${q}','J',0,NULL,'2027-06-01'),('${b}','${q}','F',1,'firm','2027-06-01');
-    INSERT INTO public.quote_items (quote_id,section_id,product_id,sort_order,price_per_unit,current_cost,total_units_needed,unit_size,calc_mode)
-      VALUES ${blank ? `('${q}','${a}','${prod}',0,10.00,3.00,${blank},'${unit}','units_direct')` : ''}
-      ${eligible ? `${blank ? ',' : ''} ('${q}','${b}','${prod}',0,12.00,3.00,${eligible},'${unit}','units_direct')` : ''};
+    INSERT INTO public.quote_items (quote_id,section_id,product_id,sort_order,price_per_unit,price_override,current_cost,total_units_needed,unit_size,calc_mode)
+      VALUES ${blank ? `('${q}','${a}','${prod}',0,10.00,10.00,3.00,${blank},'${unit}','units_direct')` : ''}
+      ${eligible ? `${blank ? ',' : ''} ('${q}','${b}','${prod}',0,12.00,NULL,3.00,${eligible},'${unit}','units_direct')` : ''};
     ${priceUnit ? `UPDATE public.quote_items SET price_unit='${priceUnit}' WHERE section_id='${a}';` : ''}
     COMMIT;`);
   must(rpc(REP, `public.create_quote_version('${q}', '${REP}', 'presented', '${key('send')}', (SELECT row_version FROM public.quotes WHERE id='${q}'))`), 'send planned');
@@ -521,22 +522,18 @@ try {
   const text = readFileSync(CANDIDATE_PATH, 'utf8');
   const auto = applyText('auto.sql', text, { single: false });
   assert.notEqual(auto.status, 0);
-  assert.match(auto.output, /apply this file as one transaction/);
+  assert.match(auto.output, /run as one transaction/);
   assert.equal(md5Now(), OLD_MD5);
   const applied = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
   assert.equal(applied.status, 0, `${applied.stdout}\n${applied.stderr}`);
   assert.equal(md5Now(), NEW_MD5);
   const again = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
   assert.notEqual(again.status, 0);
-  assert.match(`${again.stdout}${again.stderr}`, /BOOKING_DRAWS_FIRM_FIRST_PREFLIGHT/);
+  assert.match(`${again.stdout}${again.stderr}`, /QUOTING_RELEASE_PREFLIGHT/);
   assert.equal(scalar(`SELECT prosecdef || ':' || provolatile::text || ':' || array_to_string(proconfig, ';') FROM pg_proc WHERE oid = '${SIG}'::regprocedure;`),
     'false:s:search_path=public, pg_temp');
   assert.equal(scalar(`SELECT has_function_privilege('authenticated', '${SIG}', 'EXECUTE') || ':' || has_function_privilege('anon', '${SIG}', 'EXECUTE')
     || ':' || has_function_privilege('service_role', '${SIG}', 'EXECUTE');`), 'false:false:true');
-  const schedulePath = path.join(ROOT, 'supabase', 'migrations', '20270429070000_quote_job_schedule_checks.sql');
-  const guard = applyAsOneMessage(schedulePath, {allowFailure:true});
-  assert.equal(guard.status, 0, guard.stdout + guard.stderr);
-  assert.match(applyAsOneMessage(schedulePath, {allowFailure:true}).stderr, /SCHEDULE_PREFLIGHT/);
   // No re-sync at apply: every hold row (ids, creators, amounts) and every job draw is byte-identical.
   assert.equal(allHolds(), holdsBefore, 'the apply touches no hold');
   assert.equal(jobDraws(), jobsBefore, 'the apply touches no job draw');
@@ -612,7 +609,7 @@ try {
   assert.equal(jobDraws(), beforeReverse, 'ROLLBACK job_product_draws byte-identical');
   const reverseAgain = applyText('reverse-again.sql', readFileSync(REVERSE, 'utf8'));
   assert.notEqual(reverseAgain.status, 0);
-  assert.match(reverseAgain.output, /BOOKING_DRAWS_FIRM_FIRST_REVERSE: _booking_line_remaining is not the 20270429060000 body/);
+  assert.match(reverseAgain.output, /QUOTING_RELEASE_REVERSE: .*_booking_line_remaining/);
   console.log("[dff] ROLLBACK: old body back (md5 ca21a846), holds back to today's order on the next touch; a second rollback refused");
   console.log('BOOKING_DRAWS_FIRM_FIRST_PROOF_PASS');
 } finally {

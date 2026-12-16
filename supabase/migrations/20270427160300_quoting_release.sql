@@ -1,20 +1,436 @@
--- #3577. Price-only passes create no purchasing demand. Keep real job attribution and
--- all quoted amounts for the overdraw check. No hold, order, job or pricing writes.
--- Re-emit 20270228210000's stable read with the same page check and grants. Definer
--- access is required to aggregate commitments across reps for the inventory page.
--- Roll back by restoring that function and its grants in a new forward migration.
+-- ============================================================================
+-- 20270427160300_quoting_release
+-- The quoting work of release v0.5.0 on its own, live ahead of it (Mason 2026-12-16: quoting first, as its own small
+-- release with just those database changes).
+-- ============================================================================
+-- Each function below is the FINAL text already merged on staging, copied unchanged; the md5 pins are the same ones.
+--   quote expiry       _create_quote_version_owner_impl (#3850, 20270428100000): a sent quote expires at the end of its
+--                      own season (a rollover's later season), never before the end of today's.
+--   Schedule job       _create_job_from_quote_section_replay_impl_20261015 (#3866 + #3751; 20270428130000, 20270429070000):
+--                      only the booking's saved rep or an admin, and only from a Firm or Maybe pass, as Mason decided.
+--   job units          _job_chemical_unit_convertible and its two triggers (20270429070000, 20270429100300, 20270429110000):
+--                      a job line scheduled from a booking must use a unit the stock converter can read.
+--   $/acre             _quote_item_per_acre_from_rate_20270428 and its trigger (#3943/#3972; 20270428170000,
+--                      20270428230900, 20270429090000): $/acre comes from the rate, never from quantity / acres.
+--   finite numbers     CHECKs on quote_items per-acre columns (20270429100200) and on unit_conversions.factor_oz
+--                      (20270429090000).
+--   Just quoting       get_purchasing_plan (20270429050000) leaves Just quoting lines out of holds and Purchasing;
+--                      _booking_line_remaining (20270429060000) takes shared draws from Firm before Maybe.
+-- DATA: one pass over hand-typed quote lines (calc_mode units_direct) refigures their two per-acre columns only, as
+--   20270428170000 does. Quantity, unit price, line and quote totals do not change; sent PDFs keep their own figures.
+-- NOT HERE: receipts, field jobs, brand, prepay. Those stay in v0.5.0.
+-- v0.5.0 AFTER THIS: its original files pin the old bodies and refuse. Its batch needs a handover step first (see the
+--   migration record).
+-- APPLY: as ONE transaction, on live as of 20270427160100.  ROLLBACK: scripts/smoke/quoting-release-reverse.sql.
+
 SET LOCAL lock_timeout = '5s';
 
+CREATE TEMP TABLE quoting_release_tx ON COMMIT DROP AS SELECT pg_current_xact_id()::text AS transaction_id;
+
 DO $preflight$
+DECLARE
+  v_bad text;
 BEGIN
-  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p
-       WHERE p.oid = to_regprocedure('public.get_purchasing_plan(integer)'))
-     IS DISTINCT FROM 'f4312298f4ee1f052317036c63be9629' THEN
-    RAISE EXCEPTION 'PREFLIGHT_PLAN_DRIFT: expected the 20270228210000 purchasing plan';
+  IF to_regclass('pg_temp.quoting_release_tx') IS NULL THEN
+    RAISE EXCEPTION 'QUOTING_RELEASE_PREFLIGHT: run as one transaction';
+  END IF;
+  IF (SELECT transaction_id FROM pg_temp.quoting_release_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+    RAISE EXCEPTION 'QUOTING_RELEASE_PREFLIGHT: run as one transaction';
+  END IF;
+  SELECT string_agg(e.sig, ', ') INTO v_bad
+    FROM (VALUES
+      ('public._create_quote_version_owner_impl(uuid,uuid,text,text)', '595999efb59402a23a4273beb30b42be', true, 'v', '{postgres=X/postgres,service_role=X/postgres}'),
+      ('public._create_job_from_quote_section_replay_impl_20261015(uuid,uuid,uuid,text)', 'b567ac08aef7db8c747af5424439d7de', true, 'v', '{postgres=X/postgres}'),
+      ('public.get_purchasing_plan(integer)', 'f4312298f4ee1f052317036c63be9629', true, 's', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public._booking_line_remaining(uuid)', 'ca21a846e2d802d78b69251b700ddc61', false, 's', '{postgres=X/postgres,service_role=X/postgres}')
+    ) AS e(sig, body_md5, secdef, vol, acl)
+    LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
+   WHERE p.oid IS NULL
+      OR md5(replace(p.prosrc, chr(13), '')) <> e.body_md5
+      OR pg_get_userbyid(p.proowner) <> 'postgres' OR p.prosecdef IS DISTINCT FROM e.secdef OR p.provolatile::text <> e.vol
+      OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
+      OR ARRAY(SELECT unnest(p.proacl)::text ORDER BY 1) IS DISTINCT FROM ARRAY(SELECT unnest(e.acl::aclitem[])::text ORDER BY 1)
+      OR (SELECT count(*) FROM pg_proc o WHERE o.pronamespace = p.pronamespace AND o.proname = p.proname) <> 1;
+  IF v_bad IS NOT NULL THEN
+    RAISE EXCEPTION 'QUOTING_RELEASE_PREFLIGHT: body, owner, mode, search_path, grants or overloads wrong for: %', v_bad;
+  END IF;
+  IF to_regprocedure('public._quote_item_per_acre_from_rate_20270428()') IS NOT NULL OR to_regprocedure('public._job_chemical_unit_convertible()') IS NOT NULL THEN
+    RAISE EXCEPTION 'QUOTING_RELEASE_PREFLIGHT: already applied';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.unit_conversions
+              WHERE factor_oz < 0 OR factor_oz IN ('NaN'::numeric, 'Infinity'::numeric)) THEN
+    RAISE EXCEPTION 'QUOTING_RELEASE_PREFLIGHT: a unit conversion has a negative or non-finite factor';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.quote_items q
+              WHERE q.oz_per_acre IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric)
+                 OR q.price_per_acre IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric)) THEN
+    RAISE EXCEPTION 'QUOTING_RELEASE_PREFLIGHT: a quote line has a non-finite per-acre value; blank it first';
   END IF;
 END;
 $preflight$;
 
+-- A quote expires at the end of its own season.
+CREATE OR REPLACE FUNCTION public._create_quote_version_owner_impl(p_quote_id uuid, p_performed_by uuid, p_method text DEFAULT 'presented'::text, p_idempotency_key text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_actor uuid;
+  v_quote quotes%ROWTYPE;
+  v_version_number integer;
+  v_snapshot jsonb;
+  v_version_id uuid;
+  v_today date;
+BEGIN
+  v_actor := auth.uid();
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN RAISE EXCEPTION 'ACTOR_MISMATCH'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM profiles WHERE id = v_actor AND is_active = true AND role IN ('admin', 'sales_rep')) THEN RAISE EXCEPTION 'INSUFFICIENT_ROLE'; END IF;
+
+  IF p_idempotency_key IS NOT NULL THEN
+    PERFORM 1 FROM idempotency_keys WHERE idempotency_key = p_idempotency_key AND operation = 'create_quote_version';
+    IF FOUND THEN
+      RETURN jsonb_build_object('status', 'duplicate', 'message', 'Already processed');
+    END IF;
+  END IF;
+
+  SELECT * INTO v_quote FROM quotes WHERE id = p_quote_id AND deleted_at IS NULL;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Quote not found: %', p_quote_id;
+  END IF;
+
+  SELECT COALESCE(MAX(version_number), 0) + 1 INTO v_version_number
+  FROM quote_versions WHERE quote_id = p_quote_id;
+
+  -- PRICE LOCK (20261027040000): only a send sets the expiry; editing a sent quote keeps it.
+  -- SEASON END (20261029100000, Mason 2026-10-26/27): the date the rep picked, else the end of
+  -- the season (Oct 1 - Sept 30) the send falls in (Chicago business day). valid_days no
+  -- longer sets it.
+  v_today := (now() AT TIME ZONE 'America/Chicago')::date;
+  IF v_quote.chosen_expiry_date < v_today THEN
+    RAISE EXCEPTION 'QUOTE_EXPIRY_IN_PAST: quote % expires on %, which has passed; pick a later date or season end',
+      v_quote.quote_number, v_quote.chosen_expiry_date USING ERRCODE = 'P0001';
+  END IF;
+  -- OWN SEASON (20270428100000, Mason 2026-12-10): a quote with a later season (a rollover) runs to
+  -- the end of that season; no season, or an earlier one, keeps the send's season.
+  v_quote.expires_at := COALESCE(v_quote.chosen_expiry_date,
+    season_end_date(GREATEST(v_quote.season, compute_season(v_today))));
+
+  SELECT jsonb_build_object(
+    'quote', jsonb_build_object(
+      'quote_number', v_quote.quote_number,
+      'customer_id', v_quote.customer_id,
+      'tier', v_quote.tier,
+      'status', v_quote.status,
+      'total_price', v_quote.total_price,
+      'total_cost', v_quote.total_cost,
+      'total_profit', v_quote.total_profit,
+      'total_margin_pct', v_quote.total_margin_pct,
+      'valid_days', v_quote.valid_days,
+      'expires_at', v_quote.expires_at,
+      'header_notes', v_quote.header_notes,
+      'footer_notes', v_quote.footer_notes,
+      'is_planned', v_quote.is_planned,
+      'commission_split', v_quote.commission_split
+    ),
+    'sections', (
+      SELECT COALESCE(jsonb_agg(
+        jsonb_build_object(
+          'section_name', qs.section_name,
+          'sort_order', qs.sort_order,
+          'section_notes', qs.section_notes,
+          'section_header_notes', qs.section_header_notes,
+          'needed_by_date', qs.needed_by_date,
+          'field_id', qs.field_id,
+          'items', (
+            SELECT COALESCE(jsonb_agg(
+              jsonb_build_object(
+                -- PRICE LOCK: the sent version is the price authority, matched line by line.
+                'quote_item_id', qi.id,
+                'price_override', qi.price_override,
+                'product_id', qi.product_id,
+                'product_name', p.product_name,
+                'sku', p.sku,
+                'sort_order', qi.sort_order,
+                'notes', qi.notes,
+                'price_per_unit', qi.price_per_unit,
+                'current_cost', qi.current_cost,
+                'suggested_rate', qi.suggested_rate,
+                'actual_rate', qi.actual_rate,
+                'rate_unit', qi.rate_unit,
+                'oz_per_acre', qi.oz_per_acre,
+                'price_per_acre', qi.price_per_acre,
+                'acres', qi.acres,
+                'total_units_needed', qi.total_units_needed,
+                'unit_size', qi.unit_size,
+                'profit', qi.profit,
+                'total_price', qi.total_price,
+                'net_margin', qi.net_margin,
+                'calc_mode', qi.calc_mode,
+                'price_unit', qi.price_unit
+              ) ORDER BY qi.sort_order
+            ), '[]'::jsonb)
+            FROM quote_items qi
+            JOIN products p ON p.id = qi.product_id
+            WHERE qi.section_id = qs.id
+          )
+        ) ORDER BY qs.sort_order
+      ), '[]'::jsonb)
+      FROM quote_sections qs
+      WHERE qs.quote_id = p_quote_id
+    )
+  ) INTO v_snapshot;
+
+  INSERT INTO quote_versions (quote_id, version_number, sent_by, sent_at, sent_method, snapshot_data)
+  VALUES (p_quote_id, v_version_number, v_actor, now(), p_method, v_snapshot)
+  RETURNING id INTO v_version_id;
+
+  UPDATE quotes SET status = 'sent', sent_at = now(), expires_at = v_quote.expires_at, updated_at = now()
+  WHERE id = p_quote_id;
+
+  IF p_idempotency_key IS NOT NULL THEN
+    INSERT INTO idempotency_keys (idempotency_key, operation, result)
+    VALUES (p_idempotency_key, 'create_quote_version', to_jsonb(v_version_id))
+    ON CONFLICT (idempotency_key) DO NOTHING;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'status', 'created',
+    'version_id', v_version_id,
+    'version_number', v_version_number
+  );
+END;
+$function$;
+
+-- Schedule job: the booking's rep or an admin.
+CREATE OR REPLACE FUNCTION public._create_job_from_quote_section_replay_impl_20261015(p_quote_id uuid, p_section_id uuid, p_performed_by uuid, p_idempotency_key text DEFAULT NULL::text)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_actor uuid;
+  v_existing jsonb; v_quote RECORD; v_section RECORD; v_item RECORD;
+  v_job_id uuid; v_job_number text; v_job_date date; v_season integer;
+  v_total_acres numeric := 0; v_total_cost_cents bigint := 0;
+  v_total_price_cents bigint := 0; v_sort integer := 0;
+BEGIN
+  v_actor := auth.uid();
+  IF v_actor IS NULL THEN RAISE EXCEPTION 'AUTH_REQUIRED'; END IF;
+  IF p_performed_by IS NOT NULL AND p_performed_by IS DISTINCT FROM v_actor THEN RAISE EXCEPTION 'ACTOR_MISMATCH'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM profiles WHERE id = v_actor AND is_active = true AND role IN ('admin', 'sales_rep')) THEN RAISE EXCEPTION 'INSUFFICIENT_ROLE'; END IF;
+
+  IF p_idempotency_key IS NOT NULL THEN
+    SELECT result INTO v_existing FROM idempotency_keys WHERE idempotency_key = p_idempotency_key AND operation = 'create_job_from_quote_section';
+    IF v_existing IS NOT NULL THEN RETURN v_existing; END IF;
+  END IF;
+
+  -- U5 (Codex P2): lock the quote BEFORE the status checks so a concurrent
+  -- convert/close (each takes this same row lock first) serializes with job
+  -- scheduling — a plain read could pass the guards on a booking another
+  -- transaction is mid-way through accepting or closing.
+  SELECT q.* INTO v_quote FROM quotes q WHERE q.id = p_quote_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Quote not found: %', p_quote_id; END IF;
+  -- #3866 (Mason 2026-12-14): only an active admin, or the active sales rep saved as the booking's rep, may
+  -- schedule from it. Read under the row lock above, so an admin changing the rep serializes with this call.
+  IF NOT EXISTS (SELECT 1 FROM profiles pr WHERE pr.id = v_actor AND pr.is_active = true
+                   AND (pr.role = 'admin' OR (pr.role = 'sales_rep' AND pr.id = v_quote.salesman_id))) THEN
+    RAISE EXCEPTION 'QUOTE_NOT_YOUR_BOOKING: only this booking''s rep or an admin can schedule a job from it' USING ERRCODE = '42501';
+  END IF;
+  IF NOT v_quote.is_planned THEN RAISE EXCEPTION 'Quote must be marked as planned to schedule a job'; END IF;
+
+  -- U5<<< #103: an 'accepted' booking was converted to a chemical SALE (order +
+  -- delivery). Scheduling a job from it would re-reserve/double-count the same
+  -- product. Block with a distinct token so the UI can point the user to a
+  -- standalone job instead. (finding #103, CONFIRMED 2026-07-05)
+  IF v_quote.status = 'accepted' THEN
+    RAISE EXCEPTION 'QUOTE_ALREADY_CONVERTED: quote % was accepted and converted to a chemical sale (order) — create a standalone job instead of scheduling from this booking', v_quote.quote_number;
+  END IF;
+  -- >>>U5
+
+  IF v_quote.status IN ('declined', 'expired', 'cancelled', 'closed_by_application', 'closed_short') THEN
+    RAISE EXCEPTION 'Cannot schedule job from quote with status: %', v_quote.status;
+  END IF;
+
+  -- PRICE LOCK (20261027040000): a job copies the section's prices into job_chemicals, so a
+  -- sent booking schedules only at the prices, lines and customer it was last sent with. A
+  -- planned draft that was never sent may still be scheduled at its own prices (Mason, 2026-10-14).
+  PERFORM public._assert_quote_prices_as_sent(p_quote_id);
+
+  SELECT qs.* INTO v_section FROM quote_sections qs WHERE qs.id = p_section_id AND qs.quote_id = p_quote_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Section not found or does not belong to quote'; END IF;
+
+  IF EXISTS (SELECT 1 FROM jobs WHERE quote_section_id = p_section_id AND deleted_at IS NULL) THEN
+    RAISE EXCEPTION 'A job already exists for this quote section. Delete or cancel the existing job first.';
+  END IF;
+
+  v_job_date := COALESCE(v_section.needed_by_date, (now() AT TIME ZONE 'America/Chicago')::date);
+  v_season := CASE WHEN EXTRACT(MONTH FROM v_job_date) >= 10
+    THEN EXTRACT(YEAR FROM v_job_date)::integer + 1 ELSE EXTRACT(YEAR FROM v_job_date)::integer END;
+  v_job_number := next_job_number();
+
+  INSERT INTO jobs (
+    job_number, customer_id, status, job_date, notes, season, quote_id, quote_section_id,
+    total_acres, total_cost_cents, total_price_cents, created_by,
+    -- U8 (#99): snapshot the booking's commission split onto the job so pay attribution
+    -- is locked at scheduling time (the same snapshot rule orders follow — a later quote
+    -- or customer split edit must not re-attribute an already-scheduled job).
+    commission_split
+  ) VALUES (
+    v_job_number, v_quote.customer_id, 'scheduled', v_job_date,
+    COALESCE(v_section.section_name, 'Untitled') || COALESCE(': ' || v_section.section_header_notes, ''),
+    v_season, p_quote_id, p_section_id, 0, 0, 0, v_actor,
+    -- Codex R4 P1: a quote with no split locks the empty sentinel (no commission,
+    -- order-channel parity) — NULL is reserved for pre-U8 jobs.
+    COALESCE(v_quote.commission_split, '{"splits":[]}'::jsonb)
+  ) RETURNING id INTO v_job_id;
+
+  IF v_section.field_id IS NOT NULL THEN
+    SELECT COALESCE(MAX(qi.acres), 0) INTO v_total_acres FROM quote_items qi WHERE qi.section_id = p_section_id;
+    INSERT INTO job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (v_job_id, v_section.field_id, v_total_acres, 1);
+  END IF;
+
+  FOR v_item IN
+    SELECT qi.product_id, qi.total_units_needed, qi.price_unit, qi.actual_rate, qi.rate_unit,
+           qi.price_per_unit, qi.current_cost, qi.acres, qi.sort_order, qi.unit_size AS quantity_unit, p.product_form,
+           COALESCE(NULLIF(btrim(p.inventory_unit), ''), NULLIF(btrim(p.unit_size), '')) AS stock_unit
+    FROM quote_items qi JOIN products p ON p.id = qi.product_id
+    WHERE qi.section_id = p_section_id ORDER BY qi.sort_order
+  LOOP
+    -- The quantity is already in stock units. Never relabel it as a different price unit.
+    IF v_item.stock_unit IS NULL
+       OR NOT public._unit_matches_stock_unit(v_item.quantity_unit, v_item.stock_unit)
+       -- Also accept a spelling the job converter maps one-to-one (fluid ounce to fl oz).
+       OR (NOT public._unit_matches_stock_unit(v_item.price_unit, v_item.stock_unit)
+           AND public.field_app_priced_quantity(1, v_item.price_unit, v_item.stock_unit, v_item.product_form) IS DISTINCT FROM 1
+           AND NOT (btrim(v_item.price_unit) ~ '^[a-zA-Z]+$' AND v_item.stock_unit ~ '^[a-zA-Z]+$'
+                    AND public.normalize_rate_unit(v_item.stock_unit) IN ('gal','qt','pt','lb','ton','g','kg','l','ml')
+                    AND public.normalize_rate_unit(v_item.price_unit) = public.normalize_rate_unit(v_item.stock_unit))) THEN
+      RAISE EXCEPTION 'JOB_QUOTE_UNIT_MISMATCH';
+    END IF;
+    v_sort := v_sort + 1;
+    INSERT INTO job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit,
+      cost_per_unit_cents, price_per_unit_cents, sort_order
+    ) VALUES (v_job_id, v_item.product_id, COALESCE(v_item.total_units_needed, 0),
+      v_item.stock_unit, v_item.actual_rate, v_item.rate_unit,
+      ROUND(COALESCE(v_item.current_cost, 0) * 100)::bigint,
+      ROUND(COALESCE(v_item.price_per_unit, 0) * 100)::bigint, v_sort);
+    v_total_cost_cents := v_total_cost_cents + ROUND(COALESCE(v_item.current_cost, 0) * COALESCE(v_item.total_units_needed, 0) * 100)::bigint;
+    v_total_price_cents := v_total_price_cents + ROUND(COALESCE(v_item.price_per_unit, 0) * COALESCE(v_item.total_units_needed, 0) * 100)::bigint;
+  END LOOP;
+
+  IF v_total_acres = 0 THEN
+    SELECT COALESCE(MAX(qi.acres), 0) INTO v_total_acres FROM quote_items qi WHERE qi.section_id = p_section_id;
+  END IF;
+  UPDATE jobs SET total_acres = v_total_acres, total_cost_cents = v_total_cost_cents, total_price_cents = v_total_price_cents WHERE id = v_job_id;
+
+  -- F1<<< 42P01 fix (plpgsql_check, 2026-06-10): the logging INSERT targeted
+  -- the old log relation (named in the migration header; deliberately NOT
+  -- spelled here — this comment lands in prosrc, and the self-verification
+  -- block asserts the old relation name appears NOWHERE in the deployed
+  -- body), which does not exist — every call aborted here at runtime.
+  -- Re-pointed to activity_feed using its live column shape, the exact
+  -- pattern draw_down_quote logs with; the old jsonb details payload
+  -- (job_number / quote_id / quote_number / section_name) is folded into the
+  -- description text. Event token 'job_created_from_quote' kept.
+  INSERT INTO activity_feed (event_type, description, performed_by,
+    related_entity_type, related_entity_id, customer_id)
+  VALUES ('job_created_from_quote',
+    'Job ' || v_job_number || ' scheduled from quote ' || v_quote.quote_number ||
+    COALESCE(' — section ' || v_section.section_name, ''),
+    v_actor, 'job', v_job_id, v_quote.customer_id);
+  -- >>>F1
+
+  IF p_idempotency_key IS NOT NULL THEN
+    INSERT INTO idempotency_keys (idempotency_key, operation, result)
+    VALUES (p_idempotency_key, 'create_job_from_quote_section', jsonb_build_object('job_id', v_job_id));
+  END IF;
+
+  RETURN jsonb_build_object('job_id', v_job_id);
+END;
+$function$;
+
+-- A job line from a booking carries a unit the stock converter can read.
+-- idempotency-body-check: exempt -- trigger function, not a callable RPC; no API role may execute it.
+CREATE OR REPLACE FUNCTION public._job_chemical_unit_convertible()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_name text;
+  v_unit text;
+  v_key text;
+  v_kept jsonb := COALESCE(NULLIF(current_setting('crx.job_rate_units_kept', true), '')::jsonb, '{}'::jsonb);
+BEGIN
+  -- The unit as the stock converter reads it (normalize_rate_unit: invisible characters folded, case ignored), then every
+  -- other non-letter, non-digit, non-slash run as one space, so 'p<zero-width space>er' reads as 'per'.
+  v_unit := btrim(regexp_replace(lower(public.unit_fold_invisible(COALESCE(CASE TG_OP WHEN 'DELETE' THEN OLD.unit ELSE NEW.unit END, ''))),
+                                 '[^a-z0-9/]+', ' ', 'g'));
+  IF TG_OP = 'DELETE' THEN
+    -- save_job deletes a job's lines and inserts them again. Note a deleted line's rate unit for this transaction, so
+    -- the same line put back (same job, product and unit) is not refused as new below; each deletion covers one line.
+    -- Only a line that counted stock (a positive quantity) is noted: a zero-quantity line put back with a quantity is new
+    -- stock and is checked as new (v0.5.0 apply review 4, H4).
+    IF OLD.customer_supplied IS NOT TRUE AND OLD.product_id IS NOT NULL AND COALESCE(OLD.quantity, 0) > 0 AND v_unit ~ '/|(^| )per( |$)' THEN
+      v_key := OLD.job_id::text || '|' || OLD.product_id::text || '|' || v_unit;
+      PERFORM set_config('crx.job_rate_units_kept',
+        jsonb_set(v_kept, ARRAY[v_key], to_jsonb(COALESCE((v_kept ->> v_key)::integer, 0) + 1))::text, true);
+    END IF;
+    RETURN OLD;
+  END IF;
+  IF NEW.customer_supplied IS TRUE OR NEW.product_id IS NULL OR COALESCE(NEW.quantity, 0) <= 0 THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'UPDATE' AND NEW.job_id IS NOT DISTINCT FROM OLD.job_id AND NEW.product_id IS NOT DISTINCT FROM OLD.product_id
+     AND NEW.quantity IS NOT DISTINCT FROM OLD.quantity AND NEW.unit IS NOT DISTINCT FROM OLD.unit
+     AND NEW.customer_supplied IS NOT DISTINCT FROM OLD.customer_supplied THEN
+    RETURN NEW;
+  END IF;
+  -- A unit measured per something ('gal/ac', 'oz per acre') is a rate, not a quantity: normalize_rate_unit below would strip
+  -- the '/ac' and count it as stock. Same canon and wording as save_job's CHEM_STOCK_UNIT_IS_A_RATE, which covers priced
+  -- lines only (v0.5.0 apply review 3). Refused only when the line newly counts stock with that unit (inserted, unit,
+  -- job or product changed, or it was zero-quantity, customer-supplied or productless before), so a counting row still
+  -- updates and a counting line save_job deleted earlier in this transaction comes back with its unit (apply review 4, H4).
+  v_key := NEW.job_id::text || '|' || NEW.product_id::text || '|' || v_unit;
+  IF TG_OP = 'INSERT' AND COALESCE((v_kept ->> v_key)::integer, 0) > 0 THEN
+    PERFORM set_config('crx.job_rate_units_kept', jsonb_set(v_kept, ARRAY[v_key], to_jsonb((v_kept ->> v_key)::integer - 1))::text, true);
+  ELSIF (TG_OP = 'INSERT' OR NEW.unit IS DISTINCT FROM OLD.unit OR NEW.job_id IS DISTINCT FROM OLD.job_id
+         OR NEW.product_id IS DISTINCT FROM OLD.product_id OR OLD.customer_supplied IS TRUE OR OLD.product_id IS NULL
+         OR COALESCE(OLD.quantity, 0) <= 0) AND v_unit ~ '/|(^| )per( |$)' THEN
+    SELECT p.product_name INTO v_name
+      FROM jobs j JOIN products p ON p.id = NEW.product_id
+     WHERE j.id = NEW.job_id AND j.quote_id IS NOT NULL;
+    IF FOUND THEN
+      RAISE EXCEPTION
+        'CHEM_STOCK_UNIT_IS_A_RATE: % carries a stock Unit of "%", which is measured per something. The Unit says what the quantity counts and what the price is quoted per, so it has to name a plain unit -- put the per-acre part in the rate unit instead.',
+        COALESCE(v_name, 'This product'), NEW.unit;
+    END IF;
+  END IF;
+  -- A blank unit is the stock unit (save_job refuses it separately as CHEM_UNIT_UNSPECIFIED).
+  SELECT p.product_name INTO v_name
+    FROM jobs j JOIN products p ON p.id = NEW.product_id
+   WHERE j.id = NEW.job_id AND j.quote_id IS NOT NULL
+     AND public.field_app_priced_quantity(NEW.quantity, public.normalize_rate_unit(NEW.unit), p.inventory_unit, p.product_form) IS NULL
+     AND NOT public._unit_matches_stock_unit(NEW.unit, COALESCE(NULLIF(btrim(p.inventory_unit), ''), p.unit_size));
+  IF FOUND THEN
+    RAISE EXCEPTION 'JOB_UNIT_UNCONVERTIBLE' USING DETAIL = v_name;
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._job_chemical_unit_convertible() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER job_chemicals_unit_convertible
+  BEFORE INSERT OR UPDATE OF job_id, product_id, quantity, unit, customer_supplied ON public.job_chemicals
+  FOR EACH ROW EXECUTE FUNCTION public._job_chemical_unit_convertible();
+CREATE TRIGGER job_chemicals_unit_convertible_kept AFTER DELETE ON public.job_chemicals
+  FOR EACH ROW EXECUTE FUNCTION public._job_chemical_unit_convertible();
+
+-- Just quoting stays out of stock holds and Purchasing.
 CREATE OR REPLACE FUNCTION public.get_purchasing_plan(p_months_ahead integer DEFAULT 6)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -623,20 +1039,203 @@ BEGIN
 END;
 $function$;
 
-REVOKE ALL ON FUNCTION public.get_purchasing_plan(integer) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.get_purchasing_plan(integer) TO authenticated;
+CREATE OR REPLACE FUNCTION public._booking_line_remaining(p_quote_id uuid)
+RETURNS TABLE (item_id uuid, section_id uuid, product_id uuid, needed_by_date date, booked numeric, remaining numeric)
+LANGUAGE sql STABLE
+SET search_path TO 'public', 'pg_temp'
+AS $function$
+  WITH li AS (
+    SELECT qi.id AS item_id, qi.section_id, qi.product_id, qs.needed_by_date,
+           COALESCE(qs.sort_order, 0) AS s_sort, COALESCE(qi.sort_order, 0) AS i_sort,
+           qi.total_units_needed AS booked_qty,
+           CASE WHEN _unit_matches_stock_unit(qi.unit_size, COALESCE(NULLIF(btrim(p.inventory_unit), ''), p.unit_size))
+                THEN qi.total_units_needed ELSE 0 END AS qty,
+           CASE qs.confidence WHEN 'firm' THEN 0 WHEN 'maybe' THEN 1 ELSE 2 END AS draw_order
+      FROM quote_items qi
+      JOIN products p ON p.id = qi.product_id
+      JOIN quote_sections qs ON qs.id = qi.section_id
+     WHERE qi.quote_id = p_quote_id AND qi.product_id IS NOT NULL AND qi.total_units_needed > 0
+  ),
+  -- A price draw may contain a raw fallback from a job edit. Match Purchasing: an
+  -- active job with an unconvertible line never releases a booking's stock. A blank
+  -- unit is the stock unit; a completed job's draw counts, since its stock left the shed.
+  stock_draws AS (
+    SELECT d.* FROM job_product_draws d
+     WHERE d.quote_id = p_quote_id AND NOT EXISTS (
+       SELECT 1 FROM jobs j JOIN job_chemicals c ON c.job_id = j.id JOIN products p ON p.id = c.product_id
+        WHERE j.id = d.job_id AND j.deleted_at IS NULL AND j.status IN ('scheduled', 'in_progress')
+          AND c.product_id = d.product_id AND c.customer_supplied IS NOT TRUE
+          AND c.quantity > 0
+          AND (NOT abs(c.quantity) < 'Infinity'::numeric
+               OR (field_app_priced_quantity(c.quantity, normalize_rate_unit(c.unit), p.inventory_unit, p.product_form) IS NULL
+                   AND NOT _unit_matches_stock_unit(c.unit, coalesce(nullif(btrim(p.inventory_unit), ''), p.unit_size)))))
+  ),
+  jd AS (
+    SELECT j.quote_section_id AS section_id, d.product_id, SUM(d.quantity_drawn) AS drawn
+      FROM stock_draws d
+      JOIN jobs j ON j.id = d.job_id
+      JOIN quote_sections s ON s.id = j.quote_section_id AND s.quote_id = d.quote_id AND s.confidence IN ('firm', 'maybe')
+     WHERE d.quote_id = p_quote_id
+     GROUP BY 1, 2
+  ),
+  dt AS (
+    SELECT x.product_id, SUM(x.q) AS total
+      FROM (SELECT d.product_id, COALESCE(d.quantity_drawn, 0) AS q FROM quote_product_draws d WHERE d.quote_id = p_quote_id
+            UNION ALL
+            SELECT d.product_id, COALESCE(d.quantity_drawn, 0) FROM stock_draws d) x
+     GROUP BY 1
+  ),
+  s1 AS (
+    SELECT li.*,
+           li.qty - LEAST(li.qty, GREATEST(0, COALESCE(jd.drawn, 0)
+             - (SUM(li.qty) OVER (PARTITION BY li.section_id, li.product_id ORDER BY li.i_sort, li.item_id
+                                  ROWS UNBOUNDED PRECEDING) - li.qty))) AS rem1
+      FROM li LEFT JOIN jd ON jd.section_id = li.section_id AND jd.product_id = li.product_id
+  ),
+  s2 AS (
+    SELECT s1.*, GREATEST(COALESCE(dt.total, 0) - SUM(s1.qty - s1.rem1) OVER (PARTITION BY s1.product_id), 0) AS pool
+      FROM s1 LEFT JOIN dt ON dt.product_id = s1.product_id
+  )
+  SELECT s2.item_id, s2.section_id, s2.product_id, s2.needed_by_date, s2.booked_qty,
+         s2.booked_qty - s2.qty + s2.rem1 - LEAST(s2.rem1, GREATEST(0, s2.pool
+           - (SUM(s2.rem1) OVER (PARTITION BY s2.product_id
+                                 ORDER BY s2.draw_order, s2.needed_by_date DESC NULLS LAST, s2.s_sort DESC, s2.i_sort DESC, s2.item_id DESC
+                                 ROWS UNBOUNDED PRECEDING) - s2.rem1)))
+    FROM s2;
+$function$;
+
+-- $/acre from the rate. The constraints come before the one-time pass: quote_items has a check that runs at commit, and
+-- a table with pending checks cannot be altered.
+ALTER TABLE public.unit_conversions
+  ADD CONSTRAINT unit_conversions_factor_oz_finite
+  CHECK (factor_oz >= 0 AND factor_oz NOT IN ('NaN'::numeric, 'Infinity'::numeric));
+ALTER TABLE public.quote_items
+  ADD CONSTRAINT quote_items_oz_per_acre_finite_chk
+  CHECK (oz_per_acre IS NULL OR (oz_per_acre > '-Infinity'::numeric AND oz_per_acre < 'Infinity'::numeric)),
+  ADD CONSTRAINT quote_items_price_per_acre_finite_chk
+  CHECK (price_per_acre IS NULL OR (price_per_acre > '-Infinity'::numeric AND price_per_acre < 'Infinity'::numeric));
+
+CREATE OR REPLACE FUNCTION public._quote_item_per_acre_from_rate_20270428()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_stock text;
+  v_rate text;
+  v_rate_oz numeric;
+  v_inv_oz numeric;
+  v_rate_type text;
+  v_inv_type text;
+  v_counts boolean;
+BEGIN
+  IF COALESCE(NEW.calc_mode, 'rate_acres') <> 'units_direct' THEN
+    RETURN NEW;
+  END IF;
+
+  NEW.oz_per_acre := NULL;
+  NEW.price_per_acre := NULL;
+  IF COALESCE(NEW.actual_rate, 0) <= 0 OR NEW.actual_rate IN ('NaN'::numeric, 'Infinity'::numeric) THEN
+    RETURN NEW;
+  END IF;
+
+  -- Stock and rate unit as the screen reads them (quoteCalc stockUnitOf / rateUnitOf): seed and each
+  -- count in their own inventory unit, and a blank seed/each rate unit is that unit.
+  -- Surrounding whitespace of any kind is dropped, as JavaScript's trim() does (BTRIM drops spaces only).
+  SELECT LOWER(regexp_replace(CASE WHEN p.product_form IN ('seed', 'each') THEN p.inventory_unit
+                                   ELSE COALESCE(NULLIF(p.inventory_unit, ''), p.unit_size) END, '^\s+|\s+$', '', 'g')),
+         LOWER(regexp_replace(CASE WHEN p.product_form IN ('seed', 'each')
+                                        AND NULLIF(regexp_replace(NEW.rate_unit, '^\s+|\s+$', '', 'g'), '') IS NULL
+                                   THEN p.inventory_unit ELSE NEW.rate_unit END, '^\s+|\s+$', '', 'g')),
+         p.product_form IN ('seed', 'each')
+    INTO v_stock, v_rate, v_counts
+    FROM public.products p
+   WHERE p.id = NEW.product_id;
+
+  IF NULLIF(v_stock, '') IS NULL OR NULLIF(v_rate, '') IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  -- Never the fallback factor 1 for an unknown unit: blank instead (Luna, 2026-12-14). The same unit on
+  -- both sides needs no conversion, but an unknown unit gets the stand-in factor 1 only on seed and each
+  -- lines, which count in their own unit (Sol).
+  -- A liquid rate never converts to a dry stock unit or back (Luna round 2).
+  SELECT factor_oz, unit_type INTO v_inv_oz, v_inv_type FROM public.unit_conversions
+   WHERE LOWER(unit) = v_stock AND factor_oz > 0 ORDER BY unit LIMIT 1;
+  IF v_rate = v_stock THEN
+    v_inv_oz := COALESCE(v_inv_oz, CASE WHEN v_counts THEN 1 END);
+    IF v_inv_oz IS NULL THEN
+      RETURN NEW;
+    END IF;
+    v_rate_oz := v_inv_oz;
+  ELSE
+    SELECT factor_oz, unit_type INTO v_rate_oz, v_rate_type FROM public.unit_conversions
+     WHERE LOWER(unit) = v_rate AND factor_oz > 0 ORDER BY unit LIMIT 1;
+    -- Except a plain "oz" rate on dry stock, which means weight ounces (KI-114; rate x acres lines use it).
+    IF v_rate_oz IS NULL OR v_inv_oz IS NULL
+       OR (v_rate_type IS DISTINCT FROM v_inv_type AND NOT (v_rate = 'oz' AND v_inv_type = 'dry')) THEN
+      RETURN NEW;
+    END IF;
+  END IF;
+
+  NEW.oz_per_acre := ROUND(NEW.actual_rate * v_rate_oz, 2);
+  NEW.price_per_acre := ROUND(COALESCE(NEW.price_per_unit, 0) * (NEW.actual_rate * v_rate_oz / v_inv_oz), 2);
+  -- A non-finite factor or price never reaches a stored figure (v0.5.0 apply review 2, H3).
+  IF NEW.oz_per_acre IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric)
+     OR NEW.price_per_acre IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric) THEN
+    NEW.oz_per_acre := NULL;
+    NEW.price_per_acre := NULL;
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public._quote_item_per_acre_from_rate_20270428() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER trigger_d_quote_item_per_acre_from_rate
+  BEFORE INSERT OR UPDATE ON public.quote_items
+  FOR EACH ROW EXECUTE FUNCTION public._quote_item_per_acre_from_rate_20270428();
+
+UPDATE public.quote_items
+   SET price_per_acre = price_per_acre
+ WHERE calc_mode = 'units_direct';
 
 DO $postflight$
 DECLARE
-  plan_oid oid := 'public.get_purchasing_plan(integer)'::regprocedure;
+  v_bad text;
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_proc p WHERE p.oid = plan_oid
-      AND md5(replace(p.prosrc, chr(13), '')) = '10bc300591ca2252c0114ab147d20fa5'
-      AND p.prosecdef AND p.provolatile = 's' AND p.proconfig = ARRAY['search_path=public, pg_temp']
-  ) OR has_function_privilege('anon', plan_oid, 'EXECUTE')
-    OR NOT has_function_privilege('authenticated', plan_oid, 'EXECUTE') THEN
-    RAISE EXCEPTION 'POSTFLIGHT_PLAN: unexpected purchasing function or grants';
+  SELECT string_agg(e.sig, ', ') INTO v_bad
+    FROM (VALUES
+      ('public._create_quote_version_owner_impl(uuid,uuid,text,text)', '2bdc517b52fcc63ac6c626449aafd43f', true, 'v', '{postgres=X/postgres,service_role=X/postgres}'),
+      ('public._create_job_from_quote_section_replay_impl_20261015(uuid,uuid,uuid,text)', '64a8dd0ca3457e3408a8e3a5dd3f43b4', true, 'v', '{postgres=X/postgres}'),
+      ('public.get_purchasing_plan(integer)', '10bc300591ca2252c0114ab147d20fa5', true, 's', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public._booking_line_remaining(uuid)', '1e79a6f8ca90199ca4b675fc98636c71', false, 's', '{postgres=X/postgres,service_role=X/postgres}'),
+      ('public._quote_item_per_acre_from_rate_20270428()', 'e8a6feb40569ce6dbdbf008a61277086', false, 'v', '{postgres=X/postgres}'),
+      ('public._job_chemical_unit_convertible()', 'f72fb15c8e5e5274f6e5ea9a659d2ca1', true, 'v', '{postgres=X/postgres}')
+    ) AS e(sig, body_md5, secdef, vol, acl)
+    LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
+   WHERE p.oid IS NULL
+      OR md5(replace(p.prosrc, chr(13), '')) <> e.body_md5
+      OR pg_get_userbyid(p.proowner) <> 'postgres' OR p.prosecdef IS DISTINCT FROM e.secdef OR p.provolatile::text <> e.vol
+      OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
+      OR ARRAY(SELECT unnest(p.proacl)::text ORDER BY 1) IS DISTINCT FROM ARRAY(SELECT unnest(e.acl::aclitem[])::text ORDER BY 1)
+      OR (SELECT count(*) FROM pg_proc o WHERE o.pronamespace = p.pronamespace AND o.proname = p.proname) <> 1;
+  IF v_bad IS NOT NULL THEN
+    RAISE EXCEPTION 'QUOTING_RELEASE_POSTFLIGHT: body, owner, mode, search_path, grants or overloads wrong for: %', v_bad;
+  END IF;
+  IF (SELECT count(*) FROM pg_trigger t
+       WHERE NOT t.tgisinternal AND t.tgenabled = 'O' AND t.tgqual IS NULL
+         AND ((t.tgrelid = 'public.quote_items'::regclass AND t.tgname = 'trigger_d_quote_item_per_acre_from_rate'
+               AND t.tgfoid = 'public._quote_item_per_acre_from_rate_20270428()'::regprocedure AND t.tgtype = 23 AND cardinality(t.tgattr::int2[]) = 0)
+           OR (t.tgrelid = 'public.job_chemicals'::regclass AND t.tgname = 'job_chemicals_unit_convertible'
+               AND t.tgfoid = 'public._job_chemical_unit_convertible()'::regprocedure AND t.tgtype = 23 AND cardinality(t.tgattr::int2[]) = 5)
+           OR (t.tgrelid = 'public.job_chemicals'::regclass AND t.tgname = 'job_chemicals_unit_convertible_kept'
+               AND t.tgfoid = 'public._job_chemical_unit_convertible()'::regprocedure AND t.tgtype = 9 AND cardinality(t.tgattr::int2[]) = 0))) <> 3 THEN
+    RAISE EXCEPTION 'QUOTING_RELEASE_POSTFLIGHT: a trigger is missing, disabled or not the reviewed one';
+  END IF;
+  IF (SELECT count(*) FROM pg_constraint WHERE contype = 'c' AND convalidated
+         AND ((conrelid = 'public.quote_items'::regclass
+               AND conname IN ('quote_items_oz_per_acre_finite_chk', 'quote_items_price_per_acre_finite_chk'))
+           OR (conrelid = 'public.unit_conversions'::regclass AND conname = 'unit_conversions_factor_oz_finite'))) <> 3 THEN
+    RAISE EXCEPTION 'QUOTING_RELEASE_POSTFLIGHT: a finite-number constraint is missing or not validated';
   END IF;
 END;
 $postflight$;
