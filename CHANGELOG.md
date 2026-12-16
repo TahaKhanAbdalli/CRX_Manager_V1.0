@@ -15,6 +15,7 @@ Releases of CRX Manager, newest first.
 * a quote expires at the end of its own season (#3850)
 
 #### 🧹 Refactors & Chore
+* exempt the one pinned never-applied correction of 20270429120000 (release v0.5.0) (#4081)
 * Impeccable design summary matches Style D, the rulebook and Looks generated (#3936)
 * log the four emoji icons left in Sol-list screens (#3909)
 * name every shared kit piece in DESIGN.md (#3883)
