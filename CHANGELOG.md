@@ -5,6 +5,7 @@ Releases of CRX Manager, newest first.
 ## v0.5.0 (2026-12-16)
 
 #### 🐛 Bug Fixes
+* v0.5.0 apply review 7: receipt/payment feed admin+Office only, jobs start scheduled, owner-only jobs writes (#4103)
 * 120000 prepay-inserter check allows Supabase platform roles (release v0.5.0) (#4082)
 * v0.5.0 apply review 5 fix-forward (batch jobs start only from field work, generic Record Anyway feed text) (#4072)
 * v0.5.0 apply review 4 fix-forward (check number only on checks, Record Anyway bound to the warning, Start refuses batch jobs, zero-to-stock job lines) (#4060)
