@@ -132,20 +132,21 @@ the booked price at what is left on the booking. Rule needed first: what price d
 
 ### KI-210 — Quoting release: small cases left by its final review
 
-**MED · OPEN (reported by Sol, quoting release round 1; not reproduced) · quotes · found 2026-12-16 · Taha**
+**MED · OPEN (reported by Sol, quoting release rounds 1 and 2; not reproduced) · quotes · found 2026-12-16 · Taha**
 Live had one draft quote, no open booking and no active job when these were logged.
 - Nightly database sweeps flag the quote version writer and the Schedule job function until their reviewed fingerprints
   are updated after the apply (`scripts/db-invariant-sweeps/allowlist.json`).
 - v0.5.0 needs a handover step before its batch: its originals refuse once this release is applied.
 - An old job line in a unit the stock cannot count keeps its raw hold, and the booking keeps its full hold too.
-- Schedule job by a rep without the Jobs page: the next save can ask for a reload; switching bookings before it answers
-  can show the earlier booking's job message on the new one. Two sections share one retry key after a lost reply.
-- Quantity typed before the rate leaves acres blank; changing the rate unit afterwards keeps acres worked out from the old one.
+- Schedule job by a rep without the Jobs page: the booking shows its old hold and the next save can ask for a reload.
+  Two sections share one retry key after a lost reply.
+- Schedule job accepts a section whose lines cover different acres and plans every line on the largest. A booking deleted
+  while open in another tab can still be scheduled. A saved quantity labelled "Gallon" on "Gal" stock is refused.
+- Quantity typed before the rate leaves acres blank.
 - A quote left open across the season change can show the next season's expiry; downloading an already sent quote
   rebuilds it from today's lines.
 - $/acre: a rate so small that both per-acre figures round to 0 is left off the PDF; the catalog figure can be a cent
   low on an exact half cent; the database accepts a fraction of a cent on a rate line if a caller sends one.
-- The migration's header says scheduling excludes Just quoting. It does not: those sections can still be scheduled.
 
 ### KI-209 — Quote email: rare timing cases around sending
 
