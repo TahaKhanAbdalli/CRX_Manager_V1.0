@@ -123,6 +123,13 @@ supplies. A signed-in rep calling the service directly could email that customer
 quote, or for a draft never sent. The quote screen freezes a version first. Fix: check the owner and the
 frozen version in the service. Rule needed first: may a rep email another rep's quote?
 
+### KI-212 — Bulk quote import turns a liquid rate into pounds on a dry product
+
+**HIGH · OPEN (reported by Sol, read in code, not reproduced) · quotes, stock · found 2026-12-16 (quoting release round 3, pre-existing) · Taha**
+The import checks that both units exist, not that they are the same kind (`BulkQuoteImport.tsx` ~L885). A rate of 1 gallon
+per acre on a product stocked in pounds becomes 8 pounds per acre and sets the line's quantity and price. Refuse the row,
+as the quote screen leaves such a line blank. Already on live before the quoting release.
+
 ### KI-211 — A part-ordered booking can give its agreed price to more than it booked
 
 **HIGH · OPEN (reported by Sol, not reproduced) · quotes, jobs, billing · found 2026-12-16 (quoting release round 1, pre-existing) · Taha**
@@ -132,7 +139,7 @@ the booked price at what is left on the booking. Rule needed first: what price d
 
 ### KI-210 — Quoting release: small cases left by its final review
 
-**MED · OPEN (reported by Sol, quoting release rounds 1 and 2; not reproduced) · quotes · found 2026-12-16 · Taha**
+**MED · OPEN (reported by Sol, quoting release rounds 1 to 3; not reproduced) · quotes · found 2026-12-16 · Taha**
 Live had one draft quote, no open booking and no active job when these were logged.
 - Nightly database sweeps flag the quote version writer and the Schedule job function until their reviewed fingerprints
   are updated after the apply (`scripts/db-invariant-sweeps/allowlist.json`).
@@ -142,7 +149,8 @@ Live had one draft quote, no open booking and no active job when these were logg
   Two sections share one retry key after a lost reply.
 - Schedule job accepts a section whose lines cover different acres and plans every line on the largest. A booking deleted
   while open in another tab can still be scheduled. A saved quantity labelled "Gallon" on "Gal" stock is refused.
-- Quantity typed before the rate leaves acres blank.
+- A mistyped rollover season (2207 for 2027) is accepted and sets how long the booked price holds.
+- A hand-typed line whose rate unit does not fit its product still prints that rate on the PDF.
 - A quote left open across the season change can show the next season's expiry; downloading an already sent quote
   rebuilds it from today's lines.
 - $/acre: a rate so small that both per-acre figures round to 0 is left off the PDF; the catalog figure can be a cent
