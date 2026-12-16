@@ -372,6 +372,10 @@ function LineAcres({ item, onAcres, disabled }: { item: LocalItem; onAcres: (acr
   );
 }
 
+/** A job is planned on the section's largest acres: a rate with no acres anywhere would plan it on 0 (Sol HIGH). */
+const plansOnZeroAcres = (items: LocalItem[]) =>
+  items.some((i) => (i.actual_rate ?? 0) > 0) && !items.some((i) => (i.acres ?? 0) > 0);
+
 /** A section note's box, drawn where its text prints. Clear empties it and keeps it open; Remove
  *  closes it. An empty note saves as none either way. */
 // A hand-typed quantity stays until the rep refigures it from rate × acres, or refigures acres from it (Mason, 2026-12-14).
@@ -2537,12 +2541,14 @@ function QuoteBuilder() {
           items: sec.items.map((item) => {
             if (item._key !== itemKey) return item;
             const merged = { ...item, ...updates };
-            // Acres a typed quantity filled (still unchecked) follow a corrected rate or unit, and go blank when
-            // they cannot be figured; a job is planned on them (Sol HIGH). Typed or checked acres stay (Mason, 2026-12-14).
+            // Acres a typed quantity filled (still unchecked) follow a corrected rate or unit, and go blank when they
+            // cannot be figured; a rate typed after the quantity fills blank acres the same way. A job is planned on
+            // them (Sol HIGH). Typed or checked acres stay (Mason, 2026-12-14).
             if (('actual_rate' in updates || 'rate_unit' in updates) && merged.calc_mode === 'units_direct'
-              && merged.acres_prefill === 'from_qty' && !merged.acres_confirmed) {
+              && (merged.acres == null || (merged.acres_prefill === 'from_qty' && !merged.acres_confirmed))) {
               const product = merged.product || products.find((p) => p.id === merged.product_id);
               merged.acres = product ? acresForUnits(merged.total_units_needed, merged, product, unitConversions) : null;
+              if (merged.acres != null) Object.assign(merged, { acres_source: 'typed', acres_prefill: 'from_qty', acres_confirmed: undefined });
             }
             return recalcItem(merged, tier);
           }),
@@ -4576,6 +4582,10 @@ function QuoteBuilder() {
     // or dispatch). Block here rather than let that job get created.
     if (!sec.field_id) {
       toast('error', 'Select a Field for this section before scheduling a job. A job needs a location to apply chemicals on and to dispatch.');
+      return;
+    }
+    if (plansOnZeroAcres(sec.items)) {
+      toast('error', 'This section has a rate but no acres. Add the acres and save before scheduling a job.');
       return;
     }
     setSchedulingJobSectionKey(sectionKey);

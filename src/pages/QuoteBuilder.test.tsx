@@ -636,6 +636,24 @@ describe('QuoteBuilder', () => {
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/jobs/job-1881'));
   });
 
+  it.each([true, false])('refuses to schedule a section with a rate but no acres anywhere, which plans a job on 0 acres (all blank: %s; Sol HIGH)', async (allBlank) => {
+    const fixture = makeQuoteFixture('draft', 7);
+    const quote = { ...fixture.quote, is_planned: true };
+    const section = { ...fixture.section, field_id: 'field-1' };
+    const item = { ...fixture.item, calc_mode: 'units_direct', total_units_needed: 10, actual_rate: 1, rate_unit: 'gal', acres: null };
+    mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote
+      : table === 'quote_sections' ? [section] : table === 'quote_items' ? (allBlank ? [item] : [item, { ...item, id: 'line-with-acres', sort_order: 2, acres: 40 }])
+        : table === 'products' ? [fixture.product] : table === 'fields' ? [HOME_QUARTER_OF_CUSTOMER_1] : [], error: null }));
+    renderQuoteBuilder(quote.id);
+    fireEvent.click(await screen.findByRole('button', { name: 'Schedule job' }));
+    const anyway = screen.queryByRole('button', { name: 'Schedule anyway' });
+    if (anyway) fireEvent.click(anyway);
+    const asked = () => mockRpc.mock.calls.some(([name]) => name === 'create_job_from_quote_section');
+    if (allBlank) await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/has a rate but no acres.*before scheduling a job/)));
+    else await waitFor(() => expect(asked()).toBe(true));
+    expect(asked()).toBe(!allBlank);
+  });
+
   it('hides Schedule job from a rep who is not the booking rep, even its creator (#3866)', async () => {
     authState.role = 'sales_rep';
     const fixture = makeQuoteFixture('draft', 7);
@@ -7760,9 +7778,9 @@ describe('QuoteBuilder', () => {
     });
 
     // A job is planned on these acres, so a wrong unit left in place would bill the wrong quantity (Sol HIGH).
-    it('acres figured from a typed quantity follow a corrected rate unit and rate; typed acres stay', async () => {
+    it.each([1, null])('acres figured from a typed quantity follow the rate and its unit; typed acres stay (rate at first: %s)', async (firstRate) => {
       const fixture = makeQuoteFixture('draft', 7);
-      const item = { ...fixture.item, acres: null, actual_rate: 1, rate_unit: 'gal', total_units_needed: null, calc_mode: 'rate_acres' };
+      const item = { ...fixture.item, acres: null, actual_rate: firstRate, rate_unit: 'gal', total_units_needed: null, calc_mode: 'rate_acres' };
       const conversion = (unit: string, factor_oz: number) => ({ id: `c-${unit}`, unit, factor_oz, unit_type: 'liquid', notes: null });
       mockFrom.mockImplementation((table: string) => buildChain({
         data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [fixture.section]
@@ -7778,6 +7796,12 @@ describe('QuoteBuilder', () => {
         fireEvent.click(await screen.findByRole('option', { name: unit }));
       };
       type('Quantity', '10');
+      // Quantity first, rate second: blank acres fill the same way (Sol HIGH).
+      if (!firstRate) {
+        expect(acres).toHaveValue(null);
+        type('Actual rate', '1');
+        expect(screen.getByText(/Figured from quantity/)).toBeInTheDocument();
+      }
       expect(acres).toHaveValue(10);
       await pickUnit('qt');
       expect(acres).toHaveValue(40);
