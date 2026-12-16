@@ -33,6 +33,7 @@ import Card from '../components/ui/Card';
 import Tabs from '../components/ui/Tabs';
 import AddCropProgramDialog from '../components/quotes/AddCropProgramDialog';
 import { LastChargedPricesCard } from '../components/quotes/LastChargedPrices';
+import NumberBox from '../components/quotes/NumberBox';
 import PdfPagePreview from '../components/quotes/PdfPagePreview';
 import { useLastChargedPrices } from '../hooks/useLastChargedPrices';
 import { LoadFailedState } from '../components/ui/EmptyState';
@@ -79,8 +80,8 @@ import { formatMsrp } from '../lib/productMsrp';
 import BookingDrawLines, { type DrawRow } from '../components/quotes/BookingDrawLines';
 import RolloverClosePrompt from '../components/quotes/RolloverClosePrompt';
 import { BelowCostApprovalHandledError, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
-import { catalogPricePerAcre, computeQuoteTotals, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine, savedPriceUnit } from '../lib/quoteCalc';
-import { findQuoteSaveProblems, notSavedMessage, type SaveProblemTarget } from '../lib/quoteSaveCheck';
+import { acresForUnits, catalogPricePerAcre, computeQuoteTotals, exactRound2, finiteQuoteRate, sellsWholeItems, unitsForAcres, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine, savedPriceUnit, pdfLineRate } from '../lib/quoteCalc';
+import { findQuoteSaveProblems, notSavedMessage, typedQuantityNotes, type SaveProblemTarget } from '../lib/quoteSaveCheck';
 import { buildCommissionSplitPatch, nextLoadedSplitSnapshot } from '../lib/commissionSplitConcurrency';
 import {
   buildRowVersionPatch,
@@ -96,7 +97,7 @@ import { warnIfOverCreditLimit } from '../lib/creditLimit';
 import { sendOrderConfirmedEmail } from '../lib/orderConfirmedEmail';
 import { trackBusinessEvent } from '../lib/metrics';
 import { localDatePlusDays, localToday, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
-import { computeSeason, seasonEndDate } from '../utils/season';
+import { computeSeason, quoteSeasonEnd } from '../utils/season';
 import { loadQuoteValidDays, pickedExpiryStart, loadTimingWindows, timingWindowStart, type BookingTiming, type BookingConfidence, type TimingWindows } from '../lib/appSettingDefaults';
 import Select from '../components/ui/Select';
 import { downloadQuotePdf, generateQuotePdf } from '../lib/quotePdf';
@@ -254,7 +255,8 @@ interface LocalItem {
   // 'product_changed': the line's product was swapped while it had acres, saved lines too, since
   // a loaded line has no marker (Sol round 8, #2713).
   // 'customer_changed': the quote's customer changed while the line had acres (Sol round 9, #2713).
-  acres_prefill?: 'line_above' | 'field' | 'field_changed' | 'product_changed' | 'customer_changed';
+  // from_qty: figured from a typed quantity (quantity ÷ rate); until checked, more typing refigures them.
+  acres_prefill?: 'line_above' | 'field' | 'field_changed' | 'product_changed' | 'customer_changed' | 'from_qty';
   // The rep confirmed these flagged acres when saving: no longer highlighted. A later field change
   // or product change flags them again (Mason, 2026-11-27, #2713).
   acres_confirmed?: boolean;
@@ -345,7 +347,7 @@ function rateNoteId(item: LocalItem, hidden: boolean): string | undefined {
  *  rep types there or confirms them when saving (Mason, #2445). */
 function LineAcres({ item, onAcres, disabled }: { item: LocalItem; onAcres: (acres: number | null) => void; disabled: boolean }) {
   const hintId = `line-acres-hint-${item._key}`;
-  const unchecked = !!item.acres_prefill && !item.acres_confirmed;
+  const unchecked = item.acres != null && !!item.acres_prefill && !item.acres_confirmed;
   return (
     <>
       <input
@@ -364,12 +366,17 @@ function LineAcres({ item, onAcres, disabled }: { item: LocalItem; onAcres: (acr
           {item.acres_prefill === 'line_above' ? 'Copied from line above'
             : item.acres_prefill === 'field_changed' ? 'Field changed'
             : item.acres_prefill === 'product_changed' ? 'Product changed'
-            : item.acres_prefill === 'customer_changed' ? 'Customer changed' : 'Filled from field'}: check
+            : item.acres_prefill === 'customer_changed' ? 'Customer changed'
+            : item.acres_prefill === 'from_qty' ? 'Figured from quantity' : 'Filled from field'}: check
         </p>
       )}
     </>
   );
 }
+
+/** A job is planned on the section's largest acres: a rate with no acres anywhere would plan it on 0 (Sol HIGH). */
+const plansOnZeroAcres = (items: LocalItem[]) =>
+  items.some((i) => (i.actual_rate ?? 0) > 0) && !items.some((i) => (i.acres ?? 0) > 0);
 
 /** KI-193: the database names the line or rolled-over product a first send refused and what to do. */
 const isNamedSendRefusal = (err: unknown) =>
@@ -378,6 +385,47 @@ const isNamedSendRefusal = (err: unknown) =>
 
 /** A section note's box, drawn where its text prints. Clear empties it and keeps it open; Remove
  *  closes it. An empty note saves as none either way. */
+// A hand-typed quantity stays until the rep refigures it from rate × acres, or refigures acres from it (Mason, 2026-12-14).
+
+/** One dialog before scheduling: a typed quantity the job will take as it is, and the draft warning. */
+function scheduleConfirmMessage(typedQuantities: string, isDraft: boolean): string {
+  return [
+    typedQuantities && `${typedQuantities} The job will use the quantity entered by hand: that much is held for the job and billed, and it comes off what is left on this booking. To use rate × acres instead, cancel${isDraft ? '' : ', revise the booking'}, press Refigure qty or correct the line, and save first.`,
+    isDraft && "This booking is still a draft and hasn't been sent to the customer yet. You can schedule a job now, but the booking and its pricing may still change before it's sent. Continue?",
+  ].filter(Boolean).join(' ');
+}
+
+// A typed rate refigures a rate x acres line; a hand-typed quantity stays put and only its $/acre follows the rate.
+function ratePatch(item: LocalItem, value: string): Partial<LocalItem> {
+  return {
+    actual_rate: value ? parseFloat(value) : null,
+    calc_mode: item.calc_mode === 'units_direct' ? 'units_direct' : 'rate_acres',
+    rate_note: undefined,
+  };
+}
+
+function HandTypedQuantityNote({ item, locked, acresLocked, canRefigureQty, canRefigureAcres, onRefigureQty, onRefigureAcres }: {
+  item: LocalItem; locked: boolean; acresLocked: boolean; canRefigureQty: boolean; canRefigureAcres: boolean;
+  onRefigureQty: () => void; onRefigureAcres: () => void;
+}) {
+  if (item.calc_mode !== 'units_direct') return null;
+  return (
+    <p className="mt-1 flex items-center gap-2 text-xs text-crx-green">
+      Entered by hand
+      {!locked && canRefigureQty && (
+        <button type="button" onClick={onRefigureQty} className="underline hover:no-underline" aria-label="Refigure quantity from rate and acres">
+          Refigure qty
+        </button>
+      )}
+      {!locked && !acresLocked && canRefigureAcres && (
+        <button type="button" onClick={onRefigureAcres} className="underline hover:no-underline" aria-label="Refigure acres from quantity and rate">
+          Refigure acres
+        </button>
+      )}
+    </p>
+  );
+}
+
 function SectionNoteEditor({ id, where, value, disabled, onChange, onClear, onRemove }: {
   id: string; where: 'above' | 'below'; value: string | null; disabled: boolean;
   onChange: (value: string) => void; onClear: () => void; onRemove: () => void;
@@ -604,7 +652,7 @@ function QuoteBuilder() {
   const navigate = useNavigate();
   const location = useLocation();
   const { toast } = useToast();
-  const { profile } = useAuth();
+  const { profile, deniedPages } = useAuth();
   const { runWithBelowCostApproval } = useBelowCostApproval();
   const convertQuoteIdem = useIdempotencyKey('convert_quote_to_order', profile?.id || '');
   // A committed conversion can be replayed from the idempotency cache with
@@ -800,7 +848,30 @@ function QuoteBuilder() {
   // The expiry date the rep picked; null = season end (Mason 2026-10-26/27). The database
   // applies it at each send (20261029100000).
   const [chosenExpiryDate, setChosenExpiryDate] = useState<string | null>(null);
-  const seasonEnd = seasonEndDate(computeSeason(parseLocalDate(todayInBusinessTz())));
+  // The loaded quote's own season (set by rollover), kept with its id so another quote never shows it.
+  // sentExpiry: a sent quote's stored expiry, which its header and PDF show until the next send.
+  const [loadedSeason, setLoadedSeason] = useState<
+    { quoteId: string; season: number | null; sentExpiry: string | null } | null>(null);
+  const loadedExpiry = loadedSeason && loadedSeason.quoteId === id ? loadedSeason : null;
+  // Default expiry = end of the quote's own season, as the send stores it (20270428100000).
+  const seasonEnd = quoteSeasonEnd(loadedExpiry?.season ?? null);
+  // A send stores exactly the date this page works out, so after one the worked-out date is shown.
+  // Only for the quote that was sent: a late reply must not clear another quote's stored date.
+  const clearSentExpiry = (sentQuoteId: string) => setLoadedSeason((prev) => (prev?.quoteId === sentQuoteId ? { ...prev, sentExpiry: null } : prev));
+  // The late settings reply below reads the current quote's season end, not the one at mount.
+  const seasonEndRef = useRef(seasonEnd);
+  useEffect(() => { seasonEndRef.current = seasonEnd; }, [seasonEnd]);
+  // Calls only state setters, so the memoized fetchQuote can call it without listing it.
+  const applyLoadedExpiry = (q: Pick<Quote, 'id' | 'season' | 'chosen_expiry_date' | 'status' | 'expires_at'>) => {
+    setChosenExpiryDate(q.chosen_expiry_date ?? null);
+    setLoadedSeason({
+      // Only an issued quote (not a draft or an unsent revision) with no pick: then the stored date is the season
+      // end its last send set, and any later send stores that date or a later one. A pick shows itself.
+      quoteId: q.id,
+      season: q.season ?? null,
+      sentExpiry: ['draft', 'revised'].includes(q.status) || q.chosen_expiry_date ? null : q.expires_at || null,
+    });
+  };
   // Settings "Default Quote Valid Days": where "Pick a date" starts (null = season end).
   const [quoteValidDays, setQuoteValidDays] = useState<number | null>(null);
   // Set when "Pick a date" is chosen before the setting arrives, so the start is redone once it does.
@@ -814,7 +885,7 @@ function QuoteBuilder() {
       setQuoteValidDays(days);
       if (pickedBeforeValidDaysRef.current) {
         pickedBeforeValidDaysRef.current = false;
-        setChosenExpiryDate((current) => (current === null ? null : pickedExpiryStart(todayInBusinessTz(), days, seasonEndDate(computeSeason(parseLocalDate(todayInBusinessTz()))))));
+        setChosenExpiryDate((current) => (current === null ? null : pickedExpiryStart(todayInBusinessTz(), days, seasonEndRef.current)));
       }
     });
     return () => { cancelled = true; };
@@ -863,6 +934,11 @@ function QuoteBuilder() {
   // Only a new quote allocates a number; an existing quote's number arrives with its row.
   const [quoteNumberLoading, setQuoteNumberLoading] = useState(!id);
   const [status, setStatus] = useState<QuoteStatus>('draft');
+  // Header and PDF: a picked date, else what an issued quote's last send stored, else what the next send will
+  // store. A revision in progress (Revise quote, no reload) prints what its next send stores.
+  const shownExpiry = chosenExpiryDate
+    ?? (['draft', 'revised'].includes(status) ? null : loadedExpiry?.sentExpiry)
+    ?? seasonEnd;
   const [quoteId, setQuoteId] = useState<string | null>(id || null);
   // The saved quote whose snapshot is on screen. `quoteId` starts as the URL's id
   // before anything loads, so it cannot tell a loaded quote from a failed first load.
@@ -1263,7 +1339,15 @@ function QuoteBuilder() {
   // means it was converted to a chemical SALE (order) so scheduling a job would
   // double-count the product (finding #103 — QUOTE_ALREADY_CONVERTED). Draft
   // stays schedulable (warn-only). (#103)
-  const canScheduleJobs = isPlanned && !['accepted', 'declined', 'expired', 'cancelled', 'closed_by_application', 'closed_short'].includes(currentStatus);
+  // #3866 (Mason, 2026-12-14): only an admin or the booking's saved rep (quotes.salesman_id) may schedule; no creator fallback.
+  const isBookingRep = profile?.role === 'sales_rep' && !!profile.id && loadedQuoteOwner?.quoteId === quoteId && loadedQuoteOwner?.salesmanId === profile.id;
+  // A user without the Job Schedule page cannot open a job, so the screen never sends them there. Only admins and reps
+  // schedule, both roles of that page; pagePermissions is not imported here because it pulls in every page (proof 5).
+  const canOpenJobs = isAdmin || !deniedPages.includes('jobs');
+  const bookingTakesJobs = isPlanned && !['accepted', 'declined', 'expired', 'cancelled', 'closed_by_application', 'closed_short'].includes(currentStatus);
+  const canScheduleJobs = bookingTakesJobs && (isAdmin || isBookingRep);
+  // Another rep sees why the button is missing (UI_PATTERNS: hide denied actions and say why), once the rep is known.
+  const scheduleBlockedNotRep = bookingTakesJobs && profile?.role === 'sales_rep' && !isBookingRep && loadedQuoteOwner?.quoteId === quoteId;
   // Show an inline explanation where the Schedule-Job button would be, on an
   // accepted planned booking, so the user knows to make a standalone job. (#103)
   const scheduleBlockedAccepted = isPlanned && currentStatus === 'accepted';
@@ -1872,7 +1956,7 @@ function QuoteBuilder() {
               ? { rowId: item.id, productId: item.product_id, cost: item.current_cost }
               : undefined,
             suggested_rate: item.suggested_rate,
-            actual_rate: item.actual_rate,
+            actual_rate: finiteQuoteRate(item.actual_rate),
             rate_unit: item.rate_unit,
             oz_per_acre: item.oz_per_acre,
             price_per_acre: item.price_per_acre,
@@ -1939,7 +2023,7 @@ function QuoteBuilder() {
       : null);
     setPricingTier({ tier: q.tier, appliedTierCustomerId: loadedCustomer?.id === q.customer_id ? q.customer_id : null });
     pickedBeforeValidDaysRef.current = false;
-    setChosenExpiryDate(q.chosen_expiry_date ?? null);
+    applyLoadedExpiry(q);
     setHeaderNotes(q.header_notes || '');
     setFooterNotes(q.footer_notes || '');
     setStatus(q.status);
@@ -2490,11 +2574,89 @@ function QuoteBuilder() {
           items: sec.items.map((item) => {
             if (item._key !== itemKey) return item;
             const merged = { ...item, ...updates };
+            // Acres a typed quantity filled (still unchecked) follow a corrected rate or unit, and go blank when they
+            // cannot be figured; a rate typed after the quantity fills blank acres the same way. A job is planned on
+            // them (Sol HIGH). Typed or checked acres stay (Mason, 2026-12-14).
+            if (('actual_rate' in updates || 'rate_unit' in updates) && merged.calc_mode === 'units_direct'
+              && (merged.acres == null || (merged.acres_prefill === 'from_qty' && !merged.acres_confirmed))) {
+              const product = merged.product || products.find((p) => p.id === merged.product_id);
+              merged.acres = product ? acresForUnits(merged.total_units_needed, merged, product, unitConversions) : null;
+              if (merged.acres != null) Object.assign(merged, { acres_source: 'typed', acres_prefill: 'from_qty', acres_confirmed: undefined });
+            }
             return recalcItem(merged, tier);
           }),
         };
       })
     );
+  };
+
+  // Typed or refigured acres: the section Acres box never refills these lines.
+  const forgetSectionAcres = (itemKeys: string[]) => setSectionAcresFilled((prev) => {
+    if (!itemKeys.some((key) => prev.has(key))) return prev;
+    const next = new Map(prev);
+    for (const key of itemKeys) next.delete(key);
+    return next;
+  });
+
+  // A typed quantity fills blank acres as quantity ÷ rate; typed acres stay (Mason, 2026-12-14).
+  const typeQuantity = (sectionKey: string, item: LocalItem, product: Product | undefined, value: string) => {
+    const typed = value ? parseFloat(value) : null;
+    // The box passes the whole text typed so far, so the quantity is rounded once from it, never from a rounded
+    // number (Mason's QA, 2026-12-16). Acres follow the settled quantity (Luna, 2026-12-14).
+    const units = typed != null && Number.isFinite(typed) ? exactRound2([typed]) : typed;
+    // Blank acres, or acres this typing already filled: each keystroke refigures them (Luna round 2), and they go
+    // blank with the quantity (Mason's QA, 2026-12-16). Typed or checked acres stay.
+    const fillable = item.acres == null || (item.acres_prefill === 'from_qty' && !item.acres_confirmed);
+    const acres = product && fillable ? acresForUnits(units, item, product, unitConversions) : null;
+    if (acres != null) forgetSectionAcres([item._key]);
+    updateItem(sectionKey, item._key, {
+      total_units_needed: units,
+      calc_mode: 'units_direct',
+      rate_note: undefined,
+      ...(acres != null ? { acres, acres_source: 'typed' as const, acres_prefill: 'from_qty' as const, acres_confirmed: undefined }
+        : fillable ? { acres: null } : {}),
+    });
+  };
+
+  // Refigure qty needs acres and a rate in a known unit; whole-item stock would refuse a fractional result.
+  const canRefigureQty = (item: LocalItem, product: Product | undefined) => {
+    const units = product ? unitsForAcres(item.acres, item, product, unitConversions) : null;
+    return units != null && (!sellsWholeItems(product) || Number.isInteger(units));
+  };
+
+  // The acres each hand-typed line (or just one) would get from quantity ÷ rate; lines that cannot be figured are left out.
+  const acresToRefigure = (sec: LocalSection, onlyItemKey?: string) => {
+    const refigured = new Map<string, number>();
+    for (const item of sec.items) {
+      if (item.calc_mode !== 'units_direct' || (onlyItemKey && item._key !== onlyItemKey)) continue;
+      const product = item.product || products.find((p) => p.id === item.product_id);
+      const acres = product ? acresForUnits(item.total_units_needed, item, product, unitConversions) : null;
+      if (acres != null) refigured.set(item._key, acres);
+    }
+    return refigured;
+  };
+
+  // Refigure acres from a hand-typed quantity and the rate (quantity ÷ rate), for one line or every
+  // hand-typed line in a section; lines with no rate keep their acres (Mason, 2026-12-14).
+  const refigureAcres = (sectionKey: string, onlyItemKey?: string) => {
+    if (!referenceDataReady) {
+      toast('error', 'Products are still loading. Try again in a moment.');
+      return;
+    }
+    const sec = sections.find((s) => s._key === sectionKey);
+    const refigured = sec ? acresToRefigure(sec, onlyItemKey) : new Map<string, number>();
+    if (refigured.size === 0) return;
+    forgetSectionAcres([...refigured.keys()]);
+    setSections((prev) => prev.map((s) => (s._key !== sectionKey ? s : {
+      ...s,
+      items: s.items.map((item) => {
+        // Acres change neither a hand-typed line's quantity, price nor $/acre, so nothing is repriced (Sol).
+        // They come from the quantity bought, not the field, so Save still asks the rep to check them (Sol).
+        const acres = refigured.get(item._key);
+        return acres == null ? item
+          : { ...item, acres, acres_source: 'typed' as const, acres_prefill: 'from_qty' as const, acres_confirmed: undefined };
+      }),
+    })));
   };
 
   const closeProductPicker = () => {
@@ -3235,7 +3397,7 @@ function QuoteBuilder() {
             ...(item.grower_confirmed_cents === Math.round(item.price_per_unit * 100) ? { grower_confirmed: true } : {}),
             current_cost: item.current_cost,
             suggested_rate: item.suggested_rate,
-            actual_rate: item.actual_rate,
+            actual_rate: finiteQuoteRate(item.actual_rate),
             rate_unit: item.rate_unit,
             oz_per_acre: item.oz_per_acre,
             price_per_acre: item.price_per_acre,
@@ -3802,10 +3964,11 @@ function QuoteBuilder() {
   };
 
   // F2 (PR 7, PR 10): a pass's selling $/acre, one rule for the screen and the PDF; never cost.
+  const productOfLine = (item: LocalItem) => item.product || products.find((p) => p.id === item.product_id);
   const sectionPassRate = (sec: LocalSection) => passPerAcre(sec.items, (item) => {
-    const prod = item.product || products.find((p) => p.id === item.product_id);
+    const prod = productOfLine(item);
     return showsMissingTierPrice(item, prod, tier) || !lineIsComplete(item, prod, unitConversions);
-  });
+  }, productOfLine, unitConversions);
 
   // Download, the preview and the email print the same data; the email passes its stored dates.
   const buildQuotePdfData = (dates?: { created_at: string; expires_at: string }) => ({
@@ -3817,7 +3980,7 @@ function QuoteBuilder() {
     // The quote's rep, else its creator, else nothing (Mason 2026-12-10); the same as the screen's box.
     sales_rep_name: preparedBy,
     created_at: dates?.created_at ?? new Date().toISOString(),
-    expires_at: dates?.expires_at ?? parseLocalDate(chosenExpiryDate ?? seasonEnd).toISOString(),
+    expires_at: dates?.expires_at ?? parseLocalDate(shownExpiry).toISOString(),
     tier,
     header_notes: headerNotes || undefined,
     footer_notes: footerNotes || undefined,
@@ -3837,15 +4000,13 @@ function QuoteBuilder() {
             suggested_rate: i.product?.suggested_rate || undefined,
             calc_mode: i.calc_mode,
             actual_rate: i.actual_rate || 0,
-            rate_unit: i.rate_unit || '',
+            ...pdfLineRate(i),
             acres: i.acres || 0,
             total_units_needed: i.total_units_needed || 0,
             inventory_unit: i.product?.inventory_unit || undefined,
             unit_size: i.product?.unit_size || undefined,
             price_per_unit: i.price_per_unit,
             price_unit: i.price_unit || undefined,
-            // A typed-quantity line keeps its last $/acre after its acres are cleared; no acres, no $/acre (PR 10).
-            price_per_acre: (i.acres ?? 0) > 0 ? i.price_per_acre || undefined : undefined,
             total_price: i.total_price,
           })),
       };
@@ -4222,6 +4383,7 @@ function QuoteBuilder() {
       if (freezeErr) throw freezeErr;
       const freezeResult = freezeVer;
       setStatus('sent');
+      clearSentExpiry(quoteId);
       const rowVersionConfirmed = await refreshQuoteRowVersionAfterMutation(
         quoteId,
         previousRowVersion,
@@ -4351,6 +4513,7 @@ function QuoteBuilder() {
       // even if the follow-up version read fails; that condition clears the
       // local token and tells the operator to refresh instead of faking failure.
       setStatus('sent');
+      clearSentExpiry(savedId);
       const rowVersionConfirmed = await refreshQuoteRowVersionAfterMutation(
         savedId,
         previousRowVersion,
@@ -4541,6 +4704,9 @@ function QuoteBuilder() {
     window.location.reload();
   };
   const [schedulingJobSectionKey, setSchedulingJobSectionKey] = useState<string | null>(null);
+  // What the rep must see before a job takes the saved quantities: typed ones that differ from rate × acres.
+  const typedQuantityWarning = (sectionKey: string | null) => typedQuantityNotes(
+    sections.find((s) => s._key === sectionKey)?.items ?? [], productOfLine, unitConversions).join(' ');
 
   const handleScheduleJob = async (sectionKey: string) => {
     const sec = sections.find((s) => s._key === sectionKey);
@@ -4561,7 +4727,16 @@ function QuoteBuilder() {
       toast('error', 'Select a Field for this section before scheduling a job. A job needs a location to apply chemicals on and to dispatch.');
       return;
     }
+    if (plansOnZeroAcres(sec.items)) {
+      toast('error', 'This section has a rate but no acres. Add the acres and save before scheduling a job.');
+      return;
+    }
     setSchedulingJobSectionKey(sectionKey);
+    // A late reply must not toast on, or touch, another booking this screen has moved to.
+    const shownAtStart = shownQuoteIdRef.current;
+    // Leaving and reopening the same booking reloads it; that newer visit reads its own job badge.
+    const loadAtStart = quoteLoadSerialRef.current;
+    const sameVisit = () => shownQuoteIdRef.current === shownAtStart && quoteLoadSerialRef.current === loadAtStart;
     try {
       const idemKey = scheduleJobIdem.getKey();
       const { data, error } = await supabase.rpc('create_job_from_quote_section', {
@@ -4578,24 +4753,42 @@ function QuoteBuilder() {
       // a second job for the same section anyway — this makes that visible
       // BEFORE the user clicks, instead of via an error toast).
       setSectionJobs((prev) => ({ ...prev, [sec.id as string]: { id: result.job_id, job_number: '(new)', status: 'scheduled' } }));
-      toast('success', `Job scheduled from "${sec.section_name}"`);
-      navigate(`/jobs/${result.job_id}`);
+      // #3866 (Mason, 2026-12-14): the booking's rep may schedule without the Job Schedule page;
+      // such a user stays on the booking and is told the job number instead of opening a page they can't.
+      if (canOpenJobs) {
+        toast('success', `Job scheduled from "${sec.section_name}"`);
+        navigate(`/jobs/${result.job_id}`);
+      }
+      const noNumber = () => {
+        if (!canOpenJobs && sameVisit()) toast('success', `Job scheduled from "${sec.section_name}". Reload the booking to see its job number.`);
+      };
       void (async () => {
         try {
           const { data: createdJob, error: createdJobError } = await supabase
             .from('jobs')
-            .select('customer_id')
+            .select('customer_id, job_number')
             .eq('id', result.job_id)
             .single();
-          if (createdJobError) return;
+          if (createdJobError) { noNumber(); return; }
+          if (!canOpenJobs && sameVisit()) {
+            setSectionJobs((prev) => (prev[sec.id as string]?.id === result.job_id ? { ...prev, [sec.id as string]: { ...prev[sec.id as string], job_number: createdJob.job_number } } : prev));
+            toast('success', `Job ${createdJob.job_number} scheduled from "${sec.section_name}"`);
+          }
           void warnIfOverCreditLimit(createdJob.customer_id, toast);
         } catch {
           // Non-blocking — the job is already committed and navigation has started.
+          noNumber();
         }
       })();
     } catch (err: unknown) {
-      Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { extra: { context: 'schedule_job_from_quote' } });
-      toast('error', hasRpcCode(err, RpcErrorCodes.QUOTE_RESEND_REQUIRED) ? resendRequiredMessage(err) : sanitizeError(err));
+      if (hasRpcCode(err, RpcErrorCodes.JOB_QUOTE_UNIT_MISMATCH)) {
+        toast('error', 'Job not scheduled. Match Price unit and quantity to each product’s stock unit. If the saved quantity unit is wrong, ask the office to review the line. Check the price and quantity before saving and resending changes.');
+      } else {
+        Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { extra: { context: 'schedule_job_from_quote' } });
+        toast('error', hasRpcCode(err, RpcErrorCodes.QUOTE_RESEND_REQUIRED) ? resendRequiredMessage(err)
+          : hasRpcCode(err, RpcErrorCodes.QUOTE_NOT_YOUR_BOOKING) ? "Only this booking's rep or an admin can schedule a job from it."
+          : sanitizeError(err));
+      }
     }
     setSchedulingJobSectionKey(null);
   };
@@ -5695,7 +5888,7 @@ function QuoteBuilder() {
   const subline = [
     selectedCustomer?.farm_name,
     `Tier ${tier}`,
-    `Expires ${parseLocalDate(chosenExpiryDate ?? seasonEnd).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`,
+    `Expires ${parseLocalDate(shownExpiry).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`,
   ].filter(Boolean).join(' · ');
   const title = isEditing ? (quoteNumber || 'Quote') : 'New quote';
   // Summary strip: the totals memo and the booking settlement, as the Totals and Settlement cards show them.
@@ -6363,11 +6556,11 @@ function QuoteBuilder() {
                   ? 'border-amber-400 bg-amber-50'
                   : 'border-gray-300 bg-white'
               }`}>
-                <input
-                  type="number"
+                <NumberBox
+                  key={item.product_id}
                   value={item.price_per_unit || ''}
-                  onChange={(e) => {
-                    const val = e.target.value ? parseFloat(e.target.value) : 0;
+                  onText={(text) => {
+                    const val = text ? parseFloat(text) : 0;
                     // A manual price is one that differs from what the line
                     // would otherwise take: its saved price on a sent quote,
                     // else today's tier price.
@@ -6441,7 +6634,10 @@ function QuoteBuilder() {
           );
         };
 
-        const linePerAcre = (item: LocalItem) => `${item.price_per_acre != null ? fmt(item.price_per_acre) : '–'} / acre`;
+        // A hand-typed line with no rate has no $/acre: say what fills it (Mason, 2026-12-14).
+        const linePerAcre = (item: LocalItem) => (item.price_per_acre == null && item.calc_mode === 'units_direct'
+          ? 'Add a rate to show $/acre'
+          : `${item.price_per_acre != null ? fmt(item.price_per_acre) : '–'} / acre`);
         const lineParts = (item: LocalItem, n: number) => {
           const f = lineFacts(item);
           const { prod, openPicker, allowNoUnit, unitOptions, noProduct, unitLocked } = f;
@@ -6452,15 +6648,7 @@ function QuoteBuilder() {
                 <input
                   type="number"
                   value={item.actual_rate ?? ''}
-                  onChange={(e) =>
-                    updateItem(sec._key, item._key, {
-                      actual_rate: e.target.value
-                        ? parseFloat(e.target.value)
-                        : null,
-                      calc_mode: 'rate_acres',
-                      rate_note: undefined,
-                    })
-                  }
+                  onChange={(e) => updateItem(sec._key, item._key, ratePatch(item, e.target.value))}
                   aria-label="Actual rate"
                   aria-describedby={rateNoteId(item, customerView)}
                   disabled={noProduct}
@@ -6495,21 +6683,14 @@ function QuoteBuilder() {
               item={item}
               disabled={noProduct}
               onAcres={(value) => {
-                // Typed by the rep: the section Acres box never refills this line.
-                setSectionAcresFilled((prev) => {
-                  if (!prev.has(item._key)) return prev;
-                  const next = new Map(prev);
-                  next.delete(item._key);
-                  return next;
-                });
+                forgetSectionAcres([item._key]);
                 updateItem(sec._key, item._key, {
                   acres: value,
                   acres_source: 'typed',
                   acres_prefill: undefined,
                   acres_confirmed: undefined,
-                  calc_mode: item.calc_mode === 'units_direct'
-                    ? 'units_direct' // keep units_direct if typing acres alongside units
-                    : 'rate_acres',
+                  // A hand-typed quantity stays until the rep presses Refigure (Mason, 2026-12-14).
+                  calc_mode: item.calc_mode === 'units_direct' ? 'units_direct' : 'rate_acres',
                 });
               }}
             />
@@ -6521,18 +6702,10 @@ function QuoteBuilder() {
                   ? 'border-crx-green bg-crx-green-tint'
                   : 'border-gray-300 bg-white'
               }`}>
-                <input
-                  type="number"
+                <NumberBox
+                  key={item.product_id}
                   value={item.total_units_needed ?? ''}
-                  onChange={(e) =>
-                    updateItem(sec._key, item._key, {
-                      total_units_needed: e.target.value
-                        ? parseFloat(e.target.value)
-                        : null,
-                      calc_mode: 'units_direct',
-                      rate_note: undefined,
-                    })
-                  }
+                  onText={(text) => typeQuantity(sec._key, item, prod, text)}
                   aria-label="Quantity"
                   disabled={noProduct}
                   className={UNIT_BOX_INPUT}
@@ -6541,7 +6714,15 @@ function QuoteBuilder() {
                 />
                 {prod?.inventory_unit && <span className={UNIT_STRIP}>{prod.inventory_unit}</span>}
               </div>
-              {item.calc_mode === 'units_direct' && <p className="mt-1 text-xs text-crx-green">Entered by hand</p>}
+              <HandTypedQuantityNote
+                item={item}
+                locked={editLocked}
+                canRefigureQty={!acresLockReason && canRefigureQty(item, prod)}
+                acresLocked={!!acresLockReason}
+                canRefigureAcres={acresToRefigure(sec, item._key).size > 0}
+                onRefigureQty={() => updateItem(sec._key, item._key, { calc_mode: 'rate_acres', rate_unit: item.rate_unit?.trim() || null, rate_note: undefined })}
+                onRefigureAcres={() => refigureAcres(sec._key, item._key)}
+              />
             </>
           );
           const price = linePrice(item, f);
@@ -6652,7 +6833,10 @@ function QuoteBuilder() {
                 {/* U13 (#111): per-section job badge: a section that already has a
                     scheduled job links straight to it (and the Schedule job button
                     hides, since a 2nd job per section is rejected server-side). */}
-                {sec.id && sectionJobs[sec.id] && (
+                {sec.id && sectionJobs[sec.id] && !canOpenJobs && (
+                  <Badge className="shrink-0" variant={statusToBadgeVariant[sectionJobs[sec.id].status] || 'info'}>Job {sectionJobs[sec.id].job_number}</Badge>
+                )}
+                {sec.id && sectionJobs[sec.id] && canOpenJobs && (
                   <button
                     type="button"
                     onClick={() => navigate(`/jobs/${sectionJobs[sec.id as string].id}`)}
@@ -6665,9 +6849,16 @@ function QuoteBuilder() {
                   </button>
                 )}
                 {canScheduleJobs && quoteId && sec.items.length > 0 && !(sec.id && sectionJobs[sec.id]) && (
-                  <Button variant="ghost" size="sm" icon={<CalendarClock className="w-3.5 h-3.5" />} showChevron={false} onClick={() => sec.id && currentStatus === 'draft' && !isDirty ? setConfirmDraftScheduleKey(sec._key) : handleScheduleJob(sec._key)} loading={schedulingJobSectionKey === sec._key} className="min-h-11 md:min-h-10">
+                  <Button variant="ghost" size="sm" icon={<CalendarClock className="w-3.5 h-3.5" />} showChevron={false} onClick={() => sec.id && !isDirty && (currentStatus === 'draft' || typedQuantityWarning(sec._key)) ? setConfirmDraftScheduleKey(sec._key) : handleScheduleJob(sec._key)} loading={schedulingJobSectionKey === sec._key} className="min-h-11 md:min-h-10">
                     Schedule job
                   </Button>
+                )}
+                {scheduleBlockedNotRep && quoteId && sec.id && sec.items.length > 0 && !sectionJobs[sec.id] && (
+                  <span className="inline-flex items-center gap-1 text-xs text-secondary">
+                    <Lock className="w-3 h-3" aria-hidden="true" />
+                    Only the booking's rep can schedule
+                    <HelpTip text="Only this booking's rep or an admin can schedule a spray job from it. Ask them to schedule it." />
+                  </span>
                 )}
                 {scheduleBlockedAccepted && quoteId && sec.id && sec.items.length > 0 && (
                   <span className="inline-flex items-center gap-1 text-xs text-secondary">
@@ -6962,6 +7153,15 @@ function QuoteBuilder() {
                     >
                       Add product
                     </Button>
+                  )}
+                  {!customerView && !editLocked && !acresLockReason && acresToRefigure(sec).size > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => refigureAcres(sec._key)}
+                      className="-ml-2 inline-flex min-h-11 md:min-h-10 items-center self-start px-2 text-left text-sm font-medium text-crx-green hover:underline md:self-auto"
+                    >
+                      Refigure acres from hand-typed quantities
+                    </button>
                   )}
                   {addableNotes.map((field) => (
                     <button
@@ -7997,11 +8197,12 @@ function QuoteBuilder() {
       />
 
       <ConfirmModal
-        open={!!confirmDraftScheduleKey}
+        // Closed once its section is gone: browser Back to another booking must not leave it open there (Sol round 7).
+        open={sections.some((s) => s._key === confirmDraftScheduleKey)}
         onClose={() => setConfirmDraftScheduleKey(null)}
         onConfirm={() => { const k = confirmDraftScheduleKey; setConfirmDraftScheduleKey(null); if (k) handleScheduleJob(k); }}
-        title="Schedule job from a draft booking?"
-        message="This booking is still a draft and hasn't been sent to the customer yet. You can schedule a job now, but the booking and its pricing may still change before it's sent. Continue?"
+        title={currentStatus === 'draft' ? 'Schedule job from a draft booking?' : 'Schedule the quantity entered by hand?'}
+        message={scheduleConfirmMessage(typedQuantityWarning(confirmDraftScheduleKey), currentStatus === 'draft')}
         confirmLabel="Schedule anyway"
         icon={CalendarClock}
       />

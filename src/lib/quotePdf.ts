@@ -84,7 +84,9 @@ const PDF_COLUMN_DEFS: Record<string, { label: string; getValue: (item: PdfQuote
   sug_rate: { label: 'Sug. Rate', getValue: (item) => item.suggested_rate || '-' },
   actual_rate: {
     label: 'Rate',
-    getValue: (item) => item.calc_mode === 'units_direct' ? 'Manual quantity' : `${item.actual_rate} ${item.rate_unit}`,
+    // The rate prints on hand-typed lines too: it sets their $/acre (Mason, 2026-12-14; replaces #3596's "Manual quantity").
+    // A rate with no unit says nothing to the grower, so it prints as a dash (Sol).
+    getValue: (item) => (item.actual_rate ?? 0) > 0 && item.rate_unit?.trim() ? `${item.actual_rate} ${item.rate_unit.trim()}` : '-',
   },
   rate_unit: { label: 'Unit', getValue: (item) => item.rate_unit || '' },
   acres: { label: 'Acres', getValue: (item) => item.acres?.toLocaleString() || '0' },
@@ -92,7 +94,7 @@ const PDF_COLUMN_DEFS: Record<string, { label: string; getValue: (item: PdfQuote
   qty: { label: 'Qty', getValue: (item) => `${item.total_units_needed?.toLocaleString() || '0'}${item.price_unit || item.inventory_unit ? ' ' + (item.price_unit || item.inventory_unit) : ''}` },
   unit_size: { label: 'Container', getValue: (item) => item.unit_size || '' },
   price_unit: { label: 'Price/Unit', getValue: (item) => `${fmt(item.price_per_unit)}${item.price_unit || item.inventory_unit ? '/' + (item.price_unit || item.inventory_unit) : ''}`, align: 'right' },
-  price_per_acre: { label: '$/Acre', getValue: (item) => item.price_per_acre ? fmt(item.price_per_acre) : '-', align: 'right' },
+  price_per_acre: { label: '$/Acre', getValue: (item) => item.price_per_acre != null ? fmt(item.price_per_acre) : '-', align: 'right' },
   total_price: { label: 'Total', getValue: (item) => fmt(item.total_price), align: 'right' },
 };
 
@@ -109,7 +111,7 @@ function quoteDetails(data: PdfQuoteData): [string, string][] {
   ];
 }
 
-// Summed in whole cents, as the screen's pass total (computeQuoteTotals), so it matches the $/acre's dividend.
+// Summed in whole cents, as the screen's pass total (computeQuoteTotals). The $/acre comes from price × rate, never from this total.
 function sectionTotal(section: PdfQuoteSection): number {
   return section.items.reduce((cents, item) => cents + Math.round(exactRound2([item.total_price]) * 100), 0) / 100;
 }

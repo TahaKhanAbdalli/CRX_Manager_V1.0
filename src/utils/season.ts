@@ -37,6 +37,14 @@ export function seasonEndDate(season: number): string {
   return `${season}-09-30`;
 }
 
+/**
+ * A quote's default expiry: the end of its own season (a rollover's later season), never earlier than
+ * the end of today's season. Matches the send step (20270428100000, Mason 2026-12-10).
+ */
+export function quoteSeasonEnd(quoteSeason: number | null, today: string = todayInBusinessTz()): string {
+  return seasonEndDate(Math.max(quoteSeason ?? 0, computeSeason(today)));
+}
+
 /** Start and end dates for the season containing the given date (default: today in Chicago). */
 export function getSeasonDates(date?: Date | string): { start: string; end: string } {
   const season = computeSeason(date);

@@ -1161,6 +1161,14 @@
         "lifecycle"
       ]
     },
+    "_quote_item_per_acre_from_rate_20270428": {
+      "chain": "smoke-quote-per-acre-finite-rate.sql",
+      "container_only": true,
+      "container_prover": "prove-booking-draws-firm-first-real-schema.mjs",
+      "area": ["pricing", "regression"],
+      "description": "REQUIRES 20270427160300. Save typed quantities with missing, nonpositive, non-finite and valid rates. Check both per-acre values and the billed total including a rounded-up purchase.",
+      "covers": ["_quote_item_per_acre_from_rate_20270428", "save_quote"]
+    },
     "save_quote": {
       "chain": "smoke-save-quote-drawn-guard.sql",
       "description": "Drawn-product edit guard (A4): reducing a booking below its drawn quantity and removing a drawn product both raise BOOKING_OVERDRAWN; a legal reduce keeps booked/drawn/status consistent and the booking still closes at the new total; a no-draws control quote edits freely.",
@@ -1193,6 +1201,19 @@
       ],
       "area": [
         "lifecycle"
+      ]
+    },
+    "just_quoting_demand": {
+      "chain": "smoke-just-quoting-demand.sql",
+      "container_only": true,
+      "container_prover": "prove-booking-draws-firm-first-real-schema.mjs",
+      "description": "#3577. Price-only passes create no purchasing demand. Preserve real draws, jobs, Maybe and excess-draw warnings. #3546 rejects mixed units before scheduling and retries once corrected. Terminal rollback.",
+      "covers": [
+        "get_purchasing_plan",
+        "create_job_from_quote_section"
+      ],
+      "area": [
+        "inventory"
       ]
     },
     "purchasing_plan": {

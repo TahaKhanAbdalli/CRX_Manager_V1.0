@@ -1,6 +1,6 @@
 ## 2026-12-10 — A quote rolled over to a later season expires at the end of the current season
 
-**Severity:** MED. **Area:** Quotes / bookings (rollover, send, booked prices, stock holds). **Status:** OPEN; rule decided (Mason, 2026-12-10, on #3409), fix not built yet. **Owner:** Taha (quoting lane). **Tracked:** #3409 (Test 1 finding).
+**Severity:** MED. **Area:** Quotes / bookings (rollover, send, booked prices, stock holds). **Status:** FIX IN REVIEW (migration `20270428100000_quote_expiry_own_season` + Quote Builder; not applied yet); rule decided (Mason, 2026-12-10, on #3409). **Owner:** Mason's agents (Mason took it from Taha 2026-12-13). **Tracked:** #3409 (Test 1 finding); contract `docs/plans/2026-12-14-quote-expiry-own-season-CONTRACT.md`.
 
 A quote rolled over to a later season (for example, Roll over to season 2028 in December 2026) shows "valid until 9/30/2027", and the database stores that date when the quote is sent. The send step (`_create_quote_version_owner_impl`, migration `20261029100000_booking_season_end_expiry`) sets the expiry to the rep's picked date, else `season_end_date(compute_season(today))`: the end of the season the send happens in, not the quote's own season.
 
@@ -10,6 +10,10 @@ Price effect: `expires_at` is the booked-price hold date. A blend-ticket or fiel
 
 Stock effect: when the stored date passes, the booking-expiry job (`20270308130000`) can expire an undrawn, non-planned Firm booking with no linked job and release its stock holds before the target season's need dates.
 
-Decided rule (Mason, 2026-12-10): a quote expires at the end of its own season (a quote rolled over to 2028 holds its booked prices through 9/30/2028) unless the rep picks a date. Planned after Dec 15; it changes the database send step, so it needs a migration, and the screen and the PDF change with it.
+Decided rule (Mason, 2026-12-10): a quote expires at the end of its own season (a quote rolled over to 2028 holds its booked prices through 9/30/2028) unless the rep picks a date. Fix: migration `20270428100000_quote_expiry_own_season` changes the send step, and Quote Builder's Expires box, header and draft PDF follow it (in review; ships in the release after v0.4.0).
 
 **Workaround:** on a quote rolled over to a later season, the rep picks the expiry date ("Pick a date", for example the target season's Sept 30), saves the quote, then sends it.
+
+**After the fix is live (rollout window):** rollover starts writing the season with v0.4.0 (2026-12-14), before this fix ships, so a rolled-over booking sent in between still stores the old date while the fixed screen shows the new one. Run read-only after the fix's live apply: `select quote_number, season, expires_at from quotes where season is not null and deleted_at is null and chosen_expiry_date is null and status <> 'draft' and expires_at < season_end_date(season);`. Each row is fixed by re-sending it (a send sets the date) or by picking the date. Expected 0 rows if reps used the workaround.
+
+**Follow-ups found while fixing (not part of this fix):** a sent quote's page header and its re-downloaded or previewed PDF show the computed date rather than the stored one, which differs only after a season boundary (see the audit-3 LOW "issued copies use the frozen dates"); the email reads the quote's current `expires_at`, not the frozen version's; rollover accepts any typed season (a typo such as 2207 now reaches the expiry date; the screen shows it before sending); signed-in users can write `quotes.season` directly (column grant from `20261022101000`), which adds no power beyond a far-future picked date.

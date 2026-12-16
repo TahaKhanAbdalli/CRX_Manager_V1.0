@@ -164,6 +164,28 @@ describe('role audit controls', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
+  // Mason's QA, 2026-12-17: the rate box wiped a typed 0, so 0.09 typed one key at a time was saved as 9.
+  it('saves a rate under 0.1 as it was typed, one key at a time', async () => {
+    const result = { data: { id: 'setting', updated_at: '2026-01-01T00:00:00.000Z', setting_value: JSON.stringify([cropProgram]) }, error: null };
+    const update = vi.fn((_row: { setting_value: string }) => ({ eq: () => ({ eq: () => ({ select: async () => ({ data: [{ id: 'setting' }], error: null }) }) }) }));
+    mocks.from.mockReturnValue({
+      update,
+      select: () => ({ eq: () => ({ maybeSingle: async () => result }), order: async () => ({ data: [], error: null }) }),
+    });
+    render(<CropPrograms />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const rate = screen.getByRole<HTMLInputElement>('spinbutton', { name: 'Rate for item 1' });
+    fireEvent.change(rate, { target: { value: '' } });
+    // Each key lands on what the box shows; a browser reports "0." as 0.
+    fireEvent.change(rate, { target: { value: `${rate.value}0` } });
+    fireEvent.change(rate, { target: { value: `${rate.value}.0` } });
+    fireEvent.change(rate, { target: { value: `${rate.value}9` } });
+    expect(rate.value).toBe('0.09');
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(update.mock.calls[0][0].setting_value)[0].items[0].rate).toBe(0.09);
+  });
+
   it('refuses to save over a list another admin changed, and keeps the editor open', async () => {
     const update = vi.fn(() => ({ eq: () => ({ eq: () => ({ select: async () => ({ data: [], error: null }) }) }) }));
     const result = { data: { id: 'setting', updated_at: '2026-01-01T00:00:00.000Z', setting_value: JSON.stringify([cropProgram]) }, error: null };

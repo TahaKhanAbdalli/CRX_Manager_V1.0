@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { findQuoteSaveProblems, notSavedMessage, type SaveCheckItem, type SaveCheckSection } from './quoteSaveCheck';
+import { findQuoteSaveProblems, notSavedMessage, typedQuantityNotes, type SaveCheckItem, type SaveCheckSection } from './quoteSaveCheck';
+import type { Product, UnitConversion } from '../types';
 
 const line = (over: Partial<SaveCheckItem> = {}): SaveCheckItem => ({
   _key: 'l1', product_id: 'p1', calc_mode: 'rate_acres', total_units_needed: null,
@@ -97,5 +98,39 @@ describe('findQuoteSaveProblems', () => {
   it('words the count', () => {
     expect(notSavedMessage(1)).toBe('Not saved: fix 1 item.');
     expect(notSavedMessage(3)).toBe('Not saved: fix 3 items.');
+  });
+});
+
+describe('typedQuantityNotes', () => {
+  const product = { id: 'p1', product_name: 'Alpha', product_form: 'liquid', inventory_unit: 'Gal', unit_size: 'Gal' } as unknown as Product;
+  const conversions: UnitConversion[] = [
+    { id: 'g', unit: 'Gal', factor_oz: 128, unit_type: 'liquid', notes: null }, { id: 'q', unit: 'Qt', factor_oz: 32, unit_type: 'liquid', notes: null },
+    { id: 'o', unit: 'fl oz', factor_oz: 1, unit_type: 'liquid', notes: null }];
+  const typed = (over = {}) => ({ ...line(), calc_mode: 'units_direct' as const, total_units_needed: 100, actual_rate: 0.4, acres: 100, unit_size: 'Gal', product, ...over });
+  const notes = (over = {}) => typedQuantityNotes([typed(over)], (item) => item.product, conversions);
+
+  it('names both numbers when a typed quantity differs from rate × acres (Sol round 6 HIGH)', () => {
+    expect(notes()).toEqual(['"Alpha" has 100 Gal entered by hand; rate × acres needs 40 Gal.']);
+    expect(notes({ total_units_needed: 7.5, actual_rate: 7, rate_unit: 'fl oz' })).toEqual(['"Alpha" has 7.5 Gal entered by hand; rate × acres needs 5.47 Gal.']);
+  });
+  it('compares with the acres the job is planned on: the most in the section, not the line\'s own (Sol round 7 HIGH)', () => {
+    const other = typed({ _key: 'l2', calc_mode: 'rate_acres', actual_rate: 1, total_units_needed: 100 });
+    const of = (over = {}) => typedQuantityNotes([typed({ total_units_needed: 40, actual_rate: 1, ...over }), other], (item) => item.product, conversions);
+    expect(of({ acres: 40 })).toEqual(['"Alpha" has 40 Gal entered by hand; rate × the job\'s 100 acres needs 100 Gal.']);
+    expect(of({ acres: null })).toEqual(['"Alpha" has 40 Gal entered by hand; rate × the job\'s 100 acres needs 100 Gal.']);
+    expect(of({ acres: 40, total_units_needed: 100 })).toEqual([]);
+  });
+  it('says nothing when they match to the cent, or there is no rate or acres to compare', () => {
+    expect(notes({ total_units_needed: 40 })).toEqual([]);
+    expect(notes({ total_units_needed: 33.33, actual_rate: 1 / 3 })).toEqual([]);
+    expect(notes({ actual_rate: null })).toEqual([]);
+    expect(notes({ acres: null })).toEqual([]);
+    expect(notes({ calc_mode: 'rate_acres' })).toEqual([]);
+  });
+  it('never passes a line it cannot compare: an unknown rate unit, an old quantity unit, or no product', () => {
+    const cannot = (unit: string) => [`"Alpha" has 100 ${unit} entered by hand; it can't be compared with rate × acres.`];
+    expect(notes({ rate_unit: 'Bushel' })).toEqual(cannot('Gal'));
+    expect(notes({ unit_size: 'Qt' })).toEqual(cannot('Qt'));
+    expect(notes({ product: undefined })).toEqual([`"A product" has 100 Gal entered by hand; it can't be compared with rate × acres.`]);
   });
 });
