@@ -308,8 +308,8 @@ $guard$;
 
 REVOKE ALL ON FUNCTION public._rollover_send_guard_20270417() FROM PUBLIC, anon, authenticated, service_role;
 
--- The rollover copy (20270424000000) with one change, marked KI-193: a partly drawn line whose rounded acres no longer
--- give the quantity that is left is copied as a quantity entered by hand.
+-- The rollover copy (20270424000000) with one change, marked KI-193: a partly drawn line's acres are kept to six
+-- decimals, not two, so rate x acres gives back the quantity that is left. The line keeps its rate and its mode.
 CREATE OR REPLACE FUNCTION public._rollover_quote_to_season_replay_impl_20261015(p_quote_id uuid, p_new_season integer, p_performed_by uuid, p_idempotency_key text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE plpgsql
