@@ -34,6 +34,7 @@ interface ParsedQuoteItem {
   product_name: string;
   acres?: number;
   price_per_unit?: number;
+  price_unit?: string;
   oz_per_acre?: number;
   actual_rate?: number;
   rate_unit?: string;
@@ -65,9 +66,11 @@ const FIELD_MAPPINGS: Record<string, string[]> = {
   product_name: ['product_name', 'product', 'product_code', 'item', 'sku'],
   acres: ['acres', 'acre', 'acreage'],
   price_per_unit: ['price_per_unit', 'price', 'unit_price', 'cost'],
+  price_unit: ['price_unit', 'price_uom', 'per_unit'],
   oz_per_acre: ['oz_per_acre', 'oz/acre', 'oz_acre', 'ounces_per_acre'],
   actual_rate: ['actual_rate', 'rate', 'application_rate'],
-  rate_unit: ['rate_unit', 'unit', 'rate_uom'],
+  // A bare "unit" could mean the price's unit, so it is not read as the rate unit (Sol, v0.5.0 release review).
+  rate_unit: ['rate_unit', 'rate_uom'],
   notes: ['notes', 'note', 'item_notes', 'comments'],
   tier: ['tier', 'price_tier', 'pricing_tier'],
   status: ['status', 'quote_status'],
@@ -130,6 +133,7 @@ const importRowFingerprint = (quoteNumber: string, items: ParsedQuoteItem[]): st
       product_name: item.product_name.trim(),
       acres: item.acres ?? null,
       price_per_unit: item.price_per_unit ?? null,
+      price_unit: normalizeUnitName(item.price_unit) || null,
       oz_per_acre: item.oz_per_acre ?? null,
       actual_rate: item.actual_rate ?? null,
       rate_unit: normalizeUnitName(item.rate_unit) || null,
@@ -558,12 +562,25 @@ export default function BulkQuoteImport({ open, onClose, onSuccess }: BulkQuoteI
       }
 
       const fieldMapping: Record<number, string> = {};
+      // A unit column we cannot read, or two columns for one field, could leave a price in another unit
+      // saved as per the stock unit, so the file is refused (Sol, v0.5.0 release review).
+      const columnProblems: string[] = [];
       headers.forEach((header, idx) => {
         const field = detectFieldMapping(header);
         if (field) {
+          if (Object.values(fieldMapping).includes(field)) columnProblems.push(`"${header}" repeats ${field}`);
           fieldMapping[idx] = field;
+        } else if (header.trim() || rows.some((cols) => cols[idx]?.trim())) {
+          // Any unread column could state a unit (Price-UOM, per qt), so every unknown column is refused, a blank-headed
+          // one too once it holds data; an empty trailing column is harmless (Mason, 2026-12-14).
+          columnProblems.push(`${header.trim() ? `"${header}"` : `Column ${idx + 1} (no header)`} is not a column the import reads: remove or rename it`);
         }
       });
+      if (columnProblems.length > 0) {
+        toast('error', `Fix the file's columns: ${columnProblems.join('; ')}. Prices are per the product's stock unit; a price_unit column may only name it.`);
+        setParsing(false);
+        return;
+      }
 
       const requiredFields = ['quote_number', 'customer_farm_name', 'product_name'];
       const missingFields = requiredFields.filter(
@@ -595,6 +612,7 @@ export default function BulkQuoteImport({ open, onClose, onSuccess }: BulkQuoteI
               field === 'section_name' ||
               field === 'product_name' ||
               field === 'rate_unit' ||
+              field === 'price_unit' ||
               field === 'notes' ||
               field === 'status' ||
               field === 'header_notes' ||
@@ -846,6 +864,11 @@ export default function BulkQuoteImport({ open, onClose, onSuccess }: BulkQuoteI
               const productId = productByItem.get(item)!.id;
               const product = productDetailsById.get(productId);
               const inventoryUnit = product?.inventory_unit || product?.unit_size;
+              // Every imported line is priced per its stock unit, so a price stated per another unit is refused,
+              // never relabelled (Sol, v0.5.0 release review).
+              if (normalizeUnitName(item.price_unit) && normalizeUnitName(item.price_unit) !== normalizeUnitName(inventoryUnit)) {
+                throw new Error(`Price unit "${item.price_unit}" for product ${item.product_name} must be its stock unit "${inventoryUnit || 'blank'}": enter the price per ${inventoryUnit || 'stock unit'}`);
+              }
               const hasPriceOverride = typeof item.price_per_unit === 'number';
               const pricePerUnitCents = toMoneyCents(hasPriceOverride ? item.price_per_unit! : 0);
               const currentCostCents = toMoneyCents(product?.current_cost);
@@ -904,7 +927,7 @@ export default function BulkQuoteImport({ open, onClose, onSuccess }: BulkQuoteI
                 profit,
                 net_margin,
                 calc_mode: 'rate_acres',
-                price_unit: null,
+                price_unit: inventoryUnit || null,
                 unit_size: null,
                 notes: item.notes || null,
               };
