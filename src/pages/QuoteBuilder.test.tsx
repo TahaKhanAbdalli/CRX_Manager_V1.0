@@ -688,6 +688,121 @@ describe('QuoteBuilder', () => {
     expect(screen.queryByRole('button', { name: 'Schedule anyway' })).not.toBeInTheDocument();
   });
 
+  // Mason's QA, 2026-12-16: 0.09 typed one key at a time saved $9, and 1.9999 saved 29 gal, because the box was
+  // rewritten between keys. The keys land on what the box shows, as in a browser; Chrome reports "5." as 5.
+  describe('numbers typed one key at a time', () => {
+    const typeKeys = (box: HTMLInputElement, text: string) => {
+      fireEvent.focus(box);
+      let shown = '';
+      for (const key of text) {
+        shown += key;
+        const reported = shown.replace(/\.$/, '');
+        fireEvent.change(box, { target: { value: reported } });
+        if (box.value !== reported) shown = box.value;
+      }
+      return shown;
+    };
+    const box = (name: string) => screen.getByRole<HTMLInputElement>('spinbutton', { name });
+    const open = async (over: Record<string, unknown> = {}) => {
+      const fixture = makeQuoteFixture('draft', 7);
+      const item = { ...fixture.item, calc_mode: 'rate_acres', total_units_needed: 3, actual_rate: 0.3, rate_unit: 'gal', acres: 10, ...over };
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? fixture.quote
+        : table === 'quote_sections' ? [fixture.section] : table === 'quote_items' ? [item]
+          : table === 'products' ? [fixture.product]
+            : table === 'unit_conversions' ? [{ id: 'c-gal', unit: 'gal', factor_oz: 128, unit_type: 'liquid', notes: null }] : [], error: null }));
+      renderQuoteBuilder(fixture.quote.id);
+      await screen.findByRole('spinbutton', { name: 'Quantity' });
+      return fixture;
+    };
+    const savedLine = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+      const yes = await screen.findByRole('button', { name: "Yes, they're right" }, { timeout: 300 }).catch(() => null);
+      if (yes) fireEvent.click(yes);
+      await waitFor(() => expect(mockRpc.mock.calls.some(([name]) => name === 'save_quote')).toBe(true));
+      const call = mockRpc.mock.calls.find(([name]) => name === 'save_quote') as unknown as [string, { p_sections: { items: Record<string, unknown>[] }[] }];
+      return call[1].p_sections[0].items[0];
+    };
+
+    it.each(['0.01', '0.05', '0.09', '0.10', '0.75', '20.25'])('price %s', async (text) => {
+      await open();
+      expect(typeKeys(box('Price per unit'), text)).toBe(text);
+      // Saved while the box still has focus.
+      expect((await savedLine()).price_per_unit).toBe(Number(text));
+      fireEvent.blur(box('Price per unit'));
+      expect(Number(box('Price per unit').value)).toBe(Number(text));
+    });
+
+    it.each([
+      ['1.9999', 2], ['9.9999', 10], ['12.3456', 12.35], ['2.05', 2.05], ['50', 50],
+    ])('quantity %s settles once to %s, with typed, confirmed and blank acres', async (text, units) => {
+      for (const over of [{ acres: 10 }, { acres: 10, acres_prefill: 'from_qty', acres_confirmed: true }, { acres: null }]) {
+        await open(over);
+        expect(typeKeys(box('Quantity'), text)).toBe(text);
+        expect(box('Acres').value).toBe(over.acres == null ? String(Math.round((units / 0.3) * 100) / 100) : '10');
+        expect(screen.getAllByText(`$${(units * 10).toFixed(2)}`).length).toBeGreaterThan(0);
+        fireEvent.blur(box('Quantity'));
+        expect(box('Quantity').value).toBe(String(units));
+        cleanup();
+      }
+    });
+
+    it('saves the settled quantity while the box still has focus', async () => {
+      await open();
+      typeKeys(box('Quantity'), '1.9999');
+      expect((await savedLine()).total_units_needed).toBe(2);
+    });
+
+    it('clearing the quantity clears only acres it filled; typing it again fills them again', async () => {
+      await open({ acres: null });
+      typeKeys(box('Quantity'), '50');
+      expect(box('Acres').value).toBe('166.67');
+      fireEvent.change(box('Quantity'), { target: { value: '' } });
+      expect(box('Acres').value).toBe('');
+      expect(screen.queryByText(/Figured from quantity/)).not.toBeInTheDocument();
+      typeKeys(box('Quantity'), '30');
+      expect(box('Acres').value).toBe('100');
+      // Acres the rep typed stay.
+      typeKeys(box('Acres'), '80');
+      fireEvent.change(box('Quantity'), { target: { value: '' } });
+      expect(box('Acres').value).toBe('80');
+    });
+
+    it('the rate, acres and section acres boxes keep every key', async () => {
+      await open();
+      expect(typeKeys(box('Actual rate'), '0.0625')).toBe('0.0625');
+      expect(typeKeys(box('Acres'), '10.055')).toBe('10.055');
+      expect(typeKeys(box('Acres for this section'), '0.05')).toBe('0.05');
+    });
+  });
+
+  // Mason, 2026-12-16: "the little $/Acre should stay same whether i have 7.5g or 5.46g on product totals".
+  it('typing 7.5 gal over 100 acres at 7 fl oz keeps $/acre, moves the total, and Schedule job shows 7.5 and 5.47', async () => {
+    const fixture = makeQuoteFixture('draft', 7);
+    const quote = { ...fixture.quote, is_planned: true };
+    const section = { ...fixture.section, field_id: 'field-1' };
+    const line = { ...fixture.item, actual_rate: 7, rate_unit: 'fl oz', acres: 100, price_per_acre: 0.55, oz_per_acre: 7 };
+    let item = { ...line, calc_mode: 'rate_acres', total_units_needed: 5.47, total_price: 54.7 };
+    const conversion = (unit: string, factor_oz: number) => ({ id: `c-${unit}`, unit, factor_oz, unit_type: 'liquid', notes: null });
+    mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote
+      : table === 'quote_sections' ? [section] : table === 'quote_items' ? [item]
+        : table === 'products' ? [fixture.product] : table === 'fields' ? [HOME_QUARTER_OF_CUSTOMER_1]
+          : table === 'unit_conversions' ? [conversion('gal', 128), conversion('fl oz', 1)] : [], error: null }));
+    const first = renderQuoteBuilder(quote.id);
+    // $10 x 7/128 = $0.55 an acre, before and after.
+    expect((await screen.findAllByText('$0.55 / acre')).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('$54.70').length).toBeGreaterThan(0);
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Quantity' }), { target: { value: '7.5' } });
+    expect(screen.getAllByText('$0.55 / acre').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('$75.00').length).toBeGreaterThan(0);
+    first.unmount();
+
+    item = { ...line, calc_mode: 'units_direct', total_units_needed: 7.5, total_price: 75 };
+    renderQuoteBuilder(quote.id);
+    fireEvent.click(await screen.findByRole('button', { name: 'Schedule job' }));
+    expect(await screen.findByText(/"Product" has 7\.5 gal entered by hand; rate × acres needs 5\.47 gal\./)).toBeInTheDocument();
+    expect(mockRpc.mock.calls.some(([name]) => name === 'create_job_from_quote_section')).toBe(false);
+  });
+
   it.each([false, true])('a late job number is not announced on a newer visit to the same booking (Sol round 6; left and came back: %s)', async (cameBack) => {
     authState.denied = ['jobs'];
     authState.role = 'sales_rep';

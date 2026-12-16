@@ -33,6 +33,7 @@ import Card from '../components/ui/Card';
 import Tabs from '../components/ui/Tabs';
 import AddCropProgramDialog from '../components/quotes/AddCropProgramDialog';
 import { LastChargedPricesCard } from '../components/quotes/LastChargedPrices';
+import NumberBox from '../components/quotes/NumberBox';
 import PdfPagePreview from '../components/quotes/PdfPagePreview';
 import { useLastChargedPrices } from '../hooks/useLastChargedPrices';
 import { LoadFailedState } from '../components/ui/EmptyState';
@@ -2576,9 +2577,11 @@ function QuoteBuilder() {
   // A typed quantity fills blank acres as quantity ÷ rate; typed acres stay (Mason, 2026-12-14).
   const typeQuantity = (sectionKey: string, item: LocalItem, product: Product | undefined, value: string) => {
     const typed = value ? parseFloat(value) : null;
-    // Acres follow the quantity as it settles (to the cent), not the raw keystrokes (Luna, 2026-12-14).
+    // The box passes the whole text typed so far, so the quantity is rounded once from it, never from a rounded
+    // number (Mason's QA, 2026-12-16). Acres follow the settled quantity (Luna, 2026-12-14).
     const units = typed != null && Number.isFinite(typed) ? exactRound2([typed]) : typed;
-    // Blank acres, or acres this typing already filled (each keystroke refigures them; Luna round 2).
+    // Blank acres, or acres this typing already filled: each keystroke refigures them (Luna round 2), and they go
+    // blank with the quantity (Mason's QA, 2026-12-16). Typed or checked acres stay.
     const fillable = item.acres == null || (item.acres_prefill === 'from_qty' && !item.acres_confirmed);
     const acres = product && fillable ? acresForUnits(units, item, product, unitConversions) : null;
     if (acres != null) forgetSectionAcres([item._key]);
@@ -2586,7 +2589,8 @@ function QuoteBuilder() {
       total_units_needed: units,
       calc_mode: 'units_direct',
       rate_note: undefined,
-      ...(acres != null ? { acres, acres_source: 'typed' as const, acres_prefill: 'from_qty' as const, acres_confirmed: undefined } : {}),
+      ...(acres != null ? { acres, acres_source: 'typed' as const, acres_prefill: 'from_qty' as const, acres_confirmed: undefined }
+        : fillable ? { acres: null } : {}),
     });
   };
 
@@ -6424,11 +6428,11 @@ function QuoteBuilder() {
                   ? 'border-amber-400 bg-amber-50'
                   : 'border-gray-300 bg-white'
               }`}>
-                <input
-                  type="number"
+                <NumberBox
+                  key={item.product_id}
                   value={item.price_per_unit || ''}
-                  onChange={(e) => {
-                    const val = e.target.value ? parseFloat(e.target.value) : 0;
+                  onText={(text) => {
+                    const val = text ? parseFloat(text) : 0;
                     // A manual price is one that differs from what the line
                     // would otherwise take: its saved price on a sent quote,
                     // else today's tier price.
@@ -6570,10 +6574,10 @@ function QuoteBuilder() {
                   ? 'border-crx-green bg-crx-green-tint'
                   : 'border-gray-300 bg-white'
               }`}>
-                <input
-                  type="number"
+                <NumberBox
+                  key={item.product_id}
                   value={item.total_units_needed ?? ''}
-                  onChange={(e) => typeQuantity(sec._key, item, prod, e.target.value)}
+                  onText={(text) => typeQuantity(sec._key, item, prod, text)}
                   aria-label="Quantity"
                   disabled={noProduct}
                   className={UNIT_BOX_INPUT}

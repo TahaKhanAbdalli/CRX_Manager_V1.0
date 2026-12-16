@@ -104,12 +104,14 @@ describe('findQuoteSaveProblems', () => {
 describe('typedQuantityNotes', () => {
   const product = { id: 'p1', product_name: 'Alpha', product_form: 'liquid', inventory_unit: 'Gal', unit_size: 'Gal' } as unknown as Product;
   const conversions: UnitConversion[] = [
-    { id: 'g', unit: 'Gal', factor_oz: 128, unit_type: 'liquid', notes: null }, { id: 'q', unit: 'Qt', factor_oz: 32, unit_type: 'liquid', notes: null }];
+    { id: 'g', unit: 'Gal', factor_oz: 128, unit_type: 'liquid', notes: null }, { id: 'q', unit: 'Qt', factor_oz: 32, unit_type: 'liquid', notes: null },
+    { id: 'o', unit: 'fl oz', factor_oz: 1, unit_type: 'liquid', notes: null }];
   const typed = (over = {}) => ({ ...line(), calc_mode: 'units_direct' as const, total_units_needed: 100, actual_rate: 0.4, acres: 100, unit_size: 'Gal', product, ...over });
   const notes = (over = {}) => typedQuantityNotes([typed(over)], (item) => item.product, conversions);
 
   it('names both numbers when a typed quantity differs from rate × acres (Sol round 6 HIGH)', () => {
     expect(notes()).toEqual(['"Alpha" has 100 Gal entered by hand; rate × acres needs 40 Gal.']);
+    expect(notes({ total_units_needed: 7.5, actual_rate: 7, rate_unit: 'fl oz' })).toEqual(['"Alpha" has 7.5 Gal entered by hand; rate × acres needs 5.47 Gal.']);
   });
   it('says nothing when they match to the cent, or there is no rate or acres to compare', () => {
     expect(notes({ total_units_needed: 40 })).toEqual([]);
