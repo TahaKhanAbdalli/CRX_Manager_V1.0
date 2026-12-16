@@ -524,20 +524,39 @@ try {
   assert.notEqual(auto.status, 0);
   assert.match(auto.output, /run as one transaction/);
   assert.equal(md5Now(), OLD_MD5);
-  // A sent quote with a hand-typed line that has a rate or acres stops the apply: its $/acre would print differently.
-  for (const column of ['actual_rate', 'acres']) {
-    const setLine = (value) => psql(`BEGIN; SET LOCAL session_replication_role = replica;
-      UPDATE public.quote_items SET ${column} = ${value} WHERE quote_id = '${P1}'; COMMIT;`);
-    setLine('1');
-    const sentLine = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
-    assert.notEqual(sentLine.status, 0, column);
-    assert.match(`${sentLine.stdout}${sentLine.stderr}`, /QUOTING_RELEASE_SENT_QUOTE.*-P1/i);
-    assert.equal(md5Now(), OLD_MD5);
-    setLine('NULL');
+  // A sent quote with a line that has a rate or acres stops the apply, hand-typed or figured from the rate: the
+  // section's $/acre would print differently. A draft with both kinds passes, and its open tabs must reload.
+  for (const mode of ['units_direct', 'rate_acres']) {
+    for (const column of ['actual_rate', 'acres']) {
+      const setLine = (value, calcMode) => psql(`BEGIN; SET LOCAL session_replication_role = replica;
+        UPDATE public.quote_items SET ${column} = ${value}, calc_mode = '${calcMode}' WHERE quote_id = '${P1}'; COMMIT;`);
+      setLine('1', mode);
+      const sentLine = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
+      assert.notEqual(sentLine.status, 0, `${mode} ${column}`);
+      assert.match(`${sentLine.stdout}${sentLine.stderr}`, /QUOTING_RELEASE_SENT_QUOTE.*-P1/i);
+      assert.equal(md5Now(), OLD_MD5);
+      setLine('NULL', 'units_direct');
+    }
   }
+  const draft = randomUUID();
+  psql(`BEGIN; ${claims(ADMIN)} SET LOCAL session_replication_role = replica;
+    INSERT INTO public.quotes (id, quote_number, customer_id, created_by, status, tier, commission_split)
+      SELECT '${draft}', 'QDFF-${RUN}-draft', customer_id, created_by, 'draft', 1, '{"splits":[]}'::jsonb FROM public.quotes WHERE id = '${P1}';
+    INSERT INTO public.quote_sections (id, quote_id, section_name, sort_order) VALUES ('${draft}', '${draft}', 'D', 0);
+    INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, calc_mode, total_units_needed, unit_size, price_per_unit,
+      current_cost, total_price, actual_rate, rate_unit, acres, price_per_acre) VALUES
+      ('${draft}', '${draft}', '${product}', 0, 'units_direct', 50, 'Gal', 12, 3, 600, 1, 'Gal', 40, 99),
+      ('${draft}', '${draft}', '${product2}', 1, 'rate_acres', 40, 'Gal', 15, 4, 600, 1, 'Gal', 40, 15); COMMIT;`);
+  const draftState = () => scalar(`SELECT q.row_version || '|' || string_agg(trim_scale(i.total_units_needed) || ':' || trim_scale(i.total_price) || ':' || trim_scale(i.price_per_acre), ',' ORDER BY i.sort_order)
+    FROM public.quotes q JOIN public.quote_items i ON i.quote_id = q.id WHERE q.id = '${draft}' GROUP BY q.row_version;`);
+  const [versionBefore, linesBefore] = draftState().split('|');
+  assert.equal(linesBefore, '50:600:99,40:600:15');
   const applied = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
   assert.equal(applied.status, 0, `${applied.stdout}\n${applied.stderr}`);
   assert.equal(md5Now(), NEW_MD5);
+  // Only the hand-typed line's $/acre moves; the draft's row version moves once, so an open tab cannot send the old figure.
+  assert.equal(draftState(), `${Number(versionBefore) + 1}|50:600:12,40:600:15`);
+  console.log('[dff] candidate: refused for a sent quote (hand-typed and rate lines); a draft passes, refigured, with its row version moved');
   const again = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
   assert.notEqual(again.status, 0);
   assert.match(`${again.stdout}${again.stderr}`, /QUOTING_RELEASE_PREFLIGHT/);
@@ -589,6 +608,9 @@ try {
   const smoke = applyText('purchasing.sql', readFileSync(path.join(ROOT, 'scripts', 'smoke', 'smoke-just-quoting-demand.sql'), 'utf8'));
   assert.notEqual(smoke.status, 0);
   assert.match(smoke.output, /SMOKE_PASS_ROLLBACK: price-only passes excluded/);
+  const finite = applyText('finite-rate.sql', readFileSync(path.join(ROOT, 'scripts', 'smoke', 'smoke-quote-per-acre-finite-rate.sql'), 'utf8'));
+  assert.notEqual(finite.status, 0);
+  assert.match(finite.output, /SMOKE_PASS_ROLLBACK/);
   allocationChecks();
   jobChecks();
 

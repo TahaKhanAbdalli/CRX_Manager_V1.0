@@ -9,6 +9,8 @@
 --   Schedule job       _create_job_from_quote_section_replay_impl_20261015 (#3866 + #3751; 20270428130000, 20270429070000):
 --                      only the booking's saved rep or an admin (Mason 2026-12-14). The rule is WHO may schedule, not which
 --                      pass: a Just quoting pass can be scheduled, as on live today.
+--                      The job takes the saved quantity even when it was typed by hand and differs from rate x acres; the
+--                      screen asks first (Mason 2026-12-16, decision-log.d/2026-12-16-pr4123-typed-quantity-job-confirm.md).
 --   job units          _job_chemical_unit_convertible and its two triggers (20270429070000, 20270429100300, 20270429110000):
 --                      a job line scheduled from a booking must use a unit the stock converter can read.
 --   $/acre             _quote_item_per_acre_from_rate_20270428 and its trigger (#3943/#3972; 20270428170000,
@@ -19,8 +21,10 @@
 --                      _booking_line_remaining (20270429060000) takes shared draws from Firm before Maybe.
 -- DATA: one pass over hand-typed quote lines (calc_mode units_direct) refigures their two per-acre columns only, as
 --   20270428170000 does. Quantity, unit price, line and quote totals do not change; sent PDFs keep their own figures.
---   It refuses if a quote already sent has a hand-typed line with acres or a rate: a new download of that quote would
---   print another $/acre under the same number (Sol HIGH). Live had no hand-typed line on 2026-12-16 (read only).
+--   Those quotes move their row version, so a page opened before this reloads instead of sending its old figures.
+--   It refuses if a quote already sent has any line with acres or a rate: the section's $/acre is now the sum of
+--   price x rate, so a new download of that quote could print another $/acre under the same number (Sol HIGH).
+--   Live had one draft and no sent quote on 2026-12-16 (read only).
 -- NOT HERE: receipts, field jobs, brand, prepay. Those stay in v0.5.0.
 -- v0.5.0 AFTER THIS: its original files pin the old bodies and refuse. Its batch needs a handover step first (see the
 --   migration record).
@@ -1108,7 +1112,9 @@ AS $function$
 $function$;
 
 -- $/acre from the rate. The constraints come before the one-time pass: quote_items has a check that runs at commit, and
--- a table with pending checks cannot be altered.
+-- a table with pending checks cannot be altered. Saving and sending lock the quote first, then its lines, so take the
+-- quotes here in the same order: no quote is sent or saved between the check below and the commit. Reads go on.
+LOCK TABLE public.quotes IN EXCLUSIVE MODE;
 ALTER TABLE public.unit_conversions
   ADD CONSTRAINT unit_conversions_factor_oz_finite
   CHECK (factor_oz >= 0 AND factor_oz NOT IN ('NaN'::numeric, 'Infinity'::numeric));
@@ -1197,7 +1203,8 @@ CREATE TRIGGER trigger_d_quote_item_per_acre_from_rate
   BEFORE INSERT OR UPDATE ON public.quote_items
   FOR EACH ROW EXECUTE FUNCTION public._quote_item_per_acre_from_rate_20270428();
 
--- A sent quote keeps the $/acre the grower was given. quote_items is locked by the ALTER above, so this holds to commit.
+-- A sent quote keeps the $/acre the grower was given, on hand-typed and rate lines alike: the screen figures both kinds'
+-- section $/acre the new way. quotes and quote_items are locked above, so this holds to commit.
 DO $sent_quotes$
 DECLARE
   v_sent text;
@@ -1205,10 +1212,10 @@ BEGIN
   SELECT string_agg(DISTINCT q.quote_number, ', ') INTO v_sent
     FROM public.quote_items qi
     JOIN public.quotes q ON q.id = qi.quote_id
-   WHERE qi.calc_mode = 'units_direct' AND (qi.acres > 0 OR qi.actual_rate > 0)
+   WHERE (qi.acres > 0 OR qi.actual_rate > 0)
      AND (q.status <> 'draft' OR EXISTS (SELECT 1 FROM public.quote_versions v WHERE v.quote_id = q.id));
   IF v_sent IS NOT NULL THEN
-    RAISE EXCEPTION 'QUOTING_RELEASE_SENT_QUOTE: a new download would print another price per acre on: %', v_sent;
+    RAISE EXCEPTION 'QUOTING_RELEASE_SENT_QUOTE: a new download could print another price per acre on: %', v_sent;
   END IF;
 END;
 $sent_quotes$;
@@ -1216,6 +1223,9 @@ $sent_quotes$;
 UPDATE public.quote_items
    SET price_per_acre = price_per_acre
  WHERE calc_mode = 'units_direct';
+-- A tab that still shows the old figures must reload before it saves or sends (quotes_bump_row_version).
+UPDATE public.quotes SET updated_at = now()
+ WHERE id IN (SELECT quote_id FROM public.quote_items WHERE calc_mode = 'units_direct');
 
 DO $postflight$
 DECLARE

@@ -1,0 +1,10 @@
+## 2026-12-16 — Quoting release: small items left from Sol round 6 (#4123)
+
+**Severity:** MED–LOW. **Area:** Quotes / bookings (`_booking_line_remaining`, `_job_chemical_unit_convertible`, `pdfLineRate`). **Status:** OPEN.
+**Owner:** Taha. **Tracked:** #4123.
+
+- **MED: an old booking line counted in another unit can hold its full quantity again.** A Firm line saved as 10 quarts on a product now stocked in gallons, with 4 already drawn, held 6 and holds 10 the next time its hold is rebuilt: `_booking_line_remaining` (`20270427160300`) leaves such a line out of the draws, because a gallon draw cannot come off quarts, and returns its whole booked number. Both numbers are in the wrong unit. A product with an order, delivery, stock movement or active hold cannot change its stock unit (`20270121120000`), so only lines older than that rule can be in this state; live had no open booking on 2026-12-16. `booking-draws-review.sql` and `just-quoting-review.sql` list them before the apply.
+- **LOW: a customer-supplied job line from a booking may carry a unit the stock cannot read.** The trigger returns before its unit check, so grams against a pound product is accepted there. Such a line takes nothing from the shed.
+- **LOW: a price per acre that really rounds to $0.00 prints as a dash.** On a hand-typed line so small that both ounces and price per acre round to zero (0.004 oz at $10/lb), the PDF takes the zero for an old unfigured price.
+- **LOW: a rep who leaves a booking while its job is being scheduled gets no job number message when they come back.** The job badge is read again with the booking.
+- **ACCEPTED (Mason, 2026-12-16): a job takes a quantity entered by hand even when rate × acres is less or more.** The quote screen shows both numbers and the rep confirms before the job is created; the database function does not check, so a tab opened before the release schedules without being asked. Decision: `docs/manual/decision-log.d/2026-12-16-pr4123-typed-quantity-job-confirm.md`.
