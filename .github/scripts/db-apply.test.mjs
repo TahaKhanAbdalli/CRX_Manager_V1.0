@@ -427,3 +427,16 @@ test('ONE_SHOT_STOPS: every check belongs to a listed one-shot whose file exists
   }
   assert.ok(Object.keys(ONE_SHOT_STOPS).some((s) => s.includes('_ki137_')), 'KI-137 has a check');
 });
+
+test('the one pinned never-applied correction is exempt only into staging, off main, and only for its exact blobs', () => {
+  const f = '20270429120000_release_apply_review_fixes_5.sql';
+  const args = (o = {}) => ({ toStaging: true, removedOrEdited: [f], deleted: [], added: [], baseBlob: () => '819d33e09af156cef419cefd1a9ede40674dbcd6', headBlob: () => '29aa6c40aa0d89469a2f61f1811e4ef3ff94923c', onMain: () => false, ...o });
+  assert.deepEqual(migrationChanges(args()).changed, [], 'the pinned edit into staging is not a change');
+  assert.deepEqual(migrationChanges(args({ toStaging: false })).changed, [f], 'into main: refused');
+  assert.deepEqual(migrationChanges(args({ onMain: () => true })).changed, [f], 'once on main (live): refused');
+  assert.deepEqual(migrationChanges(args({ headBlob: () => 'ffffffffffffffffffffffffffffffffffffffff' })).changed, [f], 'any other content: refused');
+  assert.deepEqual(migrationChanges(args({ baseBlob: () => 'ffffffffffffffffffffffffffffffffffffffff' })).changed, [f], 'from any other base: refused');
+  assert.deepEqual(migrationChanges(args({ deleted: [f] })).changed, [f], 'deleting it: refused');
+  const other = '20270429110000_release_apply_review_fixes_4.sql';
+  assert.deepEqual(migrationChanges(args({ removedOrEdited: [other] })).changed, [other], 'any other migration: refused');
+});
