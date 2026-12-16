@@ -42,7 +42,9 @@ BEGIN
   INSERT INTO fields (field_name, customer_id) VALUES ('[SMOKE] Foreign '||v_sfx, v_cust) RETURNING id INTO v_field_out;
 
   INSERT INTO jobs (job_number, customer_id, job_date, status)
-    VALUES ('[SMOKE] JARF-'||v_sfx, v_cust, CURRENT_DATE, 'in_progress') RETURNING id INTO v_job;
+    VALUES ('[SMOKE] JARF-'||v_sfx, v_cust, CURRENT_DATE, 'scheduled') RETURNING id INTO v_job;
+  -- Jobs start scheduled (20270429130000); the fixture moves it on through the allowed transitions.
+  UPDATE jobs SET status = 'in_progress' WHERE id = v_job;
   -- Only v_field_in is a field on the job; v_field_out deliberately is NOT.
   INSERT INTO job_fields (job_id, field_id) VALUES (v_job, v_field_in);
 

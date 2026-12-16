@@ -55,7 +55,9 @@ BEGIN
 
   -- Job for that field, assigned to the applicator, billed primary = A.
   INSERT INTO jobs (job_number, customer_id, job_date, status, applicator_id)
-    VALUES ('[SMOKE] JBC-'||v_sfx, v_cust_a, CURRENT_DATE, 'in_progress', v_appl) RETURNING id INTO v_job;
+    VALUES ('[SMOKE] JBC-'||v_sfx, v_cust_a, CURRENT_DATE, 'scheduled', v_appl) RETURNING id INTO v_job;
+  -- Jobs start scheduled (20270429130000); the fixture moves it on through the allowed transitions.
+  UPDATE jobs SET status = 'in_progress' WHERE id = v_job;
   INSERT INTO job_fields (job_id, field_id) VALUES (v_job, v_field) RETURNING id INTO v_jobfield;
 
   -- Per-field SPLIT: A 40% (primary), B 60% (co-billed). This is what the RLS embed hides.
