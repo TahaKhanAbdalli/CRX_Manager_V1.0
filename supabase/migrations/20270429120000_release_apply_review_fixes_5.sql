@@ -99,16 +99,19 @@ BEGIN
     RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_5_PREFLIGHT: activity_feed has triggers this review did not see';
   END IF;
   -- Verify item (c): every non-superuser role that can insert prepay credits, by its own grants (table or column, PUBLIC
-  -- included), inherited ones, or by being able to become such a role (any membership, SET included): only the owner,
-  -- the server key service_role and the platform roles that can switch to it (authenticator, supabase_storage_admin),
-  -- and the predefined pg_write_all_data.
+  -- included), inherited ones, or by being able to become such a role (any membership, SET included), must be the owner,
+  -- the server key service_role, authenticator (which switches to it), the predefined pg_write_all_data, or a Supabase
+  -- platform role (supabase_*; the set differs per project: staging also has supabase_realtime_admin). Anything else,
+  -- anon, authenticated and PUBLIC included, refuses the apply.
   SELECT string_agg(r.rolname, ',' ORDER BY r.rolname) INTO v_bad
     FROM pg_roles r
    WHERE NOT r.rolsuper
+     AND r.rolname NOT IN ('authenticator', 'pg_write_all_data', 'postgres', 'service_role')
+     AND r.rolname NOT LIKE 'supabase\_%'
      AND EXISTS (SELECT 1 FROM pg_roles i
                   WHERE has_any_column_privilege(i.oid, 'public.prepay_credits', 'INSERT') AND pg_has_role(r.oid, i.oid, 'MEMBER'));
-  IF v_bad IS DISTINCT FROM 'authenticator,pg_write_all_data,postgres,service_role,supabase_storage_admin' THEN
-    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_5_PREFLIGHT: roles that can insert prepay credits are not the reviewed set: %', v_bad;
+  IF v_bad IS NOT NULL THEN
+    RAISE EXCEPTION 'RELEASE_APPLY_REVIEW_5_PREFLIGHT: roles outside the reviewed set can insert prepay credits: %', v_bad;
   END IF;
 END;
 $preflight$;

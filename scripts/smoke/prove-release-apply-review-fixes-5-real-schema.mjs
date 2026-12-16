@@ -94,9 +94,9 @@ CREATE TRIGGER a0_assign_and_lock_job_stock_path BEFORE INSERT ON public.jobs FO
 CREATE TRIGGER x BEFORE INSERT ON public.activity_feed FOR EACH ROW EXECUTE FUNCTION public.r5_noop();`,
       /RELEASE_APPLY_REVIEW_5_PREFLIGHT: activity_feed has triggers this review did not see/],
     ['an extra prepay inserter', 'GRANT INSERT (notes) ON public.prepay_credits TO metabase_ro;',
-      /RELEASE_APPLY_REVIEW_5_PREFLIGHT: roles that can insert prepay credits are not the reviewed set: authenticator,metabase_ro,pg_write_all_data,postgres,service_role,supabase_storage_admin/],
+      /RELEASE_APPLY_REVIEW_5_PREFLIGHT: roles outside the reviewed set can insert prepay credits: metabase_ro/],
     ['a member of service_role', 'CREATE ROLE r5_member NOLOGIN; GRANT service_role TO r5_member;',
-      /RELEASE_APPLY_REVIEW_5_PREFLIGHT: roles that can insert prepay credits are not the reviewed set: .*r5_member/],
+      /RELEASE_APPLY_REVIEW_5_PREFLIGHT: roles outside the reviewed set can insert prepay credits: .*r5_member/],
   ]) {
     const bad = psql(`BEGIN;\n${pre}\n${readFileSync(FILE, 'utf8')}\nROLLBACK;`, { allowFailure: true });
     assert.match(`${bad.stdout}${bad.stderr}`, refusal, label);
