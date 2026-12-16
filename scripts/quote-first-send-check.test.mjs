@@ -19,5 +19,5 @@ test('B7 re-emit (Sol HIGH): postflight and rollback pin the new body; the rollb
   const md5 = (text) => createHash('md5').update(text.split('$b7_guard$')[1].replace(/\r/g, '')).digest('hex');
   assert.equal(md5(reverse), 'bab68894c218d0b1548d65ab024b8022');
   assert.ok(sql.includes(`= '${md5(sql)}'`) && reverse.includes(`= '${md5(sql)}'`));
-  assert.match(sql.split('$b7_guard$')[1], /AND COALESCE\(\(public\._rollover_firm_qty_20270417\(NEW\.id\)->>c\.key\)::numeric, 0\) > COALESCE\(r\.value::numeric, 0\)/);
+  assert.match(sql.split('$b7_guard$')[1], /WHERE COALESCE\(\(public\._rollover_firm_qty_20270417\(NEW\.id\)->>c\.key\)::numeric, 0\) > COALESCE\(r\.value::numeric, 0\)/);
 });

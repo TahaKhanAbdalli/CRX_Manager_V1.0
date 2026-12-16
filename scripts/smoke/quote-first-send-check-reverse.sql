@@ -1,7 +1,7 @@
 -- Rollback for 20270427160200_quote_first_send_check. Run as ONE transaction:
 --   psql -X -v ON_ERROR_STOP=1 -1 -f scripts/smoke/quote-first-send-check-reverse.sql
 -- Drops the first-send check (trigger a_quote_first_send_ready_20270427160200, its function, and quote_is_rollover_draft): a never-sent draft
--- is again frozen as stored (KI-193 reopens; the app still saves it first). Restores B7's staging Send check body
+-- is again frozen as stored (KI-193 reopens; without quote_is_rollover_draft, Email no longer saves it first either). Restores B7's staging Send check body
 -- (20270420170000): a saved rolled-over draft whose Firm quantity moved off the copy again skips ROLLOVER_SOURCE_CHANGED.
 -- Versions already made are untouched.
 -- It refuses unless the trigger and function are the ones 20270427160200 installed (a later fix is never dropped).
@@ -27,7 +27,7 @@ BEGIN
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.quote_is_rollover_draft(uuid)')
                   AND md5(replace(p.prosrc, chr(13), '')) = 'eaeb2a66e7ebd36a483d0756f2ee26f1')
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._rollover_send_guard_20270417()')
-                  AND md5(replace(p.prosrc, chr(13), '')) = 'c611f2615bceb66013cbe7789ac968c4') THEN
+                  AND md5(replace(p.prosrc, chr(13), '')) = 'af8d268d74628e9232585fbb92bf5195') THEN
     RAISE EXCEPTION 'QUOTE_FIRST_SEND_CHECK_REVERSE: the check is not the one 20270427160200 installed; write a reviewed rollback for the current one instead';
   END IF;
 END

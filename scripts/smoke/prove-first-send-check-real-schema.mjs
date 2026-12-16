@@ -188,6 +188,25 @@ function story(phase) {
     out.b7Lowered = `${lastLine(send(r7))} | ${versions(r7)}`;
   }
 
+  // Sol HIGH, hotfix round 1: the same rollover with the old booking untouched (copy = what is left). The save alone
+  // takes it to 588.80 gal, 0.03 more than the 588.77 left, and the retry must not send that.
+  const U = product(`${phase} rollover untouched source`, 10);
+  const booking2 = must(rpc(REP, `public.save_quote(NULL, ${lit({ quote_number: `QK193-${RUN}-${phase}-b7u`, status: 'draft', tier: 1,
+    commission_split: { splits: [] }, customer_id: farm(`${phase}-b7u`), is_planned: true, section_ids_v1: true })},
+    ${lit([{ section_name: 'F', sort_order: 0, confidence: 'firm', needed_by_date: '2027-03-15',
+      items: [{ product_id: U, sort_order: 0, calc_mode: 'rate_acres', actual_rate: 10, rate_unit: 'Gal', acres: 100, unit_size: 'gal' }] }])},
+    '${REP}', '${key('b7u')}')`), 'b7u booking').quote_id;
+  must(send(booking2), 'b7u booking send');
+  psql(`INSERT INTO public.quote_product_draws (quote_id, product_id, quantity_drawn) VALUES ('${booking2}', '${U}', 411.23);`);
+  const r8 = must(rpc(REP, `public.rollover_quote_to_season('${booking2}', 2028, '${REP}', '${key('rollu')}')`), 'b7u rollover').quote_id;
+  setTier1(U, 11);
+  must(save(r8), 'b7u save');
+  out.b7uRetry = `${lastLine(send(r8))} | ${versions(r8)}`;
+  if (versions(r8) === '0') {
+    must(save(r8, (l) => ({ ...l, acres: 58.87 })), 'b7u lower acres');
+    out.b7uLowered = `${lastLine(send(r8))} | ${versions(r8)}`;
+  }
+
   // A sent quote keeps its prices: a re-send after a catalog change is not this check's business.
   const q2 = newQuote(`${phase}-resend`, farm(`${phase}-resend`),
     [{ product_id: T, sort_order: 0, calc_mode: 'units_direct', total_units_needed: 5, unit_size: 'gal', price_per_unit: 12 }]);
@@ -261,9 +280,12 @@ function assertFixed(after) {
   assert.match(after.b7First, /QUOTE_FIRST_SEND_NOT_READY: .* is at \$10\.00, not today's tier 1 price of \$11\.00\. Save the quote/,
     'Sol HIGH: the unsaved rolled-over draft is refused for its old price');
   assert.equal(after.b7Saved, '588.8 gal on 58.88 ac', 'Sol HIGH premise: the save works the copy out again as 588.80 gal');
-  assert.match(after.b7Retry, /ROLLOVER_SOURCE_CHANGED: Check .*: last season's booking now has 538\.77 Gal Firm left .* but this booking holds 588\.8 \(it copied 588\.77\)\. Lower its Firm quantity to 538\.77 or less, then send\. \| 0$/,
+  assert.match(after.b7Retry, /ROLLOVER_SOURCE_CHANGED: Check .*: last season's booking now has 538\.77 Gal Firm left, but this booking holds 588\.8 \(it copied 588\.77\)\. Lower its Firm quantity to 538\.77 or less \(on a rate line, lower the acres\), then send\. To book more, revise it after it is sent\. \| 0$/,
     'Sol HIGH: the saved 588.80 gal is refused, not reserved past the 538.77 left');
   assert.equal(after.b7Lowered, 'sent | 1', 'lowered to what is left, it sends');
+  assert.match(after.b7uRetry, /ROLLOVER_SOURCE_CHANGED: Check .*: last season's booking now has 588\.77 Gal Firm left, but this booking holds 588\.8 .* \| 0$/,
+    'Sol HIGH (hotfix r1): an untouched old booking is not over-held by the save either');
+  assert.equal(after.b7uLowered, 'sent | 1', 'one 0.01 acre lower, it sends');
   for (const k of ['unsaved', 'noAcres', 'noUnit', 'unknownUnit', 'noQty']) assert.match(after[k], NOT_READY);
 }
 function assertBug(before) {
@@ -281,12 +303,13 @@ function assertBug(before) {
   assert.match(before.b7First, /ROLLOVER_SOURCE_CHANGED/, 'staging B7 refuses the untouched copy');
   assert.equal(before.b7Saved, '588.8 gal on 58.88 ac');
   assert.equal(before.b7Retry, 'sent | 1', 'the bug (Sol HIGH): once saved as 588.80 gal it sends past the 538.77 left');
+  assert.equal(before.b7uRetry, 'sent | 1', 'the bug (Sol HIGH, hotfix r1): an untouched old booking is over-held by 0.03 gal');
 }
 
 let applied = false;
 let built = false;
 try {
-  if (!REUSE) { buildContainer({ stopBefore: CANDIDATE }); seedUsers(); built = true; }
+  if (!REUSE) { built = true; buildContainer({ stopBefore: CANDIDATE }); seedUsers(); }
   assert.equal(installed(), '0', 'the container must not have the candidate yet');
 
   if (RED) {

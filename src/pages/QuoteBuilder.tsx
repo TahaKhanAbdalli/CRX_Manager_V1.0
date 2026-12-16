@@ -2953,7 +2953,7 @@ function QuoteBuilder() {
     const lines = sections.flatMap((sec) => sec.items).flatMap((item) => {
       const prod = item.product || products.find((p) => p.id === item.product_id);
       if (!prod || item.price_override == null) return [];
-      return [`${prod.product_name}: ${formatUSD(item.price_override)} (tier ${tier} price ${formatUSD(getQuoteTierPrice(prod, tier))})`];
+      return [`${prod.product_name}: ${formatUSD(item.price_override)} (tier ${tier} price ${isTierPriceMissing(prod, tier) ? 'not set' : formatUSD(getQuoteTierPrice(prod, tier))})`];
     });
     if (lines.length === 0) return true;
     if (manualPriceCheckRef.current) return false;
@@ -5587,7 +5587,7 @@ function QuoteBuilder() {
       disabled: !!saveFirstReason, disabledReason: saveFirstReason ?? undefined }] : []),
     ...(isEditing && !!quoteId && currentStatus === 'draft' && !draftEditLocked && !isDirty ? [{
       id: 'book', label: 'Book and draw all', icon: <ShoppingCart className="w-4 h-4" />,
-      onAction: () => setConfirmBookAsOrderOpen(true), disabled: bookingAsOrder,
+      onAction: () => setConfirmBookAsOrderOpen(true), disabled: bookingAsOrder || emailingGrower,
     }] : []),
     ...(canRevert ? [{
       id: 'revert', label: revertLabel, icon: <Undo2 className="w-4 h-4" />,

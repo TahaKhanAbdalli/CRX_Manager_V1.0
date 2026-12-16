@@ -8170,7 +8170,7 @@ describe('QuoteBuilder', () => {
   describe('first send of a never-sent draft (KI-193, #2182)', () => {
     type Line = { client_key: string; price_per_unit: number; price_override: number | null };
     /** A never-sent draft (no versions). `todayPrice` is what save_quote stores for a line with no manual price. */
-    function serveDraft(itemOverrides: Record<string, unknown>, { todayPrice = 10, status = 'draft' as 'draft' | 'sent' } = {}) {
+    function serveDraft(itemOverrides: Record<string, unknown>, { todayPrice = 10, status = 'draft' }: { todayPrice?: number | null; status?: 'draft' | 'sent' } = {}) {
       const fixture = makeQuoteFixture(status, 7);
       const product = { ...fixture.product, tier1_price: todayPrice };
       const item = { ...fixture.item, product, ...itemOverrides };
@@ -8225,6 +8225,29 @@ describe('QuoteBuilder', () => {
       expect(rpcNames()).not.toContain('save_quote');
       fireEvent.click(within(check).getByRole('button', { name: 'Keep them and send' }));
       await waitFor(() => expect(rpcNames()).toContain('create_quote_version'));
+    });
+
+    it('KI-193 review: the price check says "not set" for a product with no tier price, not $0.00', async () => {
+      serveDraft({ price_per_unit: 15, price_override: 15, total_price: 30 }, { todayPrice: null });
+      fireEvent.click(await screen.findByRole('button', { name: 'Preview & send' }));
+      const preview = await screen.findByRole('dialog', { name: 'Preview and send' });
+      fireEvent.click(within(preview).getByRole('button', { name: 'Mark as presented' }));
+      const check = await screen.findByRole('alertdialog', { name: 'Check the prices set by hand' });
+      expect(check).toHaveTextContent('$15.00 (tier 1 price not set)');
+    });
+
+    it('KI-193 review: Book and draw all stays off while an email is still saving', async () => {
+      serveDraft({ price_per_unit: 10, total_price: 20 }, { todayPrice: 10 });
+      await screen.findByRole('button', { name: 'Preview & send' });
+      const served = mockRpc.getMockImplementation()!;
+      mockRpc.mockImplementation((name: string, args?: unknown) => (name === 'save_quote' ? new Promise(() => {}) : served(name, args)));
+      await emailIt();
+      await waitFor(() => expect(rpcNames()).toContain('save_quote'));
+      const preview = screen.getByRole('dialog', { name: 'Preview and send' });
+      fireEvent.click(within(preview).getAllByRole('button', { name: /^close/i })[0]);
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Preview and send' })).not.toBeInTheDocument());
+      await openMoreMenu();
+      expect(screen.getByRole('menuitem', { name: 'Book and draw all' })).toHaveAttribute('aria-disabled', 'true');
     });
 
     it('KI-193 review: email uses and retires the quote-specific retry key', async () => {

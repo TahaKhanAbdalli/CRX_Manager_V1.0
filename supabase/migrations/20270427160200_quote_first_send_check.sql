@@ -22,12 +22,13 @@
 --   create_quote_version is the only writer of quote_versions (20260813080000); the preflight pins its body, which
 --   builds the snapshot read here.
 --   B7's Send check (_rollover_send_guard_20270417, trigger a1_rollover_send_guard_20270417 on quotes; staging body
---   from 20270420170000, pre md5 bab68894c218d0b1548d65ab024b8022, post c611f2615bceb66013cbe7789ac968c4) is
---   re-emitted with one change (Sol HIGH, KI-193): ROLLOVER_SOURCE_CHANGED now refuses, for a product whose copied
---   Firm quantity is more than the old booking has left, any Firm quantity above what is left, not only one still
---   equal to the copy. Any save of a rolled-over draft (the one this check's stale-price refusal asks for, or adding
---   a need date) works its lines out again from rounded acres (588.77 -> 588.80 gal), which used to clear the check.
---   Lowering the Firm quantity to what is left, or moving the section off Firm, still sends; the message names both.
+--   from 20270420170000, pre md5 bab68894c218d0b1548d65ab024b8022, post af8d268d74628e9232585fbb92bf5195) is
+--   re-emitted with one change (Sol HIGH, KI-193): ROLLOVER_SOURCE_CHANGED now refuses, for every product the rollover
+--   copied as Firm, any Firm quantity above what the old booking has left, whether or not the old booking changed since
+--   the rollover. Any save of a rolled-over draft (the one this check's stale-price refusal asks for, or adding a need
+--   date) works its lines out again from rounded acres (588.77 -> 588.80 gal), which used to clear or skip the check.
+--   Lowering the Firm quantity to what is left, or moving the section off Firm, still sends; a rep who wants more books
+--   it by revising after the first Send (Taha 2026-12-15).
 --
 -- NOT CHANGED: create_quote_version, save_quote, duplicate_quote, create_quote_from_template, prices, a re-send of a
 --   quote that already has a version (its prices are locked), the rest of B7's Send check and its trigger.
@@ -275,14 +276,14 @@ BEGIN
     -- LEFT JOIN: a product no longer Firm on the old booking (section removed or moved to Maybe) has 0 Firm left.
     LEFT JOIN jsonb_each_text(public._rollover_firm_remainder_20270417(v_src.source_quote_id)) r ON r.key = c.key
     JOIN products p ON p.id::text = c.key
-   WHERE c.value::numeric > COALESCE(r.value::numeric, 0)
-     -- KI-193 (Sol HIGH): any Firm quantity above what is left, not only the copied one. A save works a rolled-over
-     -- line out again from its rounded acres (588.77 -> 588.80 gal), which is not the rep lowering it.
-     AND COALESCE((public._rollover_firm_qty_20270417(NEW.id)->>c.key)::numeric, 0) > COALESCE(r.value::numeric, 0)
+   -- KI-193 (Sol HIGH; Taha 2026-12-15): any Firm quantity above what is left, whether or not the old booking changed
+   -- since. A save works a rolled-over line out again from its rounded acres (588.77 -> 588.80 gal), so even an
+   -- untouched old booking could be over-held. More than is left goes on after the first Send, by revising.
+   WHERE COALESCE((public._rollover_firm_qty_20270417(NEW.id)->>c.key)::numeric, 0) > COALESCE(r.value::numeric, 0)
    ORDER BY p.product_name
    LIMIT 1;
   IF FOUND THEN
-    RAISE EXCEPTION 'ROLLOVER_SOURCE_CHANGED: Check %: last season''s booking now has % % Firm left (drawn on or changed since you rolled it over), but this booking holds % (it copied %). Lower its Firm quantity to % or less, then send.',
+    RAISE EXCEPTION 'ROLLOVER_SOURCE_CHANGED: Check %: last season''s booking now has % % Firm left, but this booking holds % (it copied %). Lower its Firm quantity to % or less (on a rate line, lower the acres), then send. To book more, revise it after it is sent.',
       v_bad.product_name, trim_scale(v_bad.left_now), v_bad.unit, trim_scale(v_bad.holds_now), trim_scale(v_bad.copied), trim_scale(v_bad.left_now)
       USING ERRCODE = 'P0001';
   END IF;
@@ -322,7 +323,7 @@ BEGIN
     RAISE EXCEPTION 'QUOTE_FIRST_SEND_CHECK_POSTFLIGHT: quote_is_rollover_draft body, owner, search_path or grant drifted';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._rollover_send_guard_20270417()')
-                  AND md5(replace(p.prosrc, chr(13), '')) = 'c611f2615bceb66013cbe7789ac968c4'
+                  AND md5(replace(p.prosrc, chr(13), '')) = 'af8d268d74628e9232585fbb92bf5195'
                   AND p.proowner = 'postgres'::regrole AND p.prosecdef
                   AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
                   AND ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
