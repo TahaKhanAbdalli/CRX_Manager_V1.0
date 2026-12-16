@@ -114,7 +114,7 @@ section and line order, `20261029110000` ~L1167-1173), shows $200 left instead o
 $400). Orders use the real line prices, so only the card is wrong. Fix: value the remainder from the surviving line
 quantities and prices, as a Phase B line item.
 
-### KI-206 — The quote email service does not check that the rep owns the quote
+### KI-208 — The quote email service does not check that the rep owns the quote
 
 **HIGH · OPEN (source-confirmed, not reproduced) · quotes · found 2026-12-16 (Sol, KI-193 hotfix round 1, pre-existing) · Taha**
 `send-email` (`index.ts` ~L417-440) checks that a quote belongs to the customer and that the mail goes to the customer's
@@ -123,7 +123,7 @@ supplies. A signed-in rep calling the service directly could email that customer
 quote, or for a draft never sent. The quote screen freezes a version first. Fix: check the owner and the
 frozen version in the service. Rule needed first: may a rep email another rep's quote?
 
-### KI-207 — Quote email: rare timing cases around sending
+### KI-209 — Quote email: rare timing cases around sending
 
 **MED · OPEN (reported by Sol, KI-193 hotfix round 1; not reproduced) · quotes · found 2026-12-16 · Taha**
 - Leaving the quote while Email is freezing the version: the quote is Booked but the email is not sent. A warning says so.
