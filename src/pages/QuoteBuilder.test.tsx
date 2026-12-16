@@ -7759,6 +7759,43 @@ describe('QuoteBuilder', () => {
       expect(emailed).toEqual(expect.objectContaining({ created_at: RECENT_QUOTE_CREATED_AT, expires_at: new Date(2026, 10, 25).toISOString() }));
     });
 
+    // A job is planned on these acres, so a wrong unit left in place would bill the wrong quantity (Sol HIGH).
+    it('acres figured from a typed quantity follow a corrected rate unit and rate; typed acres stay', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      const item = { ...fixture.item, acres: null, actual_rate: 1, rate_unit: 'gal', total_units_needed: null, calc_mode: 'rate_acres' };
+      const conversion = (unit: string, factor_oz: number) => ({ id: `c-${unit}`, unit, factor_oz, unit_type: 'liquid', notes: null });
+      mockFrom.mockImplementation((table: string) => buildChain({
+        data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [fixture.section]
+          : table === 'quote_items' ? [item] : table === 'customers' ? [QUOTE_FIXTURE_CUSTOMER] : table === 'products' ? [fixture.product]
+            : table === 'unit_conversions' ? [conversion('gal', 128), conversion('qt', 32)] : [],
+        error: null,
+      }));
+      renderQuoteBuilder(fixture.quote.id);
+      const acres = await screen.findByRole('spinbutton', { name: 'Acres' });
+      const type = (name: string, value: string) => fireEvent.change(screen.getByRole('spinbutton', { name }), { target: { value } });
+      const pickUnit = async (unit: string) => {
+        fireEvent.click(screen.getByRole('button', { name: /Rate unit/ }));
+        fireEvent.click(await screen.findByRole('option', { name: unit }));
+      };
+      type('Quantity', '10');
+      expect(acres).toHaveValue(10);
+      await pickUnit('qt');
+      expect(acres).toHaveValue(40);
+      expect(screen.getByRole('spinbutton', { name: 'Quantity' })).toHaveValue(10);
+      type('Actual rate', '2');
+      expect(acres).toHaveValue(20);
+      // No rate: the acres cannot be figured, so they go blank instead of keeping the old number.
+      type('Actual rate', '');
+      expect(acres).toHaveValue(null);
+      expect(screen.queryByText(/Figured from quantity/)).not.toBeInTheDocument();
+      type('Actual rate', '4');
+      expect(acres).toHaveValue(10);
+      // Acres the rep typed are never changed.
+      type('Acres', '25');
+      await pickUnit('gal');
+      expect(acres).toHaveValue(25);
+    });
+
     it('PR 10: a pass with no acres gets no pass $/acre; a hand-typed line keeps its rate $/acre (Sol)', async () => {
       const fixture = makeQuoteFixture('draft', 7);
       // A typed-quantity line's $/acre comes from its rate, so it still prints without acres.

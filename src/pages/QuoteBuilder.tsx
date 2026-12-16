@@ -345,7 +345,7 @@ function rateNoteId(item: LocalItem, hidden: boolean): string | undefined {
  *  rep types there or confirms them when saving (Mason, #2445). */
 function LineAcres({ item, onAcres, disabled }: { item: LocalItem; onAcres: (acres: number | null) => void; disabled: boolean }) {
   const hintId = `line-acres-hint-${item._key}`;
-  const unchecked = !!item.acres_prefill && !item.acres_confirmed;
+  const unchecked = item.acres != null && !!item.acres_prefill && !item.acres_confirmed;
   return (
     <>
       <input
@@ -837,7 +837,8 @@ function QuoteBuilder() {
   // Default expiry = end of the quote's own season, as the send stores it (20270428100000).
   const seasonEnd = quoteSeasonEnd(loadedExpiry?.season ?? null);
   // A send stores exactly the date this page works out, so after one the worked-out date is shown.
-  const clearSentExpiry = () => setLoadedSeason((prev) => prev && { ...prev, sentExpiry: null });
+  // Only for the quote that was sent: a late reply must not clear another quote's stored date.
+  const clearSentExpiry = (sentQuoteId: string) => setLoadedSeason((prev) => (prev?.quoteId === sentQuoteId ? { ...prev, sentExpiry: null } : prev));
   // The late settings reply below reads the current quote's season end, not the one at mount.
   const seasonEndRef = useRef(seasonEnd);
   useEffect(() => { seasonEndRef.current = seasonEnd; }, [seasonEnd]);
@@ -2536,6 +2537,13 @@ function QuoteBuilder() {
           items: sec.items.map((item) => {
             if (item._key !== itemKey) return item;
             const merged = { ...item, ...updates };
+            // Acres a typed quantity filled (still unchecked) follow a corrected rate or unit, and go blank when
+            // they cannot be figured; a job is planned on them (Sol HIGH). Typed or checked acres stay (Mason, 2026-12-14).
+            if (('actual_rate' in updates || 'rate_unit' in updates) && merged.calc_mode === 'units_direct'
+              && merged.acres_prefill === 'from_qty' && !merged.acres_confirmed) {
+              const product = merged.product || products.find((p) => p.id === merged.product_id);
+              merged.acres = product ? acresForUnits(merged.total_units_needed, merged, product, unitConversions) : null;
+            }
             return recalcItem(merged, tier);
           }),
         };
@@ -2552,15 +2560,6 @@ function QuoteBuilder() {
   });
 
   // A typed quantity fills blank acres as quantity ÷ rate; typed acres stay (Mason, 2026-12-14).
-  // A corrected rate keeps a hand-typed quantity; acres that quantity filled (still unchecked) follow the new rate (Sol).
-  const typeRate = (sectionKey: string, item: LocalItem, product: Product | undefined, value: string) => {
-    const patch = ratePatch(item, value);
-    const refill = product && item.calc_mode === 'units_direct' && item.acres_prefill === 'from_qty' && !item.acres_confirmed;
-    const acres = refill ? acresForUnits(item.total_units_needed, { ...item, ...patch }, product, unitConversions) : null;
-    if (acres != null) forgetSectionAcres([item._key]);
-    updateItem(sectionKey, item._key, acres != null ? { ...patch, acres } : patch);
-  };
-
   const typeQuantity = (sectionKey: string, item: LocalItem, product: Product | undefined, value: string) => {
     const typed = value ? parseFloat(value) : null;
     // Acres follow the quantity as it settles (to the cent), not the raw keystrokes (Luna, 2026-12-14).
@@ -4250,7 +4249,7 @@ function QuoteBuilder() {
       if (freezeErr) throw freezeErr;
       const freezeResult = freezeVer;
       setStatus('sent');
-      clearSentExpiry();
+      clearSentExpiry(quoteId);
       const rowVersionConfirmed = await refreshQuoteRowVersionAfterMutation(
         quoteId,
         previousRowVersion,
@@ -4370,7 +4369,7 @@ function QuoteBuilder() {
       // even if the follow-up version read fails; that condition clears the
       // local token and tells the operator to refresh instead of faking failure.
       setStatus('sent');
-      clearSentExpiry();
+      clearSentExpiry(savedId);
       const rowVersionConfirmed = await refreshQuoteRowVersionAfterMutation(
         savedId,
         previousRowVersion,
@@ -4580,6 +4579,8 @@ function QuoteBuilder() {
       return;
     }
     setSchedulingJobSectionKey(sectionKey);
+    // A late reply must not toast on, or touch, another booking this screen has moved to.
+    const shownAtStart = shownQuoteIdRef.current;
     try {
       const idemKey = scheduleJobIdem.getKey();
       const { data, error } = await supabase.rpc('create_job_from_quote_section', {
@@ -4602,8 +4603,6 @@ function QuoteBuilder() {
         toast('success', `Job scheduled from "${sec.section_name}"`);
         navigate(`/jobs/${result.job_id}`);
       }
-      // A late read must not toast on, or touch, another booking this screen has moved to.
-      const shownAtStart = shownQuoteIdRef.current;
       const noNumber = () => {
         if (!canOpenJobs && shownQuoteIdRef.current === shownAtStart) toast('success', `Job scheduled from "${sec.section_name}". Reload the booking to see its job number.`);
       };
@@ -6493,7 +6492,7 @@ function QuoteBuilder() {
                 <input
                   type="number"
                   value={item.actual_rate ?? ''}
-                  onChange={(e) => typeRate(sec._key, item, prod, e.target.value)}
+                  onChange={(e) => updateItem(sec._key, item._key, ratePatch(item, e.target.value))}
                   aria-label="Actual rate"
                   aria-describedby={rateNoteId(item, customerView)}
                   disabled={noProduct}
