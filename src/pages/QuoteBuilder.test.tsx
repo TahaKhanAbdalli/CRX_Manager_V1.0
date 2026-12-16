@@ -803,6 +803,25 @@ describe('QuoteBuilder', () => {
     expect(mockRpc.mock.calls.some(([name]) => name === 'create_job_from_quote_section')).toBe(false);
   });
 
+  it('closes the schedule confirm when the rep moves to another booking (Sol round 7)', async () => {
+    const fixture = makeQuoteFixture('draft', 7);
+    const bookingA = { ...fixture.quote, id: 'quote-a', header_notes: 'Booking A', is_planned: true };
+    const bookingB = { ...fixture.quote, id: 'quote-b', header_notes: 'Booking B', is_planned: true };
+    let current = { quote: bookingA, sectionId: 'section-a' };
+    mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? current.quote
+      : table === 'quote_sections' ? [{ ...fixture.section, id: current.sectionId, quote_id: current.quote.id, field_id: 'field-1' }]
+        : table === 'quote_items' ? [{ ...fixture.item, section_id: current.sectionId }]
+          : table === 'products' ? [fixture.product] : table === 'fields' ? [HOME_QUARTER_OF_CUSTOMER_1] : [], error: null }));
+    renderQuoteBuilderWithQuoteSwitch(bookingA.id, bookingB.id);
+    await screen.findByDisplayValue('Booking A');
+    fireEvent.click(await screen.findByRole('button', { name: 'Schedule job' }));
+    await screen.findByRole('button', { name: 'Schedule anyway' });
+    current = { quote: bookingB, sectionId: 'section-b' };
+    fireEvent.click(screen.getByText('Jump to quote B'));
+    await screen.findByDisplayValue('Booking B');
+    expect(screen.queryByRole('button', { name: 'Schedule anyway' })).not.toBeInTheDocument();
+  });
+
   it.each([false, true])('a late job number is not announced on a newer visit to the same booking (Sol round 6; left and came back: %s)', async (cameBack) => {
     authState.denied = ['jobs'];
     authState.role = 'sales_rep';

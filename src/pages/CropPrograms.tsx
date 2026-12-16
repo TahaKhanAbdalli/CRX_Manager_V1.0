@@ -23,6 +23,7 @@ import { runCriticalAction } from '../lib/criticalAction';
 import { Sentry } from '../lib/sentry';
 import { logActivity } from '../lib/activityLogger';
 import HelpTip from '../components/ui/HelpTip';
+import NumberBox from '../components/quotes/NumberBox';
 import { LoadFailedState } from '../components/ui/EmptyState';
 import { computeSeason } from '../utils/season';
 import { unitOptionsForForm, isKnownUnit } from '../lib/units';
@@ -597,11 +598,11 @@ export default function CropPrograms() {
                     </div>
                     <div className="col-span-1 sm:col-span-2">
                       <label className="block text-xs font-medium text-secondary mb-1">Rate</label>
-                      <input
+                      <NumberBox
+                        key={item.product_id}
                         aria-label={`Rate for item ${idx + 1}`}
-                        type="number"
                         value={item.rate || ''}
-                        onChange={(e) => updateItem(idx, 'rate', parseFloat(e.target.value) || 0)}
+                        onText={(text) => updateItem(idx, 'rate', parseFloat(text) || 0)}
                         className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg"
                         placeholder="0"
                       />

@@ -384,7 +384,7 @@ const plansOnZeroAcres = (items: LocalItem[]) =>
 /** One dialog before scheduling: a typed quantity the job will take as it is, and the draft warning. */
 function scheduleConfirmMessage(typedQuantities: string, isDraft: boolean): string {
   return [
-    typedQuantities && `${typedQuantities} The job will use the quantity entered by hand: that much is held for the job, taken from this booking and billed. To use rate × acres instead, cancel${isDraft ? '' : ', revise the booking'}, press Refigure qty or correct the line, and save first.`,
+    typedQuantities && `${typedQuantities} The job will use the quantity entered by hand: that much is held for the job and billed, and it comes off what is left on this booking. To use rate × acres instead, cancel${isDraft ? '' : ', revise the booking'}, press Refigure qty or correct the line, and save first.`,
     isDraft && "This booking is still a draft and hasn't been sent to the customer yet. You can schedule a job now, but the booking and its pricing may still change before it's sent. Continue?",
   ].filter(Boolean).join(' ');
 }
@@ -8055,7 +8055,8 @@ function QuoteBuilder() {
       />
 
       <ConfirmModal
-        open={!!confirmDraftScheduleKey}
+        // Closed once its section is gone: browser Back to another booking must not leave it open there (Sol round 7).
+        open={sections.some((s) => s._key === confirmDraftScheduleKey)}
         onClose={() => setConfirmDraftScheduleKey(null)}
         onConfirm={() => { const k = confirmDraftScheduleKey; setConfirmDraftScheduleKey(null); if (k) handleScheduleJob(k); }}
         title={currentStatus === 'draft' ? 'Schedule job from a draft booking?' : 'Schedule the quantity entered by hand?'}

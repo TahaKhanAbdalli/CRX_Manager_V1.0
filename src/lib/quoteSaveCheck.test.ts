@@ -113,6 +113,13 @@ describe('typedQuantityNotes', () => {
     expect(notes()).toEqual(['"Alpha" has 100 Gal entered by hand; rate × acres needs 40 Gal.']);
     expect(notes({ total_units_needed: 7.5, actual_rate: 7, rate_unit: 'fl oz' })).toEqual(['"Alpha" has 7.5 Gal entered by hand; rate × acres needs 5.47 Gal.']);
   });
+  it('compares with the acres the job is planned on: the most in the section, not the line\'s own (Sol round 7 HIGH)', () => {
+    const other = typed({ _key: 'l2', calc_mode: 'rate_acres', actual_rate: 1, total_units_needed: 100 });
+    const of = (over = {}) => typedQuantityNotes([typed({ total_units_needed: 40, actual_rate: 1, ...over }), other], (item) => item.product, conversions);
+    expect(of({ acres: 40 })).toEqual(['"Alpha" has 40 Gal entered by hand; rate × the job\'s 100 acres needs 100 Gal.']);
+    expect(of({ acres: null })).toEqual(['"Alpha" has 40 Gal entered by hand; rate × the job\'s 100 acres needs 100 Gal.']);
+    expect(of({ acres: 40, total_units_needed: 100 })).toEqual([]);
+  });
   it('says nothing when they match to the cent, or there is no rate or acres to compare', () => {
     expect(notes({ total_units_needed: 40 })).toEqual([]);
     expect(notes({ total_units_needed: 33.33, actual_rate: 1 / 3 })).toEqual([]);
