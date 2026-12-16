@@ -40,6 +40,7 @@ DECLARE
   v_key text;
   v_text text;
   v_detail jsonb;
+  v_hidden boolean;
   r jsonb;
 BEGIN
   SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active ORDER BY created_at, id LIMIT 1;
@@ -216,7 +217,19 @@ BEGIN
     RESET ROLE;
     RAISE EXCEPTION 'SMOKE_FAIL: a sales rep reads the admin-only audit entry of a Record Anyway';
   END IF;
+  -- From 20270429130000 (apply review 7, Rule A) receipt and payment entries are admin and Office only: the rep reads
+  -- none, and the admin's view must carry the generic text instead.
+  v_hidden := public._activity_row_hidden_from_caller('duplicate_check_recorded_anyway', 'allocation_set');
   RESET ROLE;
+  IF v_hidden THEN
+    IF v_text IS NOT NULL THEN RAISE EXCEPTION 'SMOKE_FAIL: the feed rule hides override entries but the rep read: %', v_text; END IF;
+    PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+    PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    SELECT string_agg(description, ' | ' ORDER BY related_entity_type) INTO v_text FROM public.activity_feed
+     WHERE event_type = 'duplicate_check_recorded_anyway' AND customer_id = v_c;
+    RESET ROLE;
+  END IF;
   IF v_text IS NULL THEN RAISE EXCEPTION 'SMOKE_FAIL: the sales rep cannot read the override entries'; END IF;
   IF v_text IS DISTINCT FROM v_generic || ' | ' || v_generic THEN
     RAISE EXCEPTION 'SMOKE_FAIL: a sales rep reads the earlier receipt in the override entry (H2): %', v_text;

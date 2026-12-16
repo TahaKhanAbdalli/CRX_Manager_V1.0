@@ -32,6 +32,13 @@
       "description": "Migration 20270429100200: a rate x acres quote line cannot store a NaN or Infinity oz/acre or $/acre (zero-factor stock unit case refused, finite rate still saves), and prepay credits take no direct inserts (no INSERT policy, a signed-in admin is refused, the check split writer still saves). Terminal rollback.",
       "covers": ["save_quote", "quote_items", "prepay_credits", "create_prepay_check_splits"]
     },
+    "release_apply_review_7": {
+      "chain": "smoke-release-apply-review-7.sql",
+      "container_prover": "prove-release-apply-review-fixes-7-real-schema.mjs",
+      "area": ["security", "billing", "lifecycle", "regression"],
+      "description": "Migration 20270429130000 (v0.5.0 apply review 7): a sales rep reads no receipt or payment activity entry (returned check, payment allocation and every billing event type a function or screen writes) through the feed policy or the dashboard, while admin and Office read them and the rep still reads ordinary entries; service_role cannot write jobs directly (no start by field_work_done_at, no insert or delete) but still reads them; save_job and every other writer can only create a job as scheduled (JOB_MUST_START_SCHEDULED); save_job with no status, Start and Cancel still work. Terminal rollback.",
+      "covers": ["_activity_row_hidden_from_caller", "activity_feed", "operational_dashboard_summary", "_assign_and_lock_job_stock_path", "save_job", "start_job", "edit_jobs", "jobs"]
+    },
     "release_apply_review_5": {
       "chain": "smoke-release-apply-review-5.sql",
       "container_prover": "prove-release-apply-review-fixes-5-real-schema.mjs",

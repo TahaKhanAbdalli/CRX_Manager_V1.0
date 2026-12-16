@@ -139,7 +139,10 @@ BEGIN
   END IF;
   INSERT INTO application_services (name, is_active) VALUES ('[E2E][SMOKE] PLSB Svc '||v_sfx, true) RETURNING id INTO v_svc;
   INSERT INTO jobs (job_number, customer_id, status, job_date, total_acres, created_by)
-    VALUES ('[E2E][SMOKE] PLSB-'||v_sfx, v_cust_a, 'completed', CURRENT_DATE, 100, v_admin) RETURNING id INTO v_job;
+    VALUES ('[E2E][SMOKE] PLSB-'||v_sfx, v_cust_a, 'scheduled', CURRENT_DATE, 100, v_admin) RETURNING id INTO v_job;
+  -- Jobs start scheduled (20270429130000); the fixture moves it on through the allowed transitions.
+  UPDATE jobs SET status = 'in_progress' WHERE id = v_job;
+  UPDATE jobs SET status = 'completed' WHERE id = v_job;
   INSERT INTO job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES (v_job, v_field, 100, 0);
 
   -- The shared save payload (reused VERBATIM for the idempotent replay — the
