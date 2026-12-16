@@ -111,7 +111,7 @@ function quoteDetails(data: PdfQuoteData): [string, string][] {
   ];
 }
 
-// Summed in whole cents, as the screen's pass total (computeQuoteTotals), so it matches the $/acre's dividend.
+// Summed in whole cents, as the screen's pass total (computeQuoteTotals). The $/acre comes from price × rate, never from this total.
 function sectionTotal(section: PdfQuoteSection): number {
   return section.items.reduce((cents, item) => cents + Math.round(exactRound2([item.total_price]) * 100), 0) / 100;
 }

@@ -4,7 +4,8 @@
  * tier) and load-state refusals are not here: they stay in the page, after these are clear.
  */
 import { isWholeCentDollarInput, MONEY_PRECISION_MESSAGE } from './parseCents';
-import { validateCommissionSplits } from './quoteCalc';
+import { stockUnitOf, unitsForAcres, validateCommissionSplits } from './quoteCalc';
+import type { Product, UnitConversion } from '../types';
 
 export interface SaveCheckItem {
   _key: string;
@@ -126,3 +127,21 @@ export function findQuoteSaveProblems<Item extends SaveCheckItem>(input: {
 }
 
 export const notSavedMessage = (count: number) => `Not saved: fix ${count} ${count === 1 ? 'item' : 'items'}.`;
+
+/**
+ * Schedule job copies a typed quantity as it is, and a corrected rate no longer moves it, so the job can take more (or
+ * less) than rate × acres. One sentence per line where they differ, or where they cannot be compared (Sol HIGH).
+ */
+export function typedQuantityNotes<Item extends Pick<SaveCheckItem, 'product_id' | 'calc_mode' | 'total_units_needed' | 'actual_rate' | 'rate_unit' | 'acres'> & { unit_size: string | null }>(
+  items: Item[], productOf: (item: Item) => Product | undefined, conversions: UnitConversion[],
+): string[] {
+  return items.flatMap((item) => {
+    if (!item.product_id || item.calc_mode !== 'units_direct' || !((item.actual_rate ?? 0) > 0) || !((item.acres ?? 0) > 0)) return [];
+    const product = productOf(item);
+    const needed = product ? unitsForAcres(item.acres, item, product, conversions) : null;
+    if (needed != null && needed === item.total_units_needed) return [];
+    const unit = item.unit_size?.trim() || (product && stockUnitOf(product)) || 'units';
+    const has = `"${product?.product_name ?? 'A product'}" has ${item.total_units_needed ?? 0} ${unit} entered by hand`;
+    return [needed == null ? `${has}; it can't be compared with rate × acres.` : `${has}; rate × acres needs ${needed} ${unit}.`];
+  });
+}

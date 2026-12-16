@@ -157,29 +157,40 @@ export function sellsWholeItems(product: Product | undefined): boolean {
   return unit === 'ea' || unit === 'unit';
 }
 
+/** The rate fields, with the unit a saved quantity was counted in (blank on a line not saved yet: the stock unit). */
+type RateOfLine = Pick<CalcItem, 'actual_rate' | 'rate_unit'> & { unit_size?: string | null };
+
+// A quantity saved before the product's stock unit changed is not in today's unit: 10 quarts are not 10 gallons (Sol).
+function countedInStockUnit(item: RateOfLine, product: Product, conversions: UnitConversion[]): boolean {
+  const saved = item.unit_size?.trim().toLowerCase();
+  if (!saved || saved === stockUnitOf(product)?.trim().toLowerCase()) return true;
+  const f = knownRateFactors(saved, product, conversions);
+  return !!f && f.rateOz === f.invOz;
+}
+
 /** The acres a typed quantity covers at the line's rate (quantity ÷ rate), or null with no rate or an unknown unit. */
 export function acresForUnits(
   units: number | null,
-  item: Pick<CalcItem, 'actual_rate' | 'rate_unit'>,
+  item: RateOfLine,
   product: Product,
   conversions: UnitConversion[],
 ): number | null {
   const rate = item.actual_rate || 0;
   const f = knownRateFactors(item.rate_unit, product, conversions);
-  if (units == null || !(units > 0) || !(rate > 0) || !f) return null;
+  if (units == null || !(units > 0) || !(rate > 0) || !f || !countedInStockUnit(item, product, conversions)) return null;
   return exactRound2([units, f.invOz], [rate, f.rateOz]);
 }
 
 /** The quantity rate x acres needs (what Refigure qty sets), or null with no acres, no rate or an unknown unit. */
 export function unitsForAcres(
   acres: number | null,
-  item: Pick<CalcItem, 'actual_rate' | 'rate_unit'>,
+  item: RateOfLine,
   product: Product,
   conversions: UnitConversion[],
 ): number | null {
   const rate = item.actual_rate || 0;
   const f = knownRateFactors(item.rate_unit, product, conversions);
-  if (acres == null || !(acres > 0) || !(rate > 0) || !f) return null;
+  if (acres == null || !(acres > 0) || !(rate > 0) || !f || !countedInStockUnit(item, product, conversions)) return null;
   return exactRound2([rate, acres, f.rateOz], [f.invOz]);
 }
 

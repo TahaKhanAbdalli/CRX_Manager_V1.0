@@ -584,6 +584,19 @@ describe('recalcItem', () => {
     expect(unitsForAcres(10, { actual_rate: 32, rate_unit: 'fl oz' }, makeProduct({ inventory_unit: 'Gallon' }), conversions)).toBe(2.5);
   });
 
+  it('a quantity saved in a unit that is no longer the stock unit is never refigured (Sol round 6)', () => {
+    const qt: UnitConversion = { id: 'qt-r6', unit: 'qt', factor_oz: 32, unit_type: 'liquid', notes: null };
+    const gallons = makeProduct({ inventory_unit: 'Gallon' });
+    const rate = { actual_rate: 1, rate_unit: 'qt' };
+    // 10 quarts cover 10 acres at a quart each; read as gallons they would say 40.
+    expect(acresForUnits(10, { ...rate, unit_size: 'qt' }, gallons, [...conversions, qt])).toBeNull();
+    expect(unitsForAcres(10, { ...rate, unit_size: 'qt' }, gallons, [...conversions, qt])).toBeNull();
+    // The same unit however it is written, or no saved unit yet, still figures.
+    for (const unit_size of [' gallon ', null, undefined]) {
+      expect(acresForUnits(10, { ...rate, unit_size }, gallons, [...conversions, qt])).toBe(40);
+    }
+  });
+
   it('units_direct: the same unknown unit on both sides is blank unless the line counts seed or each (Sol)', () => {
     const item = makeItem({ calc_mode: 'units_direct' as CalcMode, total_units_needed: 10, acres: 1, actual_rate: 2, rate_unit: 'Bushel' });
     const liquid = makeProduct({ tier1_price: 20, current_cost: 10, inventory_unit: 'Bushel', product_form: 'liquid' });

@@ -654,6 +654,80 @@ describe('QuoteBuilder', () => {
     expect(asked()).toBe(!allBlank);
   });
 
+  // Sol round 6 HIGH: 100 gal typed to buy, then the rate corrected to 0.4 gal on 100 acres. The job takes all 100 gal.
+  it.each([
+    ['draft', 100, true], ['sent', 100, true], ['sent', 40, false],
+  ] as const)('asks before a job takes a typed quantity that differs from rate × acres (%s, %s gal)', async (status, typed, asks) => {
+    const fixture = makeQuoteFixture(status, 7);
+    const quote = { ...fixture.quote, is_planned: true };
+    const section = { ...fixture.section, field_id: 'field-1' };
+    const item = { ...fixture.item, calc_mode: 'units_direct', total_units_needed: typed, actual_rate: 0.4, rate_unit: 'gal', acres: 100 };
+    mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? quote
+      : table === 'quote_sections' ? [section] : table === 'quote_items' ? [item]
+        : table === 'products' ? [fixture.product] : table === 'fields' ? [HOME_QUARTER_OF_CUSTOMER_1]
+          : table === 'unit_conversions' ? [{ id: 'c-gal', unit: 'gal', factor_oz: 128, unit_type: 'liquid', notes: null }] : [], error: null }));
+    renderQuoteBuilder(quote.id);
+    const schedule = await screen.findByRole('button', { name: 'Schedule job' });
+    const asked = () => mockRpc.mock.calls.some(([name]) => name === 'create_job_from_quote_section');
+    fireEvent.click(schedule);
+    if (!asks) {
+      await waitFor(() => expect(asked()).toBe(true));
+      expect(screen.queryByRole('button', { name: 'Schedule anyway' })).not.toBeInTheDocument();
+      return;
+    }
+    // One dialog, with the draft warning in it when the booking is a draft.
+    expect(await screen.findByText(/"Product" has 100 gal entered by hand; rate × acres needs 40 gal\./)).toBeInTheDocument();
+    expect(screen.queryByText(/hasn't been sent to the customer yet/) !== null).toBe(status === 'draft');
+    expect(asked()).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Schedule anyway' })).not.toBeInTheDocument());
+    expect(asked()).toBe(false);
+    fireEvent.click(schedule);
+    fireEvent.click(await screen.findByRole('button', { name: 'Schedule anyway' }));
+    await waitFor(() => expect(asked()).toBe(true));
+    expect(screen.queryByRole('button', { name: 'Schedule anyway' })).not.toBeInTheDocument();
+  });
+
+  it.each([false, true])('a late job number is not announced on a newer visit to the same booking (Sol round 6; left and came back: %s)', async (cameBack) => {
+    authState.denied = ['jobs'];
+    authState.role = 'sales_rep';
+    const fixture = makeQuoteFixture('draft', 7);
+    const quote = { ...fixture.quote, salesman_id: 'user-1', is_planned: true };
+    const section = { ...fixture.section, field_id: 'field-1' };
+    let answerJob!: (v: unknown) => void;
+    const lateJob = new Promise((res) => { answerJob = res; });
+    mockFrom.mockImplementation((table: string) => {
+      const chain = buildChain({ data: table === 'quotes' ? quote
+        : table === 'quote_sections' ? [section] : table === 'quote_items' ? [fixture.item]
+          : table === 'products' ? [fixture.product] : table === 'fields' ? [HOME_QUARTER_OF_CUSTOMER_1] : [], error: null });
+      const { select } = chain as { select: (columns: unknown) => unknown };
+      if (table === 'jobs') {
+        chain.select = (columns: unknown) => (columns === 'customer_id, job_number'
+          ? { eq: () => ({ single: () => lateJob }) } : select(columns));
+      }
+      return chain;
+    });
+    mockRpc.mockImplementation((name: string) => Promise.resolve({ data: name === 'create_job_from_quote_section' ? { job_id: 'job-1881' } : null, error: null }));
+    render(
+      <MemoryRouter initialEntries={[`/quotes/${quote.id}/edit`]}>
+        <Link to="/quotes/quote-other/edit">Other booking</Link>
+        <Link to={`/quotes/${quote.id}/edit`}>Same booking</Link>
+        <Routes><Route path="/quotes/:id/edit" element={<QuoteBuilder />} /></Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Schedule job' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Schedule anyway' }));
+    expect((await screen.findAllByText(/Job \(new\)/)).length).toBeGreaterThan(0);
+    if (cameBack) {
+      fireEvent.click(screen.getByRole('link', { name: 'Other booking' }));
+      fireEvent.click(screen.getByRole('link', { name: 'Same booking' }));
+      await screen.findByRole('button', { name: 'Schedule job' });
+    }
+    await act(async () => { answerJob({ data: { customer_id: null, job_number: 'J-9' }, error: null }); });
+    const announced = mockToast.mock.calls.some(([, message]) => /^Job J-9 scheduled from/.test(String(message)));
+    expect(announced).toBe(!cameBack);
+  });
+
   it('hides Schedule job from a rep who is not the booking rep, even its creator (#3866)', async () => {
     authState.role = 'sales_rep';
     const fixture = makeQuoteFixture('draft', 7);

@@ -79,7 +79,7 @@ import BookingDrawLines, { type DrawRow } from '../components/quotes/BookingDraw
 import RolloverClosePrompt from '../components/quotes/RolloverClosePrompt';
 import { BelowCostApprovalHandledError, isBelowCostApprovalHandledError, withBelowCostReason } from '../lib/belowCostApproval';
 import { acresForUnits, catalogPricePerAcre, computeQuoteTotals, exactRound2, finiteQuoteRate, sellsWholeItems, unitsForAcres, getQuoteTierPrice, isTierPriceMissing, recalcItem as recalcQuoteLine, savedPriceUnit, pdfLineRate } from '../lib/quoteCalc';
-import { findQuoteSaveProblems, notSavedMessage, type SaveProblemTarget } from '../lib/quoteSaveCheck';
+import { findQuoteSaveProblems, notSavedMessage, typedQuantityNotes, type SaveProblemTarget } from '../lib/quoteSaveCheck';
 import { buildCommissionSplitPatch, nextLoadedSplitSnapshot } from '../lib/commissionSplitConcurrency';
 import {
   buildRowVersionPatch,
@@ -379,6 +379,14 @@ const plansOnZeroAcres = (items: LocalItem[]) =>
 /** A section note's box, drawn where its text prints. Clear empties it and keeps it open; Remove
  *  closes it. An empty note saves as none either way. */
 // A hand-typed quantity stays until the rep refigures it from rate × acres, or refigures acres from it (Mason, 2026-12-14).
+
+/** One dialog before scheduling: a typed quantity the job will take as it is, and the draft warning. */
+function scheduleConfirmMessage(typedQuantities: string, isDraft: boolean): string {
+  return [
+    typedQuantities && `${typedQuantities} The job will use the quantity entered by hand: that much is held for the job, taken from this booking and billed. To use rate × acres instead, cancel${isDraft ? '' : ', revise the booking'}, press Refigure qty or correct the line, and save first.`,
+    isDraft && "This booking is still a draft and hasn't been sent to the customer yet. You can schedule a job now, but the booking and its pricing may still change before it's sent. Continue?",
+  ].filter(Boolean).join(' ');
+}
 
 // A typed rate refigures a rate x acres line; a hand-typed quantity stays put and only its $/acre follows the rate.
 function ratePatch(item: LocalItem, value: string): Partial<LocalItem> {
@@ -4564,6 +4572,9 @@ function QuoteBuilder() {
     window.location.reload();
   };
   const [schedulingJobSectionKey, setSchedulingJobSectionKey] = useState<string | null>(null);
+  // What the rep must see before a job takes the saved quantities: typed ones that differ from rate × acres.
+  const typedQuantityWarning = (sectionKey: string | null) => typedQuantityNotes(
+    sections.find((s) => s._key === sectionKey)?.items ?? [], productOfLine, unitConversions).join(' ');
 
   const handleScheduleJob = async (sectionKey: string) => {
     const sec = sections.find((s) => s._key === sectionKey);
@@ -4591,6 +4602,9 @@ function QuoteBuilder() {
     setSchedulingJobSectionKey(sectionKey);
     // A late reply must not toast on, or touch, another booking this screen has moved to.
     const shownAtStart = shownQuoteIdRef.current;
+    // Leaving and reopening the same booking reloads it; that newer visit reads its own job badge.
+    const loadAtStart = quoteLoadSerialRef.current;
+    const sameVisit = () => shownQuoteIdRef.current === shownAtStart && quoteLoadSerialRef.current === loadAtStart;
     try {
       const idemKey = scheduleJobIdem.getKey();
       const { data, error } = await supabase.rpc('create_job_from_quote_section', {
@@ -4614,7 +4628,7 @@ function QuoteBuilder() {
         navigate(`/jobs/${result.job_id}`);
       }
       const noNumber = () => {
-        if (!canOpenJobs && shownQuoteIdRef.current === shownAtStart) toast('success', `Job scheduled from "${sec.section_name}". Reload the booking to see its job number.`);
+        if (!canOpenJobs && sameVisit()) toast('success', `Job scheduled from "${sec.section_name}". Reload the booking to see its job number.`);
       };
       void (async () => {
         try {
@@ -4624,7 +4638,7 @@ function QuoteBuilder() {
             .eq('id', result.job_id)
             .single();
           if (createdJobError) { noNumber(); return; }
-          if (!canOpenJobs && shownQuoteIdRef.current === shownAtStart) {
+          if (!canOpenJobs && sameVisit()) {
             setSectionJobs((prev) => (prev[sec.id as string]?.id === result.job_id ? { ...prev, [sec.id as string]: { ...prev[sec.id as string], job_number: createdJob.job_number } } : prev));
             toast('success', `Job ${createdJob.job_number} scheduled from "${sec.section_name}"`);
           }
@@ -6703,7 +6717,7 @@ function QuoteBuilder() {
                   </button>
                 )}
                 {canScheduleJobs && quoteId && sec.items.length > 0 && !(sec.id && sectionJobs[sec.id]) && (
-                  <Button variant="ghost" size="sm" icon={<CalendarClock className="w-3.5 h-3.5" />} showChevron={false} onClick={() => sec.id && currentStatus === 'draft' && !isDirty ? setConfirmDraftScheduleKey(sec._key) : handleScheduleJob(sec._key)} loading={schedulingJobSectionKey === sec._key} className="min-h-11 md:min-h-10">
+                  <Button variant="ghost" size="sm" icon={<CalendarClock className="w-3.5 h-3.5" />} showChevron={false} onClick={() => sec.id && !isDirty && (currentStatus === 'draft' || typedQuantityWarning(sec._key)) ? setConfirmDraftScheduleKey(sec._key) : handleScheduleJob(sec._key)} loading={schedulingJobSectionKey === sec._key} className="min-h-11 md:min-h-10">
                     Schedule job
                   </Button>
                 )}
@@ -8040,8 +8054,8 @@ function QuoteBuilder() {
         open={!!confirmDraftScheduleKey}
         onClose={() => setConfirmDraftScheduleKey(null)}
         onConfirm={() => { const k = confirmDraftScheduleKey; setConfirmDraftScheduleKey(null); if (k) handleScheduleJob(k); }}
-        title="Schedule job from a draft booking?"
-        message="This booking is still a draft and hasn't been sent to the customer yet. You can schedule a job now, but the booking and its pricing may still change before it's sent. Continue?"
+        title={currentStatus === 'draft' ? 'Schedule job from a draft booking?' : 'Schedule the quantity entered by hand?'}
+        message={scheduleConfirmMessage(typedQuantityWarning(confirmDraftScheduleKey), currentStatus === 'draft')}
         confirmLabel="Schedule anyway"
         icon={CalendarClock}
       />
