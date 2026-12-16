@@ -36,6 +36,7 @@ export interface CalcItem {
   notes: string | null;
   sort_order: number;
   calc_mode?: CalcMode;
+  price_unit?: string | null;
 }
 
 /** Get tier price from product — pure function.
@@ -91,6 +92,14 @@ export function stockUnitOf(product: Product): string | null {
   return product.product_form === 'seed' || product.product_form === 'each'
     ? product.inventory_unit
     : product.inventory_unit || product.unit_size;
+}
+
+/**
+ * A saved line's price unit: the unit its saved quantity was counted in, kept as unit_size, else the stock
+ * unit. A line saved with none (bulk import, templates) gets it too (#3582; Mason 2026-12-14: fill it in).
+ */
+export function savedPriceUnit(line: { price_unit?: string | null; unit_size: string | null; product?: Product | null }): string | null {
+  return line.unit_size || (line.product ? stockUnitOf(line.product) : null) || line.price_unit || null;
 }
 
 /** A blank seed/each rate unit means the stock unit, never the 1-oz default. */
@@ -174,6 +183,9 @@ export function recalcItem<T extends CalcItem>(
   const mode = item.calc_mode || 'rate_acres';
   // Stock unit: inventory_unit, falling back to unit_size for liquid/dry only
   const inventoryUnitFactorOz = getConversionFactor(stockUnitOf(product), conversions);
+  // The price is always per the stock unit the quantity is counted in, so that is the unit it prints, also on
+  // a line saved with none (#3582; Mason 2026-12-14: fill it in).
+  const priceUnit = 'price_unit' in item ? { price_unit: stockUnitOf(product) } : {};
 
   if (mode === 'units_direct') {
     // User entered total_units_needed directly — skip rate×acres computation
@@ -191,6 +203,7 @@ export function recalcItem<T extends CalcItem>(
 
     return {
       ...item,
+      ...priceUnit,
       price_per_unit: pricePerUnit,
       current_cost: cost,
       oz_per_acre: ozPerAcre,
@@ -213,6 +226,7 @@ export function recalcItem<T extends CalcItem>(
 
   return {
     ...item,
+    ...priceUnit,
     price_per_unit: pricePerUnit,
     current_cost: cost,
     oz_per_acre: exactRound2([actualRate, rateUnitFactorOz]),

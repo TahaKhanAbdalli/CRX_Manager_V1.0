@@ -72,7 +72,7 @@ describe('quote crop program amounts', () => {
     });
     expect(dryLine).toMatchObject({
       total_units_needed: 20, price_per_unit: 7.25, total_price: 145, rate_unit: 'Dry oz', unit_size: 'Lb',
-      price_unit: null,
+      price_unit: 'Lb',
     });
     // 1 Unit x 80 ac = 80 Unit; at $15/Unit the total is $1,200.
     expect(seedLine).toMatchObject({ total_units_needed: 80, rate_unit: 'Unit', price_per_unit: 15, total_price: 1200 });

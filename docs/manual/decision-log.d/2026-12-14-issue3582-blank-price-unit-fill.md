@@ -1,0 +1,5 @@
+## 2026-12-14 — #3582 a quote line saved with no price unit gets the product's stock unit
+
+**Decision (Mason, 2026-12-14):** When a quote line has no price unit (made by bulk import or from a template), the Quote Builder shows and saves the product's stock unit, the unit the line's total is already figured in (option A). He chose this over leaving it blank and refusing Save and Schedule job until the product is picked again (option B). Fix for #3582.
+**Why:** Sol rounds 2 and 4 on #3582 pulled opposite ways on blank-unit lines: naming the unit vouches for an unchecked imported price, while leaving it blank lets Schedule job fall back to the product's container size and reserve the wrong amount of stock. The line's money is already per the stock unit, so naming it only makes the label match the money.
+**What this forbids/implies:** A quote line's price unit is always the unit its quantity is counted in; the screen offers no choice and never leaves it blank when the product has a stock unit. Bulk import ignoring a CSV price-unit column is fixed separately (#3931).

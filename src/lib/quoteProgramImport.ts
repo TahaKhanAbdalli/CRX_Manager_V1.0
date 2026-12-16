@@ -147,7 +147,7 @@ function readRateUnit(row: SavedRow, product: Product, stockUnit: string, conver
 }
 
 function buildLine(product: Product, tier: number, rate: number, unit: string, acres: number | null) {
-  const empty: CalcItem & { calc_mode: 'rate_acres'; price_override: null; price_unit: null } = {
+  const empty: CalcItem & { calc_mode: 'rate_acres'; price_override: null; price_unit: string | null } = {
     product_id: '', sort_order: 1, notes: null, price_per_unit: 0, price_override: null,
     current_cost: 0, suggested_rate: null, actual_rate: null, rate_unit: null, oz_per_acre: null,
     price_per_acre: null, acres: null, total_units_needed: null, unit_size: null,

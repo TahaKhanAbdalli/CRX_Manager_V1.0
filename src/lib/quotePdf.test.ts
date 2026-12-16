@@ -532,6 +532,18 @@ describe('pass $/acre and the Per Acre layout (PR 10)', () => {
     expect(printed).toContain('Quote valid until the date shown above.');
     for (const hidden of ['$1,500.00', '$574.56', '27.7', 'Cost', 'Margin', 'Profit']) expect(printed).not.toContain(hidden);
   });
+
+  it('hidden totals leave out every section total and the totals box, but keep line prices, the pass $/acre and the notes', async () => {
+    await generateQuotePdf({ ...data, hide_totals: true }, [...PER_ACRE_LAYOUT.columns]);
+    const text = printedText();
+    expect(text).toContain('$12.35 per acre');
+    expect(text.some((t) => /Section total|Quote total/.test(t))).toBe(false);
+    for (const total of ['$1,234.56', '$840.00', '$2,074.56']) expect(text).not.toContain(total);
+    const printed = (await allPrintedStrings()).join(' | ');
+    for (const linePrice of ['$800.00', '$434.56', '$600.00', '$240.00']) expect(printed).toContain(linePrice);
+    expect(printed).toContain('Prices valid for 30 days');
+    expect(printed).toContain('Quote valid until the date shown above.');
+  });
 });
 
 describe('downloadQuotePdf', () => {

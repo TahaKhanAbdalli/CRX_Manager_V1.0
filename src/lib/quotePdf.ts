@@ -6,6 +6,7 @@
  */
 // jsPDF and autoTable are dynamically imported inside each function
 // to keep them out of the main bundle (~500KB each)
+import type { jsPDF } from 'jspdf';
 import { CRX_GREEN, GRAY, type JsPDFWithAutoTable } from './pdfTheme';
 import {
   QUOTE_CONTENT_BOTTOM, QUOTE_CONTINUED_TOP, QUOTE_LOGO_RATIO, QUOTE_LOGO_WIDTH, QUOTE_MARGIN_TOP, QUOTE_MARGIN_X,
@@ -59,13 +60,16 @@ interface PdfQuoteData {
   customer_email?: string;
   customer_phone?: string;
   customer_address?: string;
-  sales_rep_name: string;
+  /** "Prepared by": the quote's rep, else its creator; the row is left out when there is neither. */
+  sales_rep_name?: string;
   created_at: string;
   expires_at: string;
   tier: number;
   header_notes?: string;
   footer_notes?: string;
   sections: PdfQuoteSection[];
+  /** Leaves out each section total and the totals box, for quotes showing several options (Mason 2026-12-14). */
+  hide_totals?: boolean;
   // Selling total only: cost, profit and margin never reach a customer document (PR 10).
   totals: {
     totalPrice: number;
@@ -84,7 +88,8 @@ const PDF_COLUMN_DEFS: Record<string, { label: string; getValue: (item: PdfQuote
   },
   rate_unit: { label: 'Unit', getValue: (item) => item.rate_unit || '' },
   acres: { label: 'Acres', getValue: (item) => item.acres?.toLocaleString() || '0' },
-  qty: { label: 'Qty', getValue: (item) => `${item.total_units_needed?.toLocaleString() || '0'}${item.inventory_unit ? ' ' + item.inventory_unit : ''}` },
+  // Quantity and price print one unit: the one the line's total is figured in (#3582).
+  qty: { label: 'Qty', getValue: (item) => `${item.total_units_needed?.toLocaleString() || '0'}${item.price_unit || item.inventory_unit ? ' ' + (item.price_unit || item.inventory_unit) : ''}` },
   unit_size: { label: 'Container', getValue: (item) => item.unit_size || '' },
   price_unit: { label: 'Price/Unit', getValue: (item) => `${fmt(item.price_per_unit)}${item.price_unit || item.inventory_unit ? '/' + (item.price_unit || item.inventory_unit) : ''}`, align: 'right' },
   price_per_acre: { label: '$/Acre', getValue: (item) => item.price_per_acre ? fmt(item.price_per_acre) : '-', align: 'right' },
@@ -100,7 +105,7 @@ function quoteDetails(data: PdfQuoteData): [string, string][] {
     ['Quote #', data.quote_number],
     ['Quote date', new Date(data.created_at).toLocaleDateString()],
     ['Valid until', new Date(data.expires_at).toLocaleDateString()],
-    ['Prepared by', data.sales_rep_name],
+    ...(data.sales_rep_name ? [['Prepared by', data.sales_rep_name] as [string, string]] : []),
   ];
 }
 
@@ -112,6 +117,64 @@ function sectionTotal(section: PdfQuoteSection): number {
 // F2 (PR 10, Mason 2026-12-13): the pass $/acre prints only on layouts showing the $/Acre column.
 function pdfPassRate(section: PdfQuoteSection, activeCols: string[]): number | null {
   return activeCols.includes('price_per_acre') && section.per_acre != null ? section.per_acre : null;
+}
+
+// The line under a section table. Hidden totals keep the pass $/acre: it is a price, not a total (Mason 2026-12-14).
+function sectionTotalLine(section: PdfQuoteSection, activeCols: string[], hideTotals?: boolean): string | null {
+  const rate = pdfPassRate(section, activeCols);
+  const perAcre = rate != null ? `${fmt(rate)} per acre` : null;
+  if (hideTotals) return perAcre;
+  return `Section total: ${fmt(sectionTotal(section))}${perAcre ? `  ·  ${perAcre}` : ''}`;
+}
+
+// Each section, then the quote total, at the right; returns the y below it.
+function drawTotalsBox(doc: jsPDF, data: PdfQuoteData, activeCols: string[], top: number): number {
+  const pageW = doc.internal.pageSize.getWidth();
+  const margin = QUOTE_MARGIN_X;
+  const pageBottom = doc.internal.pageSize.getHeight() - QUOTE_CONTENT_BOTTOM;
+  const totalsX = pageW - margin - QUOTE_TOTALS_WIDTH;
+  let y = top;
+  const newPage = () => {
+    doc.addPage();
+    y = QUOTE_CONTINUED_TOP;
+  };
+  doc.setFontSize(8.25);
+  doc.setFont('helvetica', 'normal');
+  const totalsRows = data.sections.map((section) => {
+    const amount = fmt(sectionTotal(section));
+    const rate = pdfPassRate(section, activeCols);
+    const label = rate != null ? [section.section_name, `(${fmt(rate)}/acre)`].filter(Boolean).join(' ') : section.section_name;
+    const labelLines = doc.splitTextToSize(label, QUOTE_TOTALS_WIDTH - doc.getTextWidth(amount) - 9) as string[];
+    return { labelLines, amount };
+  });
+  const totalsH = totalsRows.reduce((h, r) => h + r.labelLines.length * 12, 0) + 40;
+  y += 15;
+  if (y + totalsH > pageBottom) newPage();
+  doc.setDrawColor(...QUOTE_TEXT);
+  doc.setLineWidth(1.5);
+  doc.line(totalsX, y, pageW - margin, y);
+  y += 4;
+  doc.setTextColor(...QUOTE_TEXT);
+  for (const { labelLines, amount } of totalsRows) {
+    // Totals taller than a page carry on over the next one.
+    if (y + labelLines.length * 12 > pageBottom) newPage();
+    // Wrapped lines use the row's 12 pt spacing.
+    doc.text(labelLines, totalsX, y + 10, { lineHeightFactor: 12 / 8.25 });
+    doc.text(amount, pageW - margin, y + 10, { align: 'right' });
+    y += labelLines.length * 12;
+  }
+  y += 5;
+  if (y + 26 > pageBottom) newPage();
+  doc.setDrawColor(...QUOTE_TOTALS_RULE);
+  doc.setLineWidth(0.75);
+  doc.line(totalsX, y, pageW - margin, y);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.75);
+  doc.text('Quote total', totalsX, y + 18);
+  doc.setFontSize(13.5);
+  doc.setTextColor(...CRX_GREEN);
+  doc.text(fmt(data.totals.totalPrice), pageW - margin, y + 18, { align: 'right' });
+  return y + 26;
 }
 
 export async function generateQuotePdf(data: PdfQuoteData, columns?: string[]) {
@@ -280,13 +343,17 @@ export async function generateQuotePdf(data: PdfQuoteData, columns?: string[]) {
     });
 
     y = (doc as JsPDFWithAutoTable).lastAutoTable.finalY;
-    if (y + 14 > pageBottom) newPage();
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.25);
-    doc.setTextColor(...QUOTE_TEXT);
-    const rate = pdfPassRate(section, activeCols);
-    doc.text(`Section total: ${fmt(sectionTotal(section))}${rate != null ? `  ·  ${fmt(rate)} per acre` : ''}`, pageW - margin - 4.5, y + 11, { align: 'right' });
-    y += 16;
+    const sectionLine = sectionTotalLine(section, activeCols, data.hide_totals);
+    if (sectionLine) {
+      if (y + 14 > pageBottom) newPage();
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.25);
+      doc.setTextColor(...QUOTE_TEXT);
+      doc.text(sectionLine, pageW - margin - 4.5, y + 11, { align: 'right' });
+      y += 16;
+    } else {
+      y += 6;
+    }
 
     if (section.section_notes) {
       doc.setFontSize(8);
@@ -297,44 +364,7 @@ export async function generateQuotePdf(data: PdfQuoteData, columns?: string[]) {
   }
 
   // ─── Totals box: each section, then the quote total ───────
-  const totalsX = pageW - margin - QUOTE_TOTALS_WIDTH;
-  doc.setFontSize(8.25);
-  doc.setFont('helvetica', 'normal');
-  const totalsRows = data.sections.map((section) => {
-    const amount = fmt(sectionTotal(section));
-    const rate = pdfPassRate(section, activeCols);
-    const label = rate != null ? [section.section_name, `(${fmt(rate)}/acre)`].filter(Boolean).join(' ') : section.section_name;
-    const labelLines = doc.splitTextToSize(label, QUOTE_TOTALS_WIDTH - doc.getTextWidth(amount) - 9) as string[];
-    return { labelLines, amount };
-  });
-  const totalsH = totalsRows.reduce((h, r) => h + r.labelLines.length * 12, 0) + 40;
-  y += 15;
-  if (y + totalsH > pageBottom) newPage();
-  doc.setDrawColor(...QUOTE_TEXT);
-  doc.setLineWidth(1.5);
-  doc.line(totalsX, y, pageW - margin, y);
-  y += 4;
-  doc.setTextColor(...QUOTE_TEXT);
-  for (const { labelLines, amount } of totalsRows) {
-    // Totals taller than a page carry on over the next one.
-    if (y + labelLines.length * 12 > pageBottom) newPage();
-    // Wrapped lines use the row's 12 pt spacing.
-    doc.text(labelLines, totalsX, y + 10, { lineHeightFactor: 12 / 8.25 });
-    doc.text(amount, pageW - margin, y + 10, { align: 'right' });
-    y += labelLines.length * 12;
-  }
-  y += 5;
-  if (y + 26 > pageBottom) newPage();
-  doc.setDrawColor(...QUOTE_TOTALS_RULE);
-  doc.setLineWidth(0.75);
-  doc.line(totalsX, y, pageW - margin, y);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.75);
-  doc.text('Quote total', totalsX, y + 18);
-  doc.setFontSize(13.5);
-  doc.setTextColor(...CRX_GREEN);
-  doc.text(fmt(data.totals.totalPrice), pageW - margin, y + 18, { align: 'right' });
-  y += 26;
+  if (!data.hide_totals) y = drawTotalsBox(doc, data, activeCols, y);
 
   // ─── Bottom note, after the totals ────────────────────────
   if (data.footer_notes) {
