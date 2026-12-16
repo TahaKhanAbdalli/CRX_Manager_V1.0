@@ -114,6 +114,27 @@ section and line order, `20261029110000` ~L1167-1173), shows $200 left instead o
 $400). Orders use the real line prices, so only the card is wrong. Fix: value the remainder from the surviving line
 quantities and prices, as a Phase B line item.
 
+### KI-206 — The quote email service does not check that the rep owns the quote
+
+**HIGH · OPEN (source-confirmed, not reproduced) · quotes · found 2026-12-16 (Sol, KI-193 hotfix round 1, pre-existing) · Taha**
+`send-email` (`index.ts` ~L417-440) checks that a quote belongs to the customer and that the mail goes to the customer's
+email on file. It does not check the quote's owner, or that the quote has a sent version, and it mails the PDF the caller
+supplies. A signed-in rep calling the service directly could email that customer a PDF of their choosing for another rep's
+quote, or for a draft never sent. The quote screen freezes a version first. Fix: check the owner and the
+frozen version in the service. Rule needed first: may a rep email another rep's quote?
+
+### KI-207 — Quote email: rare timing cases around sending
+
+**MED · OPEN (reported by Sol, KI-193 hotfix round 1; not reproduced) · quotes · found 2026-12-16 · Taha**
+- Leaving the quote while Email is freezing the version: the quote is Booked but the email is not sent. A warning says so.
+- Reopening the quote before the mail call finishes: the screen can show no email sent, and a second click sends a second copy.
+- Two sends in flight, and the first one's mail call fails: its retry asks for a reload instead of retrying the saved version.
+- The read that checks a save fails: the screen says the lines changed and asks for a reload when they did not.
+- A rolled-over remainder so small that its acres round to 0: the first send is refused until the line is set by quantity.
+- Already there before KI-193: a late Mark as presented reply can change the next quote's status on screen; a rollover reply
+  can take over a reopened rollover window; a cancelled rollover keeps its season for the next one; Mark as presented and Book
+  and draw all save a rolled-over draft first, which works its quantities out again from rounded acres.
+
 ### KI-193 — A duplicated or template quote can be emailed without being repriced or checked
 
 > **2026-12-11: FIXED in a PR, not applied (Taha).** Migration `20270427160200_quote_first_send_check` refuses a never-sent quote's first version unless its lines are ready and at today's tier price (`QUOTE_FIRST_SEND_NOT_READY`); "Email to grower" saves a never-sent draft first and lists the prices set by hand before it goes. Proof: `scripts/smoke/prove-first-send-check-real-schema.mjs`. Closes when applied and merged.
