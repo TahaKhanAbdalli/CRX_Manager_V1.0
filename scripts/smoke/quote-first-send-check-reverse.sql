@@ -1,28 +1,28 @@
--- Rollback for 20270427160200_quote_first_send_check. Run as ONE transaction:
+-- Rollback for 20270427160400_quote_first_send_check. Run as ONE transaction:
 --   psql -X -v ON_ERROR_STOP=1 -1 -f scripts/smoke/quote-first-send-check-reverse.sql
--- Drops the first-send check (trigger a_quote_first_send_ready_20270427160200, its function, and quote_is_rollover_draft): a never-sent draft
+-- Drops the first-send check (trigger a_quote_first_send_ready_20270427160400, its function, and quote_is_rollover_draft): a never-sent draft
 -- is again frozen as stored (KI-193 reopens; without quote_is_rollover_draft, Email no longer saves it first either). Restores B7's staging Send check body
 -- (20270420170000): a saved rolled-over draft whose Firm quantity moved off the copy again skips ROLLOVER_SOURCE_CHANGED.
 -- The rollover copy goes back to 20270424000000's body. Versions and bookings already made are untouched.
--- It refuses unless the trigger and function are the ones 20270427160200 installed (a later fix is never dropped).
+-- It refuses unless the trigger and function are the ones 20270427160400 installed (a later fix is never dropped).
 
 SET LOCAL lock_timeout = '5s';
-CREATE TEMP TABLE quote_first_send_check_reverse_20270427160200_tx ON COMMIT DROP AS
+CREATE TEMP TABLE quote_first_send_check_reverse_20270427160400_tx ON COMMIT DROP AS
 SELECT pg_current_xact_id()::text AS transaction_id;
 
 DO $pre$
 BEGIN
-  IF to_regclass('pg_temp.quote_first_send_check_reverse_20270427160200_tx') IS NULL THEN
+  IF to_regclass('pg_temp.quote_first_send_check_reverse_20270427160400_tx') IS NULL THEN
     RAISE EXCEPTION 'QUOTE_FIRST_SEND_CHECK_REVERSE: run this file as one transaction';
   END IF;
-  IF (SELECT transaction_id FROM pg_temp.quote_first_send_check_reverse_20270427160200_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
+  IF (SELECT transaction_id FROM pg_temp.quote_first_send_check_reverse_20270427160400_tx) IS DISTINCT FROM pg_current_xact_id()::text THEN
     RAISE EXCEPTION 'QUOTE_FIRST_SEND_CHECK_REVERSE: run this file as one transaction';
   END IF;
   -- tgtype 7 = ROW, BEFORE, INSERT only; enabled as applied.
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.quote_versions'::regclass
-                  AND tgname = 'a_quote_first_send_ready_20270427160200' AND tgenabled = 'O' AND tgtype = 7
-                  AND tgfoid = to_regprocedure('public._quote_first_send_ready_20270427160200()'))
-     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._quote_first_send_ready_20270427160200()')
+                  AND tgname = 'a_quote_first_send_ready_20270427160400' AND tgenabled = 'O' AND tgtype = 7
+                  AND tgfoid = to_regprocedure('public._quote_first_send_ready_20270427160400()'))
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._quote_first_send_ready_20270427160400()')
                   AND md5(replace(p.prosrc, chr(13), '')) = '4ae5f1dae2c9702c58937cd408c9fea9')
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.quote_is_rollover_draft(uuid)')
                   AND md5(replace(p.prosrc, chr(13), '')) = 'eaeb2a66e7ebd36a483d0756f2ee26f1')
@@ -30,13 +30,13 @@ BEGIN
                   AND md5(replace(p.prosrc, chr(13), '')) = 'af8d268d74628e9232585fbb92bf5195')
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)')
                   AND md5(replace(p.prosrc, chr(13), '')) = '1dbbe2d7e2a73b95b09f2cd6b2a904c9') THEN
-    RAISE EXCEPTION 'QUOTE_FIRST_SEND_CHECK_REVERSE: the check is not the one 20270427160200 installed; write a reviewed rollback for the current one instead';
+    RAISE EXCEPTION 'QUOTE_FIRST_SEND_CHECK_REVERSE: the check is not the one 20270427160400 installed; write a reviewed rollback for the current one instead';
   END IF;
 END
 $pre$;
 
-DROP TRIGGER a_quote_first_send_ready_20270427160200 ON public.quote_versions;
-DROP FUNCTION public._quote_first_send_ready_20270427160200();
+DROP TRIGGER a_quote_first_send_ready_20270427160400 ON public.quote_versions;
+DROP FUNCTION public._quote_first_send_ready_20270427160400();
 DROP FUNCTION public.quote_is_rollover_draft(uuid);
 
 -- B7's Send check as staging has it (20270420170000), byte for byte.

@@ -138,7 +138,7 @@ export const RpcErrorCodes = {
   ROLLOVER_SOURCE_CHANGED: 'ROLLOVER_SOURCE_CHANGED',
   ROLLOVER_FIRM_NEEDS_DATE: 'ROLLOVER_FIRM_NEEDS_DATE',
   ROLLOVER_SOURCE_NOT_SENT: 'ROLLOVER_SOURCE_NOT_SENT',
-  // 20270427160200 (KI-193): a never-sent draft's first send names a line that is not ready (save it first).
+  // 20270427160400 (KI-193): a never-sent draft's first send names a line that is not ready (save it first).
   QUOTE_FIRST_SEND_NOT_READY: 'QUOTE_FIRST_SEND_NOT_READY',
   EMPTY_DRAW: 'EMPTY_DRAW',
   // restore_quote_version, once 20260816120000 is applied. A version restore

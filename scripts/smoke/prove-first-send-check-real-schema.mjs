@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-schema proof for 20270427160200_quote_first_send_check (KI-193, #2182): the first send of a never-sent draft
+ * Real-schema proof for 20270427160400_quote_first_send_check (KI-193, #2182): the first send of a never-sent draft
  * is checked in the database. Builds the production baseline plus every replayable migration before the candidate
  * (Docker, no network), then runs the same story before the candidate, after it, after the rollback text
  * (scripts/smoke/quote-first-send-check-reverse.sql) and after a re-apply:
@@ -37,7 +37,7 @@ process.env.UNDO_PATHS_CONTAINER ||= `crx-ki193-${process.pid}-${Date.now().toSt
 const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, NAME, docker, ROOT, applyAsOneMessage } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270427160200_quote_first_send_check.sql';
+const CANDIDATE = '20270427160400_quote_first_send_check.sql';
 const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
 const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'quote-first-send-check-reverse.sql');
 const { rep: REP, admin: ADMIN } = USERS;
@@ -54,7 +54,7 @@ function applyText(name, text) {
     ...(name.startsWith('auto') ? [] : ['-1']), '-f', `/tmp/k193-${RUN}-${name}`], { allowFailure: true });
   return { status: r.status, output: `${r.stdout}\n${r.stderr}` };
 }
-const installed = () => scalar(`SELECT count(*) FROM pg_trigger WHERE tgname = 'a_quote_first_send_ready_20270427160200';`);
+const installed = () => scalar(`SELECT count(*) FROM pg_trigger WHERE tgname = 'a_quote_first_send_ready_20270427160400';`);
 
 function rpc(uid, call) {
   const r = psql(`${as(uid)} SELECT ${call}; COMMIT;`, { allowFailure: true });
