@@ -26,5 +26,6 @@ test('rollover copy re-emit (Sol HIGH): postflight and rollback pin the new body
   const md5 = (text) => createHash('md5').update(text.split('$rollover$')[1].replace(/\r/g, '')).digest('hex');
   assert.equal(md5(reverse), '574248557abac82cdb88594f7030b21f');
   assert.ok(sql.includes(`= '${md5(sql)}'`) && reverse.includes(`= '${md5(sql)}'`));
-  assert.match(sql.split('$rollover$')[1], /IS DISTINCT FROM \(v_item\.acres \* v_new_tun\)\s*THEN 'units_direct' ELSE v_item\.calc_mode END/);
+  assert.match(sql.split('$rollover$')[1], /v_new_acres := ROUND\(v_item\.acres \* v_new_tun \/ v_item_tun, 6\);/);
+  assert.doesNotMatch(sql.split('$rollover$')[1], /units_direct' ELSE/, 'a rate line stays a rate line');
 });

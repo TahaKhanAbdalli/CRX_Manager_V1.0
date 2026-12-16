@@ -30,9 +30,9 @@
 --   Lowering the Firm quantity to what is left, or moving the section off Firm, still sends; a rep who wants more books
 --   it by revising after the first Send (Taha 2026-12-15).
 --   The rollover copy (_rollover_quote_to_season_replay_impl_20261015 from 20270424000000, pre md5
---   574248557abac82cdb88594f7030b21f, post 9e68dff16048d2d4299dcac3c2a892b5) is re-emitted with one change, so
---   that save no longer moves the quantity at all: a partly drawn rate line whose acres, kept to 0.01, no longer give
---   the quantity that is left is copied as a quantity entered by hand (units_direct). Rate and acres are still copied.
+--   574248557abac82cdb88594f7030b21f, post 1dbbe2d7e2a73b95b09f2cd6b2a904c9) is re-emitted with one change, so
+--   that save no longer moves the quantity at all: a partly drawn line's acres are kept to six decimals, not two, so
+--   rate x acres gives back the quantity that is left (58.877 ac, not 58.88). The line keeps its rate and its mode.
 --
 -- NOT CHANGED: create_quote_version, save_quote, duplicate_quote, create_quote_from_template, prices, a re-send of a
 --   quote that already has a version (its prices are locked), the rest of B7's Send check and its trigger.
@@ -545,7 +545,9 @@ BEGIN
           IF v_new_tun = v_item_tun THEN
             v_new_acres := v_item.acres;
           ELSIF v_item.acres IS NOT NULL AND v_item_tun > 0 THEN
-            v_new_acres := ROUND(v_item.acres * v_new_tun / v_item_tun, 2);
+            -- KI-193 (Sol HIGH): six decimals, so rate x acres gives back exactly the quantity that is left (588.77 gal at
+            -- 10 gal/ac is 58.877 ac; 58.88 made the next save 588.80) and the line stays a rate line.
+            v_new_acres := ROUND(v_item.acres * v_new_tun / v_item_tun, 6);
           ELSE
             v_new_acres := v_item.acres;
           END IF;
@@ -591,13 +593,7 @@ BEGIN
           v_new_quote_id, v_new_section_id, v_item.product_id, v_line_pos,
           v_item.notes, v_tier_price, v_current_cost, v_item.suggested_rate,
           v_item.actual_rate, v_item.rate_unit, v_new_acres,
-          -- KI-193 (Sol HIGH): acres are kept to 0.01, so rate x acres may no longer give the quantity that is left
-          -- (588.77 gal on 58.88 ac works out to 588.80) and the next save would change it. Such a line is copied as
-          -- a quantity entered by hand, which a save keeps. Acres that divide exactly keep the rate.
-          CASE WHEN COALESCE(v_item.calc_mode, 'rate_acres') = 'rate_acres' AND v_new_tun <> v_item_tun
-                AND (v_new_acres * v_item_tun) IS DISTINCT FROM (v_item.acres * v_new_tun)
-               THEN 'units_direct' ELSE v_item.calc_mode END,
-          v_item.price_unit, v_new_tun
+          v_item.calc_mode, v_item.price_unit, v_new_tun
         );
       ELSE
         INSERT INTO quote_items (
@@ -711,7 +707,7 @@ BEGIN
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
                   WHERE p.oid = to_regprocedure('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)')
-                    AND md5(replace(p.prosrc, chr(13), '')) = '9e68dff16048d2d4299dcac3c2a892b5'
+                    AND md5(replace(p.prosrc, chr(13), '')) = '1dbbe2d7e2a73b95b09f2cd6b2a904c9'
                     AND p.proowner = 'postgres'::regrole AND p.prosecdef
                     AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
                     AND ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
