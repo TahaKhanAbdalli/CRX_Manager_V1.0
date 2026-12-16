@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { APP_URL, IS_SALES_GAUNTLET, STATE_FOLDER, assertCleanEnvironment, assertFrontendIsOurs, assertLocalState, testResultsDir } from './target.mjs';
+import { APP_URL, IS_SALES_GAUNTLET, ROLE_LOGINS, STATE_FOLDER, assertCleanEnvironment, assertFrontendIsOurs, assertLocalState, testResultsDir } from './target.mjs';
 
 // Separate from the staging config on purpose: this one can only ever reach this computer.
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -33,6 +33,11 @@ if (IS_SALES_GAUNTLET) {
   process.env.LOCAL_REP_PASSWORD = state.LOCAL_REP_PASSWORD;
   process.env.LOCAL_OTHER_REP_EMAIL = state.LOCAL_OTHER_REP_EMAIL;
   process.env.LOCAL_OTHER_REP_PASSWORD = state.LOCAL_OTHER_REP_PASSWORD;
+}
+// The per-role logins (rep, applicator, driver, office) for specs that sign in as that role.
+for (const { key } of ROLE_LOGINS) {
+  process.env[`LOCAL_${key}_EMAIL`] = state[`LOCAL_${key}_EMAIL`];
+  process.env[`LOCAL_${key}_PASSWORD`] = state[`LOCAL_${key}_PASSWORD`];
 }
 
 export default defineConfig({
