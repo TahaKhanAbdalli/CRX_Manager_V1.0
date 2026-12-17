@@ -9672,7 +9672,7 @@ describe('QuoteBuilder load failures', () => {
       const fixture = makeQuoteFixture('draft', 7);
       const jobs = ['scheduled', 'cancelled'].map((status, i) => ({ id: `job-${i}`, job_number: `J-${i}`, status, quote_section_id: fixture.section.id }));
       setUpPasses({ sections: [fixture.section], items: [fixture.item, { ...fixture.item, id: 'item-2' }], jobs });
-      expect(await screen.findByText(/Job J-0/)).toBeInTheDocument();
+      expect(await screen.findByRole('button', { name: 'Job J-0' })).toBeInTheDocument();
       expect(screen.getByLabelText('Acres for this section')).toBeDisabled();
     });
 
