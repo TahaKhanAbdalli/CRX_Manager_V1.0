@@ -191,12 +191,12 @@ function story(phase) {
   // Sol HIGH, hotfix rounds 1 and 3: the old booking is untouched since the rollover, so the copy equals what is left.
   // The save the stale-price refusal asks for used to work the copy out again from acres kept to 0.01: up (588.77 ->
   // 588.80, over-held) or down (588.89 -> 588.80, the grower loses 0.09 gal). Acres kept to six decimals give it back exactly.
-  const rolledLine = (tag, rate, acres, drawn) => {
+  const rolledLine = (tag, rate, acres, drawn, unit = 'Gal') => {
     const P = product(`${phase} rollover ${tag}`, 10);
     const source = must(rpc(REP, `public.save_quote(NULL, ${lit({ quote_number: `QK193-${RUN}-${phase}-${tag}`, status: 'draft', tier: 1,
       commission_split: { splits: [] }, customer_id: farm(`${phase}-${tag}`), is_planned: true, section_ids_v1: true })},
       ${lit([{ section_name: 'F', sort_order: 0, confidence: 'firm', needed_by_date: '2027-03-15',
-        items: [{ product_id: P, sort_order: 0, calc_mode: 'rate_acres', actual_rate: rate, rate_unit: 'Gal', acres, unit_size: 'gal' }] }])},
+        items: [{ product_id: P, sort_order: 0, calc_mode: 'rate_acres', actual_rate: rate, rate_unit: unit, acres, unit_size: 'gal' }] }])},
       '${REP}', '${key(tag)}')`), `${tag} booking`).quote_id;
     must(send(source), `${tag} booking send`);
     psql(`INSERT INTO public.quote_product_draws (quote_id, product_id, quantity_drawn) VALUES ('${source}', '${P}', ${drawn});`);
@@ -223,6 +223,12 @@ function story(phase) {
   // Acres that never divide evenly (576.55 gal at 7 gal/ac) still give back the quantity that is left.
   const sevenths = rolledLine('b7sevenths', 7, 100, 123.45);
   out.rollSevenths = `${sevenths.copied} -> ${sevenths.saved}`;
+  // Apply review 2026-12-17: a small draw off a line whose quantity was itself rounded (68.74 ac at 1.378746 is 94.775,
+  // booked as 94.78). Acres scaled from the old ones carried that rounding over and the save lost 0.01 gal. Also in oz.
+  const pair = (l) => `${l.copied} -> ${l.saved}`;
+  out.rollSmallDraw = pair(rolledLine('b7small', 1.378746, 68.74, 0.01));
+  out.rollHalfCent = pair(rolledLine('b7half', 3, 166.675, 0.05));
+  out.rollOunces = pair(rolledLine('b7oz', 7, 100, 0.05, 'oz'));
   const down = rolledLine('b7down', 20, 50, 411.11);
   const exact = rolledLine('b7exact', 10, 100, 500);
   out.rollUp = `${up.copied} -> ${up.saved} -> ${lastLine(send(up.next))} | ${versions(up.next)}`;
@@ -314,6 +320,9 @@ function assertFixed(after) {
   assert.equal(after.rollExact, 'rate_acres 500 gal on 50 ac -> rate_acres 500 gal on 50 ac -> sent | 1', 'acres that divide exactly keep the rate');
   assert.equal(after.rollEdited, 'rate_acres 400 gal $4400', 'Sol r4: new acres work out a new quantity and charge');
   assert.equal(after.rollSevenths, 'rate_acres 576.55 gal on 82.364286 ac -> rate_acres 576.55 gal on 82.364286 ac');
+  assert.equal(after.rollSmallDraw, 'rate_acres 94.77 gal on 68.736373 ac -> rate_acres 94.77 gal on 68.736373 ac', 'a 0.01 gal draw: the save keeps what is left');
+  assert.equal(after.rollHalfCent, 'rate_acres 499.98 gal on 166.66 ac -> rate_acres 499.98 gal on 166.66 ac');
+  assert.equal(after.rollOunces, 'rate_acres 5.42 gal on 99.108571 ac -> rate_acres 5.42 gal on 99.108571 ac', 'an ounce rate on a gallon product');
   assert.match(after.rollRaised, /ROLLOVER_SOURCE_CHANGED: Check .*: last season's booking now has 588\.77 Gal Firm left, but this booking holds 588\.8 .* \| 0$/,
     'a rep cannot raise it past what is left');
   for (const k of ['unsaved', 'noAcres', 'noUnit', 'unknownUnit', 'noQty']) assert.match(after[k], NOT_READY);

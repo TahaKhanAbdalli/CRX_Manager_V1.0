@@ -30,9 +30,9 @@
 --   Lowering the Firm quantity to what is left, or moving the section off Firm, still sends; a rep who wants more books
 --   it by revising after the first Send (Taha 2026-12-15).
 --   The rollover copy (_rollover_quote_to_season_replay_impl_20261015 from 20270424000000, pre md5
---   574248557abac82cdb88594f7030b21f, post 1dbbe2d7e2a73b95b09f2cd6b2a904c9) is re-emitted with one change, so
---   that save no longer moves the quantity at all: a partly drawn line's acres are kept to six decimals, not two, so
---   rate x acres gives back the quantity that is left (58.877 ac, not 58.88). The line keeps its rate and its mode.
+--   574248557abac82cdb88594f7030b21f, post b8b4e0f0ee7167ac096d364ec8128f77) is re-emitted with one change, so
+--   that save no longer moves the quantity at all: a partly drawn rate line's acres are the quantity that is left
+--   divided by the rate, to six decimals (58.877 ac, not 58.88). The line keeps its rate and its mode.
 --
 -- NOT CHANGED: create_quote_version, save_quote, duplicate_quote, create_quote_from_template, prices, a re-send of a
 --   quote that already has a version (its prices are locked), the rest of B7's Send check and its trigger.
@@ -308,8 +308,8 @@ $guard$;
 
 REVOKE ALL ON FUNCTION public._rollover_send_guard_20270417() FROM PUBLIC, anon, authenticated, service_role;
 
--- The rollover copy (20270424000000) with one change, marked KI-193: a partly drawn line's acres are kept to six
--- decimals, not two, so rate x acres gives back the quantity that is left. The line keeps its rate and its mode.
+-- The rollover copy (20270424000000) with one change, marked KI-193: a partly drawn rate line's acres are worked out
+-- from the quantity that is left, to six decimals, so a save gives that quantity back. It keeps its rate and its mode.
 CREATE OR REPLACE FUNCTION public._rollover_quote_to_season_replay_impl_20261015(p_quote_id uuid, p_new_season integer, p_performed_by uuid, p_idempotency_key text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -333,6 +333,7 @@ DECLARE
   v_item_tun numeric;
   v_new_tun numeric;
   v_new_acres numeric;
+  v_per_acre numeric;
   v_year_shift integer;
   v_carry boolean;
   v_turned_off text;
@@ -545,9 +546,17 @@ BEGIN
           IF v_new_tun = v_item_tun THEN
             v_new_acres := v_item.acres;
           ELSIF v_item.acres IS NOT NULL AND v_item_tun > 0 THEN
-            -- KI-193 (Sol HIGH): six decimals, so rate x acres gives back exactly the quantity that is left (588.77 gal at
-            -- 10 gal/ac is 58.877 ac; 58.88 made the next save 588.80) and the line stays a rate line.
-            v_new_acres := ROUND(v_item.acres * v_new_tun / v_item_tun, 6);
+            -- KI-193 (Sol HIGH): the acres that give back exactly the quantity that is left at this rate, by save_quote's
+            -- own sum, to six decimals (588.77 gal at 10 gal/ac is 58.877 ac; 58.88 made the next save 588.80). Scaling
+            -- the old acres is not enough: the old quantity was rounded, and the next save could lose 0.01. The line
+            -- stays a rate line. A line with a typed quantity keeps it on a save, so its acres are only scaled.
+            SELECT CASE WHEN COALESCE(v_item.calc_mode, 'rate_acres') = 'rate_acres' AND v_item.acres > 0 THEN
+                     v_item.actual_rate * COALESCE((SELECT max(u.factor_oz) FROM unit_conversions u WHERE lower(u.unit) = lower(v_item.rate_unit)), 1)
+                     / NULLIF(COALESCE((SELECT max(u.factor_oz) FROM unit_conversions u
+                                         WHERE lower(u.unit) = lower(COALESCE(p.inventory_unit, p.unit_size, 'Ea'))), 1), 0) END
+              INTO v_per_acre FROM products p WHERE p.id = v_item.product_id;
+            v_new_acres := ROUND(CASE WHEN v_per_acre > 0 THEN v_new_tun / v_per_acre
+                                      ELSE v_item.acres * v_new_tun / v_item_tun END, 6);
           ELSE
             v_new_acres := v_item.acres;
           END IF;
@@ -707,7 +716,7 @@ BEGIN
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
                   WHERE p.oid = to_regprocedure('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)')
-                    AND md5(replace(p.prosrc, chr(13), '')) = '1dbbe2d7e2a73b95b09f2cd6b2a904c9'
+                    AND md5(replace(p.prosrc, chr(13), '')) = 'b8b4e0f0ee7167ac096d364ec8128f77'
                     AND p.proowner = 'postgres'::regrole AND p.prosecdef
                     AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
                     AND ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
