@@ -1,4 +1,4 @@
-## 2026-12-16 — Quoting release: small items left from Sol rounds 6 to 8 (#4123)
+## 2026-12-16 — Quoting release: small items left from Sol rounds 6 to 10 (#4123)
 
 **Severity:** MED–LOW. **Area:** Quotes / bookings (`_booking_line_remaining`, `_job_chemical_unit_convertible`, `pdfLineRate`). **Status:** OPEN.
 **Owner:** Taha. **Tracked:** #4123.
@@ -20,3 +20,7 @@
 - **MED: a quote that was cancelled as a draft counts as sent in the migration's check.** It can only stop the apply, never change a quote.
 - **LOW: the schedule confirm says the quantity entered by hand is billed.** A job finished on fewer acres bills less.
 - **LOW: the Expires box on an already sent quote can show the next season-end date** while the header and PDF show the stored one.
+- **LOW: with a rate but no acres anywhere, Schedule job asks first and then refuses.** Safe, one click too many.
+- **MED: after a rep without the Job Schedule page schedules a job and stays on the booking, the next save can be refused as out of date.** Scheduling moves the booking's version on; a reload clears it.
+- **MED: scheduling a job at the moment `20270427160300` is applied can make one of the two stop and roll back** (opposite lock order). Apply it while nobody is scheduling; a stopped apply changes nothing and is run again.
+- **LOW: two live sweep fingerprints** (the actor check and the cost call chain of the scheduling function) **need a re-read after the apply** (`scripts/db-invariant-sweeps/allowlist.json`).
