@@ -29,6 +29,8 @@ interface CustomerSearchPickerProps<T extends CustomerSearchResult = CustomerSea
   ariaLabel?: string;
   /** See RecordSearchPicker: an emptied box left by blur keeps the customer; the X still clears. */
   keepLabelOnEmptyBlur?: boolean;
+  /** Clicking into the box lists the first records A-Z before anything is typed. */
+  browseOnFocus?: boolean;
   id?: string;
   disabled?: boolean;
   className?: string;
@@ -55,6 +57,7 @@ export default function CustomerSearchPicker<T extends CustomerSearchResult = Cu
   placeholder = 'Search customers...',
   ariaLabel = 'Search customers',
   keepLabelOnEmptyBlur,
+  browseOnFocus,
   id,
   disabled,
   className,
@@ -82,6 +85,7 @@ export default function CustomerSearchPicker<T extends CustomerSearchResult = Cu
       placeholder={placeholder}
       ariaLabel={ariaLabel}
       keepLabelOnEmptyBlur={keepLabelOnEmptyBlur}
+      browseOnFocus={browseOnFocus}
       id={id}
       disabled={disabled}
       className={className}

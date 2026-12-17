@@ -584,6 +584,29 @@ describe('recalcItem', () => {
     expect(unitsForAcres(10, { actual_rate: 32, rate_unit: 'fl oz' }, makeProduct({ inventory_unit: 'Gallon' }), conversions)).toBe(2.5);
   });
 
+  it('$/acre follows the rate and the total follows the quantity sold: 100 acres at 7 fl oz, 7.5 gal (Mason, 2026-12-16)', () => {
+    const product = makeProduct({ tier1_price: 120, current_cost: 60, inventory_unit: 'Gallon' });
+    const line = { acres: 100, actual_rate: 7, rate_unit: 'fl oz' };
+    const typed = recalcItem(makeItem({ ...line, calc_mode: 'units_direct' as CalcMode, total_units_needed: 7.5 }), product, 1, conversions);
+    const figured = recalcItem(makeItem({ ...line, calc_mode: 'rate_acres' as CalcMode }), product, 1, conversions);
+    // $120 x 7/128 = $6.56 either way; $120 x 7.5 = $900.00, or x 5.47 = $656.40.
+    expect([typed.price_per_acre, typed.total_units_needed, typed.total_price]).toEqual([6.56, 7.5, 900]);
+    expect([figured.price_per_acre, figured.total_units_needed, figured.total_price]).toEqual([6.56, 5.47, 656.4]);
+  });
+
+  it('a quantity saved in a unit that is no longer the stock unit is never refigured (Sol round 6)', () => {
+    const qt: UnitConversion = { id: 'qt-r6', unit: 'qt', factor_oz: 32, unit_type: 'liquid', notes: null };
+    const gallons = makeProduct({ inventory_unit: 'Gallon' });
+    const rate = { actual_rate: 1, rate_unit: 'qt' };
+    // 10 quarts cover 10 acres at a quart each; read as gallons they would say 40.
+    expect(acresForUnits(10, { ...rate, unit_size: 'qt' }, gallons, [...conversions, qt])).toBeNull();
+    expect(unitsForAcres(10, { ...rate, unit_size: 'qt' }, gallons, [...conversions, qt])).toBeNull();
+    // The same unit however it is written, or no saved unit yet, still figures.
+    for (const unit_size of [' gallon ', null, undefined]) {
+      expect(acresForUnits(10, { ...rate, unit_size }, gallons, [...conversions, qt])).toBe(40);
+    }
+  });
+
   it('units_direct: the same unknown unit on both sides is blank unless the line counts seed or each (Sol)', () => {
     const item = makeItem({ calc_mode: 'units_direct' as CalcMode, total_units_needed: 10, acres: 1, actual_rate: 2, rate_unit: 'Bushel' });
     const liquid = makeProduct({ tier1_price: 20, current_cost: 10, inventory_unit: 'Bushel', product_form: 'liquid' });

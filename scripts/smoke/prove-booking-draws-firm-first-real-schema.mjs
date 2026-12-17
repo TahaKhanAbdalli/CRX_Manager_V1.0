@@ -10,9 +10,10 @@ process.env.UNDO_PATHS_CONTAINER = `crx-dff-${process.pid}-${Date.now().toString
 const { buildContainer, removeContainer, seedUsers, scalar, psql, claims, USERS, NAME, docker, ROOT, applyAsOneMessage } =
   await import('./undo-paths/harness.mjs');
 
-const CANDIDATE = '20270429060000_booking_draws_firm_first.sql';
+// Hotfix 2026-12-16: on this branch the change ships inside the quoting release, so the proof runs that one file.
+const CANDIDATE = '20270427160300_quoting_release.sql';
 const CANDIDATE_PATH = path.join(ROOT, 'supabase', 'migrations', CANDIDATE);
-const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'booking-draws-firm-first-reverse.sql');
+const REVERSE = path.join(ROOT, 'scripts', 'smoke', 'quoting-release-reverse.sql');
 const SIG = 'public._booking_line_remaining(uuid)';
 const OLD_MD5 = 'ca21a846e2d802d78b69251b700ddc61';
 const NEW_MD5 = '1e79a6f8ca90199ca4b675fc98636c71';
@@ -137,9 +138,9 @@ function planned(tag, eligible, blank, priceUnit = null, prod = product) {
       VALUES ('${q}', 'QJ-${RUN}-${tag}', '${farm}', '${REP}', '${REP}', 'draft', true, '{"splits":[]}', CURRENT_DATE+60);
     INSERT INTO public.quote_sections (id,quote_id,section_name,sort_order,confidence,needed_by_date) VALUES
       ('${a}','${q}','J',0,NULL,'2027-06-01'),('${b}','${q}','F',1,'firm','2027-06-01');
-    INSERT INTO public.quote_items (quote_id,section_id,product_id,sort_order,price_per_unit,current_cost,total_units_needed,unit_size,calc_mode)
-      VALUES ${blank ? `('${q}','${a}','${prod}',0,10.00,3.00,${blank},'${unit}','units_direct')` : ''}
-      ${eligible ? `${blank ? ',' : ''} ('${q}','${b}','${prod}',0,12.00,3.00,${eligible},'${unit}','units_direct')` : ''};
+    INSERT INTO public.quote_items (quote_id,section_id,product_id,sort_order,price_per_unit,price_override,current_cost,total_units_needed,unit_size,calc_mode)
+      VALUES ${blank ? `('${q}','${a}','${prod}',0,10.00,10.00,3.00,${blank},'${unit}','units_direct')` : ''}
+      ${eligible ? `${blank ? ',' : ''} ('${q}','${b}','${prod}',0,12.00,NULL,3.00,${eligible},'${unit}','units_direct')` : ''};
     ${priceUnit ? `UPDATE public.quote_items SET price_unit='${priceUnit}' WHERE section_id='${a}';` : ''}
     COMMIT;`);
   must(rpc(REP, `public.create_quote_version('${q}', '${REP}', 'presented', '${key('send')}', (SELECT row_version FROM public.quotes WHERE id='${q}'))`), 'send planned');
@@ -521,22 +522,77 @@ try {
   const text = readFileSync(CANDIDATE_PATH, 'utf8');
   const auto = applyText('auto.sql', text, { single: false });
   assert.notEqual(auto.status, 0);
-  assert.match(auto.output, /apply this file as one transaction/);
+  assert.match(auto.output, /run as one transaction/);
   assert.equal(md5Now(), OLD_MD5);
+  // A sent quote with a line that has a rate or acres stops the apply, hand-typed or figured from the rate: the
+  // section's $/acre would print differently. A draft with both kinds passes, and its open tabs must reload.
+  for (const mode of ['units_direct', 'rate_acres']) {
+    for (const column of ['actual_rate', 'acres']) {
+      const setLine = (value, calcMode) => psql(`BEGIN; SET LOCAL session_replication_role = replica;
+        UPDATE public.quote_items SET ${column} = ${value}, calc_mode = '${calcMode}' WHERE quote_id = '${P1}'; COMMIT;`);
+      setLine('1', mode);
+      const sentLine = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
+      assert.notEqual(sentLine.status, 0, `${mode} ${column}`);
+      assert.match(`${sentLine.stdout}${sentLine.stderr}`, /QUOTING_RELEASE_SENT_QUOTE.*-P1/i);
+      assert.equal(md5Now(), OLD_MD5);
+      setLine('NULL', 'units_direct');
+    }
+  }
+  // Mason's own sent quote passes exactly as he left it; sent again, at another time, in another state or under another number it does not.
+  const own = randomUUID();
+  const SENT_AT = '2026-12-16 20:33:42.100102+00';
+  const addVersion = `INSERT INTO public.quote_versions (quote_id, version_number, sent_by, sent_at, snapshot_data)
+    SELECT '${own}', 1 + count(*), '${ADMIN}', '${SENT_AT}', '{}'::jsonb FROM public.quote_versions WHERE quote_id = '${own}';`;
+  const asReplica = (sql) => psql(`BEGIN; SET LOCAL session_replication_role = replica; ${sql} COMMIT;`);
+  asReplica(`INSERT INTO public.quotes (id, quote_number, customer_id, created_by, status, tier, commission_split, sent_at)
+      SELECT '${own}', 'Q-2026-0007', customer_id, created_by, 'revised', 1, '{"splits":[]}'::jsonb, '${SENT_AT}' FROM public.quotes WHERE id = '${P1}';
+    INSERT INTO public.quote_sections (id, quote_id, section_name, sort_order) VALUES ('${own}', '${own}', 'S', 0);
+    INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, calc_mode, total_units_needed, unit_size, price_per_unit,
+      current_cost, total_price, actual_rate, rate_unit, acres, price_per_acre)
+      VALUES ('${own}', '${own}', '${product}', 0, 'rate_acres', 0.02, 'Gal', 12, 3, 0.24, 3, 'fl oz', 1, 0.24); ${addVersion}`);
+  const setOwn = (set) => asReplica(`UPDATE public.quotes SET ${set} WHERE id = '${own}';`);
+  for (const [what, change, undo, number = 'Q-2026-0007'] of [
+    ['a second version', () => asReplica(addVersion), () => asReplica(`DELETE FROM public.quote_versions WHERE quote_id = '${own}' AND version_number = 2;`)],
+    ['no version', () => asReplica(`DELETE FROM public.quote_versions WHERE quote_id = '${own}';`), () => asReplica(addVersion)],
+    ['another send time', () => setOwn(`sent_at = '2026-12-16 20:33:42.100103+00'`), () => setOwn(`sent_at = '${SENT_AT}'`)],
+    ['no send time', () => setOwn('sent_at = NULL'), () => setOwn(`sent_at = '${SENT_AT}'`)],
+    ['sent', () => setOwn(`status = 'sent'`), () => setOwn(`status = 'revised'`)],
+    ['another number', () => setOwn(`quote_number = 'Q-2026-0008'`), () => setOwn(`quote_number = 'Q-2026-0007'`), 'Q-2026-0008'],
+  ]) {
+    change();
+    const refused = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
+    assert.notEqual(refused.status, 0, what);
+    assert.match(`${refused.stdout}${refused.stderr}`, new RegExp(`QUOTING_RELEASE_SENT_QUOTE.*: ${number}\\b`), what);
+    assert.equal(md5Now(), OLD_MD5);
+    undo();
+  }
+  const draft = randomUUID();
+  psql(`BEGIN; ${claims(ADMIN)} SET LOCAL session_replication_role = replica;
+    INSERT INTO public.quotes (id, quote_number, customer_id, created_by, status, tier, commission_split)
+      SELECT '${draft}', 'QDFF-${RUN}-draft', customer_id, created_by, 'draft', 1, '{"splits":[]}'::jsonb FROM public.quotes WHERE id = '${P1}';
+    INSERT INTO public.quote_sections (id, quote_id, section_name, sort_order) VALUES ('${draft}', '${draft}', 'D', 0);
+    INSERT INTO public.quote_items (quote_id, section_id, product_id, sort_order, calc_mode, total_units_needed, unit_size, price_per_unit,
+      current_cost, total_price, actual_rate, rate_unit, acres, price_per_acre) VALUES
+      ('${draft}', '${draft}', '${product}', 0, 'units_direct', 50, 'Gal', 12, 3, 600, 1, 'Gal', 40, 99),
+      ('${draft}', '${draft}', '${product2}', 1, 'rate_acres', 40, 'Gal', 15, 4, 600, 1, 'Gal', 40, 15); COMMIT;`);
+  const draftState = () => scalar(`SELECT q.row_version || '|' || string_agg(trim_scale(i.total_units_needed) || ':' || trim_scale(i.total_price) || ':' || trim_scale(i.price_per_acre), ',' ORDER BY i.sort_order)
+    FROM public.quotes q JOIN public.quote_items i ON i.quote_id = q.id WHERE q.id = '${draft}' GROUP BY q.row_version;`);
+  const [versionBefore, linesBefore] = draftState().split('|');
+  assert.equal(linesBefore, '50:600:99,40:600:15');
   const applied = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
   assert.equal(applied.status, 0, `${applied.stdout}\n${applied.stderr}`);
   assert.equal(md5Now(), NEW_MD5);
+  // Only the hand-typed line's $/acre moves; the draft's row version moves once, so an open tab cannot send the old figure.
+  assert.equal(draftState(), `${Number(versionBefore) + 1}|50:600:12,40:600:15`);
+  console.log('[dff] candidate: refused for a sent quote (hand-typed and rate lines); a draft passes, refigured, with its row version moved');
+  console.log('[dff] candidate: Q-2026-0007 passes as Mason left it; refused with a second or no version, another or no send time, sent, or another number');
   const again = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
   assert.notEqual(again.status, 0);
-  assert.match(`${again.stdout}${again.stderr}`, /BOOKING_DRAWS_FIRM_FIRST_PREFLIGHT/);
+  assert.match(`${again.stdout}${again.stderr}`, /QUOTING_RELEASE_PREFLIGHT/);
   assert.equal(scalar(`SELECT prosecdef || ':' || provolatile::text || ':' || array_to_string(proconfig, ';') FROM pg_proc WHERE oid = '${SIG}'::regprocedure;`),
     'false:s:search_path=public, pg_temp');
   assert.equal(scalar(`SELECT has_function_privilege('authenticated', '${SIG}', 'EXECUTE') || ':' || has_function_privilege('anon', '${SIG}', 'EXECUTE')
     || ':' || has_function_privilege('service_role', '${SIG}', 'EXECUTE');`), 'false:false:true');
-  const schedulePath = path.join(ROOT, 'supabase', 'migrations', '20270429070000_quote_job_schedule_checks.sql');
-  const guard = applyAsOneMessage(schedulePath, {allowFailure:true});
-  assert.equal(guard.status, 0, guard.stdout + guard.stderr);
-  assert.match(applyAsOneMessage(schedulePath, {allowFailure:true}).stderr, /SCHEDULE_PREFLIGHT/);
   // No re-sync at apply: every hold row (ids, creators, amounts) and every job draw is byte-identical.
   assert.equal(allHolds(), holdsBefore, 'the apply touches no hold');
   assert.equal(jobDraws(), jobsBefore, 'the apply touches no job draw');
@@ -581,6 +637,9 @@ try {
   const smoke = applyText('purchasing.sql', readFileSync(path.join(ROOT, 'scripts', 'smoke', 'smoke-just-quoting-demand.sql'), 'utf8'));
   assert.notEqual(smoke.status, 0);
   assert.match(smoke.output, /SMOKE_PASS_ROLLBACK: price-only passes excluded/);
+  const finite = applyText('finite-rate.sql', readFileSync(path.join(ROOT, 'scripts', 'smoke', 'smoke-quote-per-acre-finite-rate.sql'), 'utf8'));
+  assert.notEqual(finite.status, 0);
+  assert.match(finite.output, /SMOKE_PASS_ROLLBACK/);
   allocationChecks();
   jobChecks();
 
@@ -612,7 +671,7 @@ try {
   assert.equal(jobDraws(), beforeReverse, 'ROLLBACK job_product_draws byte-identical');
   const reverseAgain = applyText('reverse-again.sql', readFileSync(REVERSE, 'utf8'));
   assert.notEqual(reverseAgain.status, 0);
-  assert.match(reverseAgain.output, /BOOKING_DRAWS_FIRM_FIRST_REVERSE: _booking_line_remaining is not the 20270429060000 body/);
+  assert.match(reverseAgain.output, /QUOTING_RELEASE_REVERSE: .*_booking_line_remaining/);
   console.log("[dff] ROLLBACK: old body back (md5 ca21a846), holds back to today's order on the next touch; a second rollback refused");
   console.log('BOOKING_DRAWS_FIRM_FIRST_PROOF_PASS');
 } finally {

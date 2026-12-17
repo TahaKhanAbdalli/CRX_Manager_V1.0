@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Search, X } from 'lucide-react';
 import { Sentry } from '../../lib/sentry';
 import { useToast } from './Toast';
@@ -48,6 +49,8 @@ export interface RecordSearchPickerProps<T extends { id: string }> {
   clearLabel?: string;
   /** Leaving an emptied box puts the label back instead of clearing; the X still clears. Off by default. */
   keepLabelOnEmptyBlur?: boolean;
+  /** Clicking into the box lists the first records (A-Z) before anything is typed. Off by default. */
+  browseOnFocus?: boolean;
   id?: string;
   disabled?: boolean;
   className?: string;
@@ -82,6 +85,7 @@ export default function RecordSearchPicker<T extends { id: string }>({
   ariaLabel,
   clearLabel,
   keepLabelOnEmptyBlur = false,
+  browseOnFocus = false,
   id,
   disabled = false,
   className = '',
@@ -114,7 +118,7 @@ export default function RecordSearchPicker<T extends { id: string }>({
 
   const runSearch = useCallback(async (q: string, key: string) => {
     const requestId = ++requestRef.current;
-    if (q.length < MIN_QUERY_LENGTH) {
+    if (q.length < MIN_QUERY_LENGTH && !browseOnFocus) {
       setResults([]);
       setSearching(false);
       setSearchFailed(false);
@@ -151,18 +155,21 @@ export default function RecordSearchPicker<T extends { id: string }>({
     } finally {
       if (requestId === requestRef.current) setSearching(false);
     }
-  }, [toast, noun, sentryContext, searchRef]);
+  }, [toast, noun, sentryContext, searchRef, browseOnFocus]);
 
   // Only search while the text differs from the selected record's name.
   const term = isOpen && !disabled && query !== selectedLabel ? query.trim() : '';
   useLayoutEffect(() => {
+    // A browsing box searches on open (term is '' both open and closed); a closed one needs no list.
+    // Closing forgets the last list, so a reopen never offers rows read before the close.
+    if (browseOnFocus && !isOpen) { setSearchedFor(''); return; }
     const t = setTimeout(() => runSearch(term, searchKey), 200);
     return () => {
       clearTimeout(t);
       // Invalidate the old reply as soon as the input changes, before the next debounce ends.
       requestRef.current += 1;
     };
-  }, [term, searchKey, retryCount, runSearch]);
+  }, [term, searchKey, retryCount, runSearch, browseOnFocus, isOpen]);
 
   const select = (record: T) => {
     requestRef.current += 1;
@@ -211,12 +218,46 @@ export default function RecordSearchPicker<T extends { id: string }>({
     setIsOpen(false);
   };
 
-  const showList = isOpen && !disabled && term.length >= MIN_QUERY_LENGTH;
+  const showList = isOpen && !disabled && (browseOnFocus || term.length >= MIN_QUERY_LENGTH);
   // The box is open but there is nothing to search yet (empty or one character).
   const showHint = isOpen && !disabled && !showList && query !== selectedLabel;
   // Results count only for the conditions and text now in effect; earlier results are never shown or pickable.
   const resultsCurrent = !searching && `${searchKey}\u0000${term}` === searchedFor;
   const options = resultsCurrent && !searchFailed ? results : [];
+
+  // The list floats on the page (a portal), so a dialog's or table's scroll box never cuts it off.
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [listStyle, setListStyle] = useState<CSSProperties>({});
+  const listShown = showList || showHint;
+  useLayoutEffect(() => {
+    if (!listShown) return;
+    const place = () => {
+      const r = boxRef.current?.getBoundingClientRect();
+      if (!r) return;
+      const below = window.innerHeight - r.bottom - 8;
+      const above = r.top - 8;
+      const up = below < 200 && above > below;
+      const width = Math.max(r.width, 280);
+      setListStyle({
+        position: 'fixed',
+        left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)),
+        width,
+        maxHeight: Math.min(288, Math.max(up ? above : below, 120)),
+        ...(up ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }),
+      });
+    };
+    place();
+    window.addEventListener('scroll', place, true);
+    window.addEventListener('resize', place);
+    return () => {
+      window.removeEventListener('scroll', place, true);
+      window.removeEventListener('resize', place);
+    };
+  }, [listShown]);
+
+  // A browsing list marks no row until an arrow key moves to one, so Enter on a filled-in box never swaps
+  // the record for the first one listed. A typed search marks its first match.
+  useEffect(() => { setHighlightedIndex(term ? 0 : -1); }, [term, isOpen]);
 
   // A shorter result list must not leave the highlight past its end.
   useEffect(() => {
@@ -244,7 +285,7 @@ export default function RecordSearchPicker<T extends { id: string }>({
 
   return (
     <div className={`relative ${className}`.trim()}>
-      <div className="relative">
+      <div ref={boxRef} className="relative">
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
         <input
           id={id}
@@ -257,7 +298,7 @@ export default function RecordSearchPicker<T extends { id: string }>({
           aria-activedescendant={showList && options[highlightedIndex] ? `${listId}-option-${highlightedIndex}` : undefined}
           value={query}
           disabled={disabled}
-          onChange={(e) => { editedRef.current = true; setQuery(e.target.value); setIsOpen(true); setHighlightedIndex(0); }}
+          onChange={(e) => { editedRef.current = true; setQuery(e.target.value); setIsOpen(true); setHighlightedIndex(e.target.value.trim() && e.target.value !== selectedLabel ? 0 : -1); }}
           onFocus={(e) => { setIsOpen(true); e.currentTarget.select(); }}
           onBlur={handleBlur}
           onKeyDown={handleKeyDown}
@@ -277,13 +318,15 @@ export default function RecordSearchPicker<T extends { id: string }>({
           </button>
         )}
       </div>
-      {showHint && (
-        <div role="status" aria-live="polite" className="absolute z-30 w-full min-w-[280px] mt-1 bg-white border border-gray-200 rounded-lg shadow-lg px-3 py-2 text-sm text-secondary">
+      {showHint && createPortal(
+        <div role="status" aria-live="polite" style={listStyle} className="z-[60] bg-white border border-gray-200 rounded-lg shadow-lg px-3 py-2 text-sm text-secondary">
           Type to search
-        </div>
+        </div>,
+        document.body,
       )}
-      {showList && (
-        <div className="absolute z-30 w-full min-w-[280px] mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-72 overflow-y-auto">
+      {showList && createPortal(
+        // Pressing the list (its scroll bar too) keeps focus in the box, so the list stays open.
+        <div style={listStyle} onMouseDown={(e) => e.preventDefault()} className="z-[60] bg-white border border-gray-200 rounded-lg shadow-lg overflow-y-auto">
           {/* Status messages sit outside the listbox, which holds only options. */}
           {!resultsCurrent ? (
             <div role="status" aria-live="polite" className="px-3 py-2 text-sm text-secondary">Searching...</div>
@@ -330,7 +373,8 @@ export default function RecordSearchPicker<T extends { id: string }>({
               )}
             </>
           )}
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

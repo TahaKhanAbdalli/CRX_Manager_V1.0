@@ -113,6 +113,25 @@ export function moveBlockedReason<T extends { _key: string }>(
   return null;
 }
 
+/** Why a product line cannot move inside its section, or null. moveSection() does the move: a line has the same key and place. */
+export function lineMoveBlockedReason(
+  lines: Array<{ _key: string }>,
+  key: string,
+  direction: 'up' | 'down',
+  liveJob: boolean,
+  sentQuote: boolean,
+): string | null {
+  const index = lines.findIndex((line) => line._key === key);
+  if (index < 0) return 'This product is not in the section.';
+  if (lines.length === 1) return 'This is the only product in the section.';
+  if (direction === 'up' && index === 0) return 'Already the first product.';
+  if (direction === 'down' && index === lines.length - 1) return 'Already the last product.';
+  if (liveJob) return 'A section with a scheduled job keeps its order.';
+  // Orders take a product from its lines in this order, so a move could change which sent price the next one uses.
+  if (sentQuote) return 'Products on a sent quote keep their order.';
+  return null;
+}
+
 /**
  * Swaps a section with its neighbour and swaps their two positions; every other section keeps its
  * own. A swap touching a shared position renumbers the quote 1..n (never sent, so no draws).
@@ -284,14 +303,16 @@ export function lineIsComplete(item: CalcItem, product: Product | undefined, con
   return known(stock) && known(rate);
 }
 
-export type PassPerAcre = { kind: 'per_acre'; dollars: number } | { kind: 'mixed' } | { kind: 'incomplete' } | null;
+export type PassPerAcre = { kind: 'per_acre'; dollars: number } | { kind: 'incomplete' } | null;
 
 /**
  * F2: a pass's selling price per acre: the sum of every line's exact price × rate, rounded once
  * (exactRatePerAcreSum). Never the total ÷ acres: a bought quantity (50 gal for 47.9 needed) or a
  * rounded billed quantity must not move it (Mason, 2026-12-14).
- * "mixed" for unequal acres; "incomplete" for common acres with a line `incomplete` flags (not countable,
- * or missing its tier price) or with no usable rate; nothing for blank acres or no lines. Never uses cost.
+ * Acres never matter: unequal or blank acres still get a figure (Mason, 2026-12-15: "always offer a
+ * price per acre ... strictly off the price per unit and entered rate"). "incomplete" for a line
+ * `incomplete` flags (not countable, or missing its tier price) or with no usable rate; nothing for no
+ * lines. Never uses cost.
  */
 export function passPerAcre<I extends CalcItem>(
   items: I[],
@@ -299,9 +320,8 @@ export function passPerAcre<I extends CalcItem>(
   productOf: (item: I) => Product | undefined,
   conversions: UnitConversion[],
 ): PassPerAcre {
-  const acres = passAcres(items);
-  if (acres?.kind !== 'common') return acres;
   const lines = productLines(items);
+  if (lines.length === 0) return null;
   if (lines.some(incomplete)) return { kind: 'incomplete' };
   const dollars = exactRatePerAcreSum(lines.map((item) => ({ item, product: productOf(item) })), conversions);
   return dollars == null ? { kind: 'incomplete' } : { kind: 'per_acre', dollars };

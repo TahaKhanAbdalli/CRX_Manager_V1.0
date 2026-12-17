@@ -38,6 +38,8 @@ interface ProductSearchPickerProps<T extends ProductSearchResult = ProductSearch
   onSelect: (product: T | null) => void | boolean;
   placeholder?: string;
   ariaLabel?: string;
+  /** Clicking into the box lists the first records A-Z before anything is typed. */
+  browseOnFocus?: boolean;
   id?: string;
   disabled?: boolean;
   className?: string;
@@ -54,6 +56,7 @@ export default function ProductSearchPicker<T extends ProductSearchResult = Prod
   onSelect,
   placeholder = 'Search products...',
   ariaLabel = 'Search products',
+  browseOnFocus,
   id,
   disabled,
   className,
@@ -84,6 +87,7 @@ export default function ProductSearchPicker<T extends ProductSearchResult = Prod
       sentryContext="product_search_picker"
       placeholder={placeholder}
       ariaLabel={ariaLabel}
+      browseOnFocus={browseOnFocus}
       id={id}
       disabled={disabled}
       className={className}

@@ -22,6 +22,9 @@ vi.mock('../lib/db', async (importOriginal) => ({
   supabase: { from: mocks.from, rpc: mocks.rpc },
 }));
 
+// These tests render the page without a data router; CropPrograms.test.tsx covers the unsaved-changes prompt.
+vi.mock('../hooks/useUnsavedChanges', () => ({ useUnsavedChanges: () => ({ state: 'unblocked' }) }));
+
 const cropProgram = {
   id: 'fixture-program',
   name: 'Invented Corn Program',
@@ -161,7 +164,29 @@ describe('role audit controls', () => {
     fireEvent.click(save);
     expect(update).toHaveBeenCalledTimes(1);
     finishAudit();
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Program Name' })).toBeNull());
+  });
+
+  // Mason's QA, 2026-12-17: the rate box wiped a typed 0, so 0.09 typed one key at a time was saved as 9.
+  it('saves a rate under 0.1 as it was typed, one key at a time', async () => {
+    const result = { data: { id: 'setting', updated_at: '2026-01-01T00:00:00.000Z', setting_value: JSON.stringify([cropProgram]) }, error: null };
+    const update = vi.fn((_row: { setting_value: string }) => ({ eq: () => ({ eq: () => ({ select: async () => ({ data: [{ id: 'setting' }], error: null }) }) }) }));
+    mocks.from.mockReturnValue({
+      update,
+      select: () => ({ eq: () => ({ maybeSingle: async () => result }), order: async () => ({ data: [], error: null }) }),
+    });
+    render(<CropPrograms />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const rate = screen.getByRole<HTMLInputElement>('spinbutton', { name: /^Rate for item 1/ });
+    fireEvent.change(rate, { target: { value: '' } });
+    // Each key lands on what the box shows; a browser reports "0." as 0.
+    fireEvent.change(rate, { target: { value: `${rate.value}0` } });
+    fireEvent.change(rate, { target: { value: `${rate.value}.0` } });
+    fireEvent.change(rate, { target: { value: `${rate.value}9` } });
+    expect(rate.value).toBe('0.09');
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(update.mock.calls[0][0].setting_value)[0].items[0].rate).toBe(0.09);
   });
 
   it('refuses to save over a list another admin changed, and keeps the editor open', async () => {
@@ -175,7 +200,7 @@ describe('role audit controls', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('changed by someone else')));
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Program Name' })).toBeInTheDocument();
     expect(mocks.logActivity).not.toHaveBeenCalled();
   });
 
