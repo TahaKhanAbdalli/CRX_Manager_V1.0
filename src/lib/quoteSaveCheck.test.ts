@@ -120,11 +120,16 @@ describe('typedQuantityNotes', () => {
     expect(of({ acres: null })).toEqual(['"Alpha" has 40 Gal entered by hand; rate × the job\'s 100 acres needs 100 Gal.']);
     expect(of({ acres: 40, total_units_needed: 100 })).toEqual([]);
   });
-  it('says nothing when they match to the cent, or there is no rate or acres to compare', () => {
+  it('asks when the rate was cleared but the job has acres: the typed quantity is all the job has (Sol HIGH, 2026-12-17)', () => {
+    const asked = ['"Alpha" has 100 Gal entered by hand and no rate, so it can\'t be checked against the job\'s 100 acres.'];
+    expect(notes({ actual_rate: null })).toEqual(asked);
+    expect(notes({ actual_rate: 0, rate_unit: null })).toEqual(asked);
+  });
+  it('says nothing when they match to the cent, or the job has no acres to compare with', () => {
     expect(notes({ total_units_needed: 40 })).toEqual([]);
     expect(notes({ total_units_needed: 33.33, actual_rate: 1 / 3 })).toEqual([]);
-    expect(notes({ actual_rate: null })).toEqual([]);
     expect(notes({ acres: null })).toEqual([]);
+    expect(notes({ acres: null, actual_rate: null })).toEqual([]);
     expect(notes({ calc_mode: 'rate_acres' })).toEqual([]);
   });
   it('never passes a line it cannot compare: an unknown rate unit, an old quantity unit, or no product', () => {
