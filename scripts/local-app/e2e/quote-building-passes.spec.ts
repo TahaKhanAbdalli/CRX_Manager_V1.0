@@ -138,12 +138,16 @@ async function duplicate(page: Page, name: string) {
   await (await sectionMenu(page, name)).getByRole('menuitem', { name: /Duplicate section/ }).click();
 }
 
-async function markPresented(page: Page) {
+async function markPresented(page: Page, handPrices = false) {
   await page.getByRole('button', { name: 'Preview & send', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Preview and send' });
   await dialog.getByRole('button', { name: 'Mark as presented', exact: true }).click();
+  if (handPrices) await keepHandPrices(page);
   await expect(dialog).toBeHidden();
 }
+
+/** A never-sent quote whose price was set by hand asks before it goes out (#4115). */
+const keepHandPrices = (page: Page) => page.getByRole('button', { name: 'Keep prices and mark as presented', exact: true }).click();
 
 async function revise(page: Page, id: string) {
   await page.getByRole('button', { name: 'Revise quote', exact: true }).click();
@@ -358,6 +362,7 @@ test('#3503, #3546 and #3577: order four, then schedule ten against the same pro
   await page.getByRole('button', { name: 'Mark as presented', exact: true }).click();
   const reminder = page.getByRole('alertdialog', { name: /just quoting/ });
   await reminder.getByRole('button', { name: 'Mark as presented' }).click();
+  await keepHandPrices(page);
   await page.getByRole('button', { name: 'Revise quote', exact: true }).click();
   await reminder.getByRole('button', { name: 'Revise', exact: true }).click();
   await expect(saveChanges(page)).toBeDisabled();
@@ -579,7 +584,8 @@ test('Move up and Move down on a product save its new place and change nothing e
   };
   const first = await lineMenu(1);
   await expect(first.getByRole('menuitem', { name: /Move up/ })).toHaveAttribute('aria-disabled', 'true');
-  await shot(page, 'line-move-menu');
+  // Not shot(): a full-page screenshot resizes the window, which closes the menu.
+  await test.info().attach('line-move-menu', { body: await page.screenshot(), contentType: 'image/png' });
   await first.getByRole('menuitem', { name: /Move down/ }).click();
   await (await lineMenu(3)).getByRole('menuitem', { name: /Move up/ }).click();
   await expectValues(page.getByRole('spinbutton', { name: 'Quantity' }), ['3', '4', '2']);
@@ -624,7 +630,7 @@ test('case 13: on a sent quote, removing an unsaved copy keeps tied passes in pl
     COMMIT;`);
   await page.reload();
   await expectValues(names(page), [early.name, late.name]);
-  await markPresented(page);
+  await markPresented(page, true);
   await revise(page, id);
   // The price a fresh 10-unit order (a draw that names no line) bills first: draw_down_quote takes
   // undrawn lines in (pass position, line position, line id) order (20261029110000_booking_over_draw.sql).
@@ -791,8 +797,9 @@ test('case 9: each pass shows its selling $/acre while building, mixed acres, an
   await first.getByLabel('Acres', { exact: true }).nth(1).fill('90');
   // Mixed acres no longer hide the figure (Mason, 2026-12-15).
   await expect(first.getByText('Mixed acres')).toHaveCount(0);
+  // Nor do blank acres (Mason, 2026-12-15): the figure is price x rate, whatever the acres.
   await first.getByLabel('Acres', { exact: true }).nth(1).fill('');
-  await expect(first.getByText(/per acre for this section|Mixed acres/)).toHaveCount(0);
+  await expect(first.getByText('$2,469.12 per acre for this section')).toHaveCount(1);
   await page.getByRole('button', { name: 'More actions' }).click();
   await page.getByRole('menuitem', { name: /Customer view/ }).click();
   await expect(page.getByText(/^Customer view: cost/)).toBeVisible();
