@@ -71,6 +71,27 @@ export function planMigrations({ files, highWater, ledgerNames, oneShots, allowO
   return { steps, outOfOrder };
 }
 
+// Two pinned files that staging records and never runs (release v0.5.0). The quoting work staging already had went
+// live early as 20270427160300; 20270427160600 takes it back off on live, so the v0.5.0 originals run there unchanged.
+// Staging ran those originals: the first file would refuse and the second would remove work staging needs. Only these
+// exact bytes, only on staging, and only once the last original is in its ledger. A staging restored from live lacks
+// that row; there the handover refuses to commit on its own, so that database needs the release's --batch apply first.
+export const STAGING_ALREADY_HAS = {
+  after: '20270429130000_release_apply_review_fixes_7',
+  files: {
+    '20270427160300_quoting_release': 'dae1e2444e16780289d8a7bf0bf12b7889253cb783ac91195d625db7059975d6',
+    '20270427160600_v050_quoting_handover': 'fd5747b6de8a9ed03b810929f9dbc964ad83a90ca1b85039751a9ca7327ed654',
+  },
+};
+const isPinnedForStaging = (stem, sha) => Object.hasOwn(STAGING_ALREADY_HAS.files, stem) && STAGING_ALREADY_HAS.files[stem] === sha;
+export function stagingRecordOnly({ ref, ledgerNames, files }) {
+  if (ref !== STAGING_REF || !ledgerNames.has(STAGING_ALREADY_HAS.after)) return [];
+  const listed = Object.keys(STAGING_ALREADY_HAS.files).filter((stem) => files.has(stem) && !ledgerNames.has(stem));
+  const edited = listed.filter((stem) => !isPinnedForStaging(stem, files.get(stem)));
+  if (edited.length) throw new Error(`STOPPED before applying anything: ${edited.join(', ')} is not the file pinned in STAGING_ALREADY_HAS, so staging can neither run nor record it`);
+  return listed;
+}
+
 // A dollar-quote tag that can't occur in the file, so the ledger stores the text unchanged.
 export function dollarTag(text) {
   for (;;) {
@@ -210,7 +231,7 @@ export function fileProblems(stem, buf, { forRun = true } = {}) {
 // newer than everything already on the base branch (the target applies all of those). onMain: files that
 // are already on main, byte for byte (a back-merge into staging); those may be older, since main's own
 // check passed them and staging applies them out of order on purpose.
-export function stampProblems({ added, base, head, changed = [], onMain = [], mainFiles = [], intoStaging = false }) {
+export function stampProblems({ added, base, head, changed = [], onMain = [], mainFiles = [], intoStaging = false, sha = () => null }) {
   const stamp = (f) => f.slice(0, 14);
   const baseMax = base.filter((f) => NAME.test(f.replace(/\.sql$/, ''))).map(stamp).sort().at(-1) ?? '';
   // Into staging, also newer than main's newest: a hotfix can reach main (and live) before the back-merge, and a
@@ -220,8 +241,10 @@ export function stampProblems({ added, base, head, changed = [], onMain = [], ma
   for (const f of added) {
     if (!NAME.test(f.replace(/\.sql$/, '')) || !realStamp(stamp(f))) { problems.push(`${f}: name must be <14-digit stamp with a real date and time>_<lower_snake>.sql`); continue; }
     if (head.filter((h) => stamp(h) === stamp(f)).length > 1) problems.push(`${f}: shares its stamp with another migration`);
+    // A pinned file staging only records keeps its place: on live it must run before the originals above it.
+    const recorded = intoStaging && isPinnedForStaging(f.replace(/\.sql$/, ''), sha(f));
     // Into staging the merge captain restamps right before merging (ship.md 4b), so authors do not chase it.
-    if (stamp(f) <= baseMax && !onMain.includes(f)) problems.push(`${f}: stamp is not newer than ${baseMax}, the newest migration already on the base branch (${intoStaging ? 'leave this red; the merge captain re-stamps at merge (ship.md 4b)' : 'npm run next-migration-stamp'})`);
+    if (stamp(f) <= baseMax && !onMain.includes(f) && !recorded) problems.push(`${f}: stamp is not newer than ${baseMax}, the newest migration already on the base branch (${intoStaging ? 'leave this red; the merge captain re-stamps at merge (ship.md 4b)' : 'npm run next-migration-stamp'})`);
     else if (mainMax && stamp(f) <= mainMax && !onMain.includes(f)) problems.push(`${f}: stamp is not newer than ${mainMax}, the newest migration on main (a hotfix went live first; npm run next-migration-stamp)`);
   }
   return problems;
@@ -524,6 +547,7 @@ function apply({ dbUrl, expectedRef, repo, backfill, allowOutOfOrder, renameRest
   // name (its file is gone) is skipped here and renamed below.
   const edited = [...stored].filter(([n, h]) => h && postBaseline(n) && sha256(fileBytes(n)) !== h).map(([n]) => n);
   if (edited.length) throw new Error(`STOPPED: these applied migrations no longer match the ledger (edited after they ran): ${edited.join(', ')}`);
+  for (const stem of stagingRecordOnly({ ref: expectedRef, ledgerNames, files: postFiles })) oneShots.add(stem);
   const { steps, outOfOrder } = planMigrations({ files, highWater, ledgerNames, oneShots, allowOutOfOrder });
   if (outOfOrder.length && !allowOutOfOrder) {
     throw new Error(`STOPPED: these files are older than the newest migration already applied, so they would run out of order: ${outOfOrder.join(', ')}. Restamp them (npm run next-migration-stamp).`);
@@ -581,7 +605,7 @@ function apply({ dbUrl, expectedRef, repo, backfill, allowOutOfOrder, renameRest
     }
     const after = query(dbUrl, `SELECT encode(sha256(convert_to(statements[1], 'UTF8')), 'hex') FROM supabase_migrations.schema_migrations WHERE name = '${stem}'`);
     if (after.length !== 1 || after[0] !== sha) throw new Error(`HASH MISMATCH for ${stem}: ledger ${after.join(',') || 'missing'}, file ${sha}`);
-    console.log(`${run ? 'applied' : 'recorded (one-shot, not run)'} ${stem}  sha256 ${sha.slice(0, 12)} ok`);
+    console.log(`${run ? 'applied' : 'recorded (not run)'} ${stem}  sha256 ${sha.slice(0, 12)} ok`);
     execFileSync('sleep', ['1']); // versions are the apply second; keep them unique
   }
   if (steps.length) psql(dbUrl, ['-c', "NOTIFY pgrst, 'reload schema';"]);
@@ -684,6 +708,7 @@ const commands = {
       head: names(git('ls-tree', '--name-only', 'HEAD:supabase/migrations')),
       mainFiles: mainRef ? names(git('ls-tree', '--name-only', `${mainRef}:supabase/migrations`)) : [],
       intoStaging: Boolean(mainRef),
+      sha: (f) => sha256(readFileSync(path.join('supabase/migrations', f))),
     });
     problems.push(...moved.problems);
     // The baseline high-water and the one-shot list decide what runs: they move only on purpose.
