@@ -119,7 +119,13 @@ BEGIN
   v_tier := COALESCE(NEW.snapshot_data->'quote'->>'tier', '1');
 
   -- The lines being frozen, as the version records them, in document order.
-  SELECT q.product_name, q.section_name, COALESCE(q.line_problem, CASE WHEN q.stale THEN
+  SELECT q.product_name, q.section_name, COALESCE(q.line_problem, CASE
+         WHEN q.typed_price IS DISTINCT FROM q.price AND q.typed_price IS NOT NULL THEN
+           format('is at $%s, not the $%s typed on the line. Save the quote, check it, then send it',
+             to_char(q.price, 'FM999999990.00'), to_char(q.typed_price, 'FM999999990.00'))
+         WHEN q.stale AND q.tier_price IS NULL THEN
+           'has no price for this quote''s tier. Type a price on the line, or set the product''s prices first (give it a $0 price if you give it away)'
+         WHEN q.stale THEN
            format('is at $%s, not today''s tier %s price of $%s. Save the quote to take today''s prices, check them, then send it',
              to_char(q.price, 'FM999999990.00'), v_tier, to_char(q.tier_price, 'FM999999990.00')) END) AS problem
     INTO v_bad
@@ -140,25 +146,28 @@ BEGIN
                  THEN 'has a rate but no acres'
                WHEN COALESCE((i->>'acres')::numeric, 0) > 0 AND COALESCE((i->>'actual_rate')::numeric, 0) <= 0
                  THEN 'has acres but no rate'
+               WHEN COALESCE((i->>'total_units_needed')::numeric, 0) <= 0
+                 THEN 'has no quantity. Save the quote, check its rate, acres and unit, then send it'
              END AS line_problem,
-             (i->>'price_override') IS NULL AND (i->>'price_per_unit')::numeric IS DISTINCT FROM t.price
+             -- A missing catalog price is not a $0 one (20261105190000, QUOTE_PRICE_MISSING, refuses it at save too).
+             (i->>'price_override') IS NULL AND (t.price IS NULL OR (i->>'price_per_unit')::numeric IS DISTINCT FROM t.price)
                -- save_quote keeps the stored price of a line whose section has a live job, on a draft too (Mason,
                -- 2026-11-18); the same live job (not deleted, not cancelled) exempts it here.
                AND NOT EXISTS (SELECT 1 FROM quote_items qi JOIN jobs j ON j.quote_section_id = qi.section_id
                                 WHERE qi.id = (i->>'quote_item_id')::uuid
                                   AND j.deleted_at IS NULL AND j.status <> 'cancelled') AS stale,
-             (i->>'price_per_unit')::numeric AS price, t.price AS tier_price,
+             (i->>'price_per_unit')::numeric AS price, (i->>'price_override')::numeric AS typed_price, t.price AS tier_price,
              (s->>'sort_order')::integer AS s_order, s_n, (i->>'sort_order')::integer AS i_order, i_n
         FROM jsonb_array_elements(COALESCE(NEW.snapshot_data->'sections', '[]'::jsonb)) WITH ORDINALITY AS sec(s, s_n)
         CROSS JOIN LATERAL jsonb_array_elements(COALESCE(s->'items', '[]'::jsonb)) WITH ORDINALITY AS it(i, i_n)
         LEFT JOIN products p ON p.id = (i->>'product_id')::uuid
         -- save_quote's price for a line with no manual price on a draft that was never sent.
         CROSS JOIN LATERAL (SELECT CASE v_tier
-            WHEN '1' THEN COALESCE(p.tier1_price, 0)
-            WHEN '2' THEN COALESCE(p.tier2_price, p.tier1_price, 0)
-            ELSE COALESCE(p.tier3_price, p.tier1_price, 0) END AS price) t
+            WHEN '1' THEN p.tier1_price
+            WHEN '2' THEN COALESCE(p.tier2_price, p.tier1_price)
+            ELSE COALESCE(p.tier3_price, p.tier1_price) END AS price) t
     ) q
-   WHERE q.line_problem IS NOT NULL OR q.stale
+   WHERE q.line_problem IS NOT NULL OR q.stale OR (q.typed_price IS NOT NULL AND q.typed_price IS DISTINCT FROM q.price)
    ORDER BY q.s_order, q.s_n, q.i_order, q.i_n
    LIMIT 1;
   IF FOUND THEN
@@ -693,7 +702,7 @@ BEGIN
                   AND tgfoid = to_regprocedure('public._quote_first_send_ready_20270427160400()')
                   AND (tgtype & 2) <> 0 AND (tgtype & 4) <> 0 AND (tgtype & 1) <> 0)  -- BEFORE, INSERT, ROW
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._quote_first_send_ready_20270427160400()')
-                  AND md5(replace(p.prosrc, chr(13), '')) = '4ae5f1dae2c9702c58937cd408c9fea9'
+                  AND md5(replace(p.prosrc, chr(13), '')) = 'b2843558cb670a973ec54f3cebd4bf58'
                   AND p.proowner = 'postgres'::regrole AND p.prosecdef
                   AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
                   AND ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END

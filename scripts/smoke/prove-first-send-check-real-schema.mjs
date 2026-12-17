@@ -289,6 +289,34 @@ function story(phase) {
   psql(`SET session_replication_role = replica; UPDATE public.quote_items SET total_units_needed = 0 WHERE quote_id = '${units}';`);
   out.noQty = `${lastLine(send(units))} | ${versions(units)}`;
   out.flags += ` ${rolloverFlag(units)} ${out.rolledAfterSend}`;
+  // Apply review 2026-12-17: a $0 line whose catalog price was cleared after the save is a missing price, not a free line
+  // (Save refuses it too); a product priced at $0 still goes out free.
+  const oneLine = (tag, price, more = {}) => {
+    const Z = product(`${phase} ${tag}`, price);
+    const q = newQuote(`${phase}-${tag}`, farm(`${phase}-${tag}`),
+      [{ product_id: Z, sort_order: 0, calc_mode: 'units_direct', total_units_needed: 3, unit_size: 'gal', price_per_unit: price, ...more }]);
+    return { Z, q };
+  };
+  const sent = ({ q }) => `${lastLine(send(q))} | ${versions(q)}`;
+  // Priced at $10, then at $0 in the catalog and on the line (a $0 save needs an admin's below-cost approval).
+  const free = (tag) => {
+    const line = oneLine(tag, 10);
+    setTier1(line.Z, 0);
+    psql(`SET session_replication_role = replica; UPDATE public.quote_items SET price_per_unit = 0, total_price = 0 WHERE quote_id = '${line.q}';`);
+    return line;
+  };
+  out.freeLine = sent(free('free'));
+  const cleared = free('cleared');
+  setTier1(cleared.Z, 'NULL');
+  out.clearedPrice = sent(cleared);
+  // Legacy rows Save would correct: a typed price that is not the one that would go out, and a rate line with no quantity.
+  const typed = oneLine('typed', 10, { price_per_unit: 15, price_override: 15 });
+  psql(`SET session_replication_role = replica; UPDATE public.quote_items SET price_per_unit = 9 WHERE quote_id = '${typed.q}';`);
+  out.typedPrice = sent(typed);
+  const empty = must(template('empty', 'oz'), 'template empty').quote_id;
+  must(save(empty, (l) => ({ ...l, acres: 40 })), 'empty save');
+  psql(`SET session_replication_role = replica; UPDATE public.quote_items SET total_units_needed = 0 WHERE quote_id = '${empty}';`);
+  out.emptyRate = sent({ q: empty });
   const valid = must(template('valid', 'oz'), 'template valid').quote_id;
   must(save(valid, (l) => ({ ...l, acres: 40 })), 'valid save');
   out.valid = `${lastLine(send(valid))} | ${versions(valid)}`;
@@ -311,6 +339,10 @@ function assertFixed(after) {
   assert.match(after.unknownUnit, /QUOTE_FIRST_SEND_NOT_READY: .* has an unknown rate unit; pick a unit from the list\. Nothing was sent\. \| 0$/);
   assert.match(after.noQty, /QUOTE_FIRST_SEND_NOT_READY: .* has no units needed set\. Nothing was sent\. \| 0$/);
   assert.equal(after.valid, 'sent | 1', 'a valid template draft sends');
+  assert.equal(after.freeLine, 'sent | 1', 'a product priced at $0 goes out free');
+  assert.match(after.clearedPrice, /QUOTE_FIRST_SEND_NOT_READY: ".*cleared" in "S1" has no price for this quote's tier\. .* \| 0$/);
+  assert.match(after.typedPrice, /QUOTE_FIRST_SEND_NOT_READY: ".*typed" in "S1" is at \$9\.00, not the \$15\.00 typed on the line\. .* \| 0$/);
+  assert.match(after.emptyRate, /QUOTE_FIRST_SEND_NOT_READY: .* has no quantity\. .* \| 0$/);
   assert.equal(after.flags, 't f f f', 'quote_is_rollover_draft: a rollover draft yes; a template draft, a plain draft and a sent rollover no (D1)');
   assert.match(after.b7First, /QUOTE_FIRST_SEND_NOT_READY: .* is at \$10\.00, not today's tier 1 price of \$11\.00\. Save the quote/,
     'Sol HIGH: the unsaved rolled-over draft is refused for its old price');
@@ -339,6 +371,8 @@ function assertBug(before) {
   assert.notEqual(before.version, 'today+manual', 'the bug: the sent version keeps the old $10');
   assert.notEqual(before.order, 'today+manual', 'the bug: the converted order keeps the old $10');
   assert.equal(before.noAcres, 'sent | 1', 'the bug: a rate with no acres is frozen');
+  assert.deepEqual([before.freeLine, before.clearedPrice, before.typedPrice, before.emptyRate], Array(4).fill('sent | 1'),
+    'the bug: a missing price, another price than the typed one and an empty rate line are frozen');
   assert.equal(before.noUnit, 'sent | 1');
   assert.equal(before.unknownUnit, 'sent | 1');
   assert.equal(before.noQty, 'sent | 1');

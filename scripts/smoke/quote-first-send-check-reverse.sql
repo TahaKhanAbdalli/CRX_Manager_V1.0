@@ -23,7 +23,7 @@ BEGIN
                   AND tgname = 'a_quote_first_send_ready_20270427160400' AND tgenabled = 'O' AND tgtype = 7
                   AND tgfoid = to_regprocedure('public._quote_first_send_ready_20270427160400()'))
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._quote_first_send_ready_20270427160400()')
-                  AND md5(replace(p.prosrc, chr(13), '')) = '4ae5f1dae2c9702c58937cd408c9fea9')
+                  AND md5(replace(p.prosrc, chr(13), '')) = 'b2843558cb670a973ec54f3cebd4bf58')
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.quote_is_rollover_draft(uuid)')
                   AND md5(replace(p.prosrc, chr(13), '')) = 'eaeb2a66e7ebd36a483d0756f2ee26f1')
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._rollover_send_guard_20270417()')
