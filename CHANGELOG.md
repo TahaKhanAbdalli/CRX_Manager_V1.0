@@ -2,9 +2,10 @@
 
 Releases of CRX Manager, newest first.
 
-## v0.5.0 (2026-12-17)
+## v0.5.0 (2026-12-18)
 
 #### 🐛 Bug Fixes
+* no second Sol review on the release, and no false alarm on a truncate search (#4136)
 * bump vite 8.3.5 -> 8.3.7 so the npm audit gate passes (GHSA-p4f5-76q4-ffq7) (#4126)
 * v0.5.0 apply review 7: receipt/payment feed admin+Office only, jobs start scheduled, owner-only jobs writes (#4103)
 * 120000 prepay-inserter check allows Supabase platform roles (release v0.5.0) (#4082)
