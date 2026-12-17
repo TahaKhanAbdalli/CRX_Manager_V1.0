@@ -206,9 +206,15 @@ export function stripFunctionBodiesOnly(sql) {
 // blankLiterals: also blank the inside of every plain and E'' string literal
 // (the quotes stay), for checks that read only code. Dollar quotes stay
 // verbatim: a DO body is code.
-export function stripCommentsQuoteAware(sql, { intoDollarBodies = false, blankLiterals = false } = {}) {
+// blankMatchPatterns: used by destructiveMigrationCheck alone. Comments stay; the one plain '...' string right after
+// ~, ~*, !~ or !~* is blanked, at top level and in a DO body, and only when the next thing ends that expression
+// (so a concatenated, continued or cast pattern stays visible). The result of a match is a boolean: never run.
+const MATCH_OP_RE = /(?:^|[^!@#%^&|`?+\-*/<>=~])!?~\*?\s*$/;
+const MATCH_END_RE = /^\s*(?:[);,]|(?:and|or|then)\b)/i;
+export function stripCommentsQuoteAware(sql, { intoDollarBodies = false, blankLiterals = false, blankMatchPatterns = false } = {}) {
   const src = String(sql || "");
   let out = "";
+  let code = ""; // the code since the last string, quoted name or dollar quote: comments left out
   let i = 0;
   const n = src.length;
   while (i < n) {
@@ -224,7 +230,9 @@ export function stripCommentsQuoteAware(sql, { intoDollarBodies = false, blankLi
         if (src[j] === "'") { j++; closed = true; break; }
         j++;
       }
-      out += blankLiterals
+      const pattern = blankMatchPatterns && closed && !escapeString && MATCH_OP_RE.test(code) && MATCH_END_RE.test(src.slice(j, j + 200));
+      code = "'";
+      out += blankLiterals || pattern
         ? src.slice(i, open) + " ".repeat(j - open - (closed ? 1 : 0)) + (closed ? "'" : "")
         : src.slice(i, j);
       i = j; continue;
@@ -232,6 +240,7 @@ export function stripCommentsQuoteAware(sql, { intoDollarBodies = false, blankLi
     if (ch === '"') {
       let j = i + 1;
       while (j < n && src[j] !== '"') j++;
+      code = '"';
       out += src.slice(i, j + 1); i = j + 1; continue;
     }
     if (ch === "$" && !IDENT_CHAR_RE.test(src[i - 1] || "")) {
@@ -244,8 +253,10 @@ export function stripCommentsQuoteAware(sql, { intoDollarBodies = false, blankLi
         // block), tokenized quote-aware from the body's own start — used by the
         // access classifier, whose prose false positives would otherwise park
         // every migration with a self-checking DO block. Default: verbatim.
-        out += intoDollarBodies && close !== -1
-          ? open + stripCommentsQuoteAware(src.slice(i + open.length, close), { intoDollarBodies }) + open
+        const matchBody = blankMatchPatterns && /\bdo\s+(?:language\s+\w+\s+)?$/i.test(code);
+        code = "$";
+        out += (intoDollarBodies || matchBody) && close !== -1
+          ? open + stripCommentsQuoteAware(src.slice(i + open.length, close), { intoDollarBodies, blankMatchPatterns: matchBody }) + open
           : src.slice(i, end);
         i = end; continue;
       }
@@ -253,7 +264,7 @@ export function stripCommentsQuoteAware(sql, { intoDollarBodies = false, blankLi
     if (ch === "-" && src[i + 1] === "-") {
       let j = i + 2;
       while (j < n && src[j] !== "\n" && src[j] !== "\r") j++;
-      out += " "; i = j; continue;
+      out += blankMatchPatterns ? src.slice(i, j) : " "; i = j; continue;
     }
     if (ch === "/" && src[i + 1] === "*") {
       let depth = 1, j = i + 2;
@@ -262,8 +273,9 @@ export function stripCommentsQuoteAware(sql, { intoDollarBodies = false, blankLi
         if (src[j] === "*" && src[j + 1] === "/") { depth--; j += 2; continue; }
         j++;
       }
-      out += " "; i = j; continue;
+      out += blankMatchPatterns ? src.slice(i, j) : " "; i = j; continue;
     }
+    if (blankMatchPatterns) code = (code + ch).slice(-80);
     out += ch; i++;
   }
   return out;
@@ -1697,7 +1709,9 @@ export function destructiveMigrationCheck(sql) {
   if (/\balter\s+table\b[^;]*\bdrop\s+(?!constraint\b|not\s+null\b|default\b|identity\b|expression\b)/i.test(t)) {
     return { destructive: true, reason: "ALTER TABLE ... DROP [COLUMN]" };
   }
-  if (/\btruncate\b/i.test(withoutPrivilegeNames(withoutTriggerEvents(t)))) return { destructive: true, reason: "TRUNCATE" };
+  // With backslash escapes switched on for plain strings the walk above cannot tell where one ends: blank nothing.
+  const noPatterns = /standard_conforming_strings/i.test(t) ? t : stripCommentsQuoteAware(t, { blankMatchPatterns: true });
+  if (/\btruncate\b/i.test(withoutPrivilegeNames(withoutTriggerEvents(noPatterns)))) return { destructive: true, reason: "TRUNCATE" };
   if (/\bdelete\s+from\b/i.test(t)) return { destructive: true, reason: "top-level DELETE FROM (any table)" };
   // MERGE can delete matched rows (WHEN MATCHED THEN DELETE) — and is rare
   // enough in a migration that ANY top-level MERGE deserves Mason's eyes
