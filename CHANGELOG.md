@@ -5,6 +5,7 @@ Releases of CRX Manager, newest first.
 ## v0.5.0 (2026-12-17)
 
 #### 🐛 Bug Fixes
+* bump vite 8.3.5 -> 8.3.7 so the npm audit gate passes (GHSA-p4f5-76q4-ffq7) (#4126)
 * v0.5.0 apply review 7: receipt/payment feed admin+Office only, jobs start scheduled, owner-only jobs writes (#4103)
 * 120000 prepay-inserter check allows Supabase platform roles (release v0.5.0) (#4082)
 * v0.5.0 apply review 5 fix-forward (batch jobs start only from field work, generic Record Anyway feed text) (#4072)
@@ -17,6 +18,7 @@ Releases of CRX Manager, newest first.
 * a quote expires at the end of its own season (#3850)
 
 #### 🧹 Refactors & Chore
+* staging records two pinned quoting files it already has (#4132)
 * exempt the one pinned never-applied correction of 20270429120000 (release v0.5.0) (#4081)
 * Impeccable design summary matches Style D, the rulebook and Looks generated (#3936)
 * log the four emoji icons left in Sol-list screens (#3909)
@@ -28,6 +30,7 @@ Releases of CRX Manager, newest first.
 * quote PR 6 #3799 merged into staging and checked there (#3820)
 
 #### 🧩 Other
+* MERGE COMMIT ONLY: chore(staging): back-merge main after d4b4c89e6 (replaces #4129) (#4133)
 * MERGE COMMIT ONLY: chore(staging): back-merge main after fa69f585c (resolves #4113 conflict) (#4114)
 * Restore Codex Cloud connectivity for staging branch reviews (#4035)
 * Feature PR migrations get the release's apply review before staging (--pre-staging) (#4005)
