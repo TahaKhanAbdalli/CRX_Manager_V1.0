@@ -18,7 +18,10 @@ concurrency:
   # Metadata edits must not cancel an in-flight code-proof run. Base edits are
   # still classified fail-closed below and receive complete proof.
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.action == 'edited' && 'edited' || 'code' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Edits queue instead of cancelling: a cancelled run still executes the
+  # always() required check, which then reports a false failure on the head.
+  # A newer edit only replaces an edit run that is still waiting to start.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' }}
 
 # CI only reads repository content and artifacts. It never needs a writable
 # GitHub token, and checkout must not retain one in the local Git config.
