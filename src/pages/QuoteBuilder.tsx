@@ -47,7 +47,7 @@ const tierChoiceKey = (quoteId: string | null | undefined, customerId: string, t
   `${quoteId ?? 'new'}:${customerId}:${tier}:${assignedTier}`;
 import CustomerSearchPicker, { CUSTOMER_SEARCH_SELECT, type CustomerSearchResult } from '../components/customers/CustomerSearchPicker';
 import FieldSearchPicker, { FIELD_SEARCH_SELECT, type FieldSearchResult } from '../components/fields/FieldSearchPicker';
-import { fetchAllRows, pageWithList } from '../lib/pagedRead';
+import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
 import { billableAcres } from '../lib/fieldGeometry';
 import Modal from '../components/ui/Modal';
 import ConfirmModal from '../components/ui/ConfirmModal';
@@ -65,6 +65,7 @@ import { sanitizeError, supabase, supabaseUntyped, assertRpcResult, checkMutatio
 import {
   convertQuoteToOrderWithRowVersion,
   createQuoteVersionWithRowVersion,
+  isMissingLifecycleSignature,
   restoreQuoteVersionWithRowVersion,
 } from '../lib/quoteLifecycleRpc';
 import { runCriticalAction } from '../lib/criticalAction';
@@ -377,6 +378,11 @@ function LineAcres({ item, onAcres, disabled }: { item: LocalItem; onAcres: (acr
 const plansOnZeroAcres = (items: LocalItem[]) =>
   items.some((i) => (i.actual_rate ?? 0) > 0) && !items.some((i) => (i.acres ?? 0) > 0);
 
+/** KI-193: the database names the line or rolled-over product a first send refused and what to do. */
+const isNamedSendRefusal = (err: unknown) =>
+  [RpcErrorCodes.QUOTE_FIRST_SEND_NOT_READY, RpcErrorCodes.ROLLOVER_SOURCE_CHANGED,
+    RpcErrorCodes.ROLLOVER_FIRM_NEEDS_DATE, RpcErrorCodes.ROLLOVER_SOURCE_NOT_SENT].some((code) => hasRpcCode(err, code));
+
 /** A section note's box, drawn where its text prints. Clear empties it and keeps it open; Remove
  *  closes it. An empty note saves as none either way. */
 // A hand-typed quantity stays until the rep refigures it from rate × acres, or refigures acres from it (Mason, 2026-12-14).
@@ -639,6 +645,26 @@ export default function QuoteBuilderPage() {
     if (!id) setScreen((n) => n + 1);
   }
   return <QuoteBuilder key={screen} />;
+}
+
+/**
+ * A quote's sections and lines, all of them: read past the server's 1,000-row cap, because a save replaces every
+ * stored line and would delete the ones a capped read left out (Sol HIGH, #4115).
+ */
+function readQuoteSectionsAndLines(quoteId: string) {
+  return Promise.all([
+    // Ties in sort_order fall back to id, the order save_quote reads as "above" for a live job's section.
+    fetchAllRows((from, to) => pageWithList(supabase.from('quote_sections').select('*', { count: 'exact' })
+      .eq('quote_id', quoteId).order('sort_order').order('id').range(from, to))),
+    fetchAllRows((from, to) => pageWithList(supabase
+      .from('quote_items')
+      .select(`${QUOTE_ITEM_COLUMNS}, product:products(${PRODUCT_COLUMNS}, product_family:product_families(name))`, { count: 'exact' })
+      .eq('quote_id', quoteId)
+      // Tied lines show in the order a draw takes them (save_quote: sort_order, then id).
+      .order('sort_order')
+      .order('id')
+      .range(from, to))),
+  ]);
 }
 
 function QuoteBuilder() {
@@ -1098,6 +1124,11 @@ function QuoteBuilder() {
   const acresCheckRef = useLatestRef(acresCheck);
   // Moving to another quote cancels an open check, so its answer can never save the quote left behind (Sol, #2445).
   useEffect(() => () => acresCheckRef.current?.answer(false), [id, acresCheckRef]);
+  // KI-193: before a never-sent draft's first send, the prices set by hand that differ from today's tier price
+  // (a duplicate copies them) are named for the rep to keep or check. Same shape as the acres check.
+  const [manualPriceCheck, setManualPriceCheck] = useState<{ lines: string[]; answer: (ok: boolean) => void } | null>(null);
+  const manualPriceCheckRef = useLatestRef(manualPriceCheck);
+  useEffect(() => () => manualPriceCheckRef.current?.answer(false), [id, manualPriceCheckRef]);
   const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
   const [statusActionLoading, setStatusActionLoading] = useState(false);
   // Close a booking we fulfilled by APPLYING product (job applications), as
@@ -1125,7 +1156,10 @@ function QuoteBuilder() {
   );
   const [reverting, setReverting] = useState(false);
   // #3 Stage A: email the quote PDF to the grower via the send-email Edge Function.
-  const [emailingGrower, setEmailingGrower] = useState(false);
+  // Retain every pending quote: opening another quote neither locks it nor forgets the first send.
+  const [emailingQuoteIds, setEmailingQuoteIds] = useState<ReadonlySet<string>>(new Set());
+  const emailingQuoteIdsRef = useRef(new Set<string>());
+  const emailingGrower = quoteId !== null && emailingQuoteIds.has(quoteId);
   const [lastQuoteEmailAt, setLastQuoteEmailAt] = useState<string | null>(null);
   const [customerView, setCustomerView] = useState(false);
   const [showPreviewModal, setShowPreviewModal] = useState(false);
@@ -1164,6 +1198,10 @@ function QuoteBuilder() {
   // closes only the opening and visit it was sent from (Sol r1-r4 MED).
   const rolloverOpeningRef = useRef(0);
   const [rolloverSeason, setRolloverSeason] = useState(() => computeSeason() + 1);
+  // #3409 Sol r5 MED: one rollover at a time per quote; a second click's late reply could close the wrong dialog.
+  // Retain every pending quote so A stays locked after starting a rollover on B.
+  const [rollingOverIds, setRollingOverIds] = useState<ReadonlySet<string>>(new Set());
+  const rollingOverRef = useRef(new Set<string>());
   const isPhone = useIsPhone();
   // The line table needs 1280 px (at 1024 with the sidebar open its number boxes cut values off); below that each line is a card.
   const lineCards = useIsBelowXl();
@@ -1379,7 +1417,9 @@ function QuoteBuilder() {
     () => JSON.stringify([customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned,
       // On a new quote any pick counts (even "No sales rep" over a blank default); on a saved one, picking the saved rep back is clean.
       quoteId ? (pick ? pickId : savedRepId) : (pick ? ['picked', pickId] : null)],
-    (key, value) => (key === 'rate_note' ? undefined : value)),
+    // A save writes "not reviewed" as false where it was unset: the same to the rep, so a save that changed
+    // nothing (the pre-send save, say) leaves the quote clean (KI-193 review).
+    (key, value) => (key === 'rate_note' || (key === 'confidence_reviewed' && value !== true) ? undefined : value)),
     [customerId, tier, chosenExpiryDate, headerNotes, footerNotes, sections, commissionSplit, isPlanned, pick, pickId, savedRepId, quoteId],
   );
   const cleanSnapshotRef = useRef('');
@@ -1535,6 +1575,7 @@ function QuoteBuilder() {
   useEffect(() => { setActivePlannedHolds([]); }, [quoteId]);
 
   const loadQuoteEmailStatus = useCallback(async (targetQuoteNumber: string) => {
+    const emailStatusLoad = quoteLoadSerialRef.current;
     // send-email records this quote reference as its attachment_name, not resource_id.
     const { data, error } = await supabase
       .from('email_log')
@@ -1544,6 +1585,7 @@ function QuoteBuilder() {
       .eq('status', 'sent')
       .order('created_at', { ascending: false })
       .limit(1);
+    if (quoteLoadSerialRef.current !== emailStatusLoad) return;
     if (error) {
       setLastQuoteEmailAt(null);
       return;
@@ -1738,11 +1780,13 @@ function QuoteBuilder() {
     expectedRowVersion: number | null,
     action: string,
   ): Promise<boolean> => {
+    const mutationLoad = quoteLoadSerialRef.current;
     const { data, error } = await supabase
       .from('quotes')
       .select('id, row_version')
       .eq('id', mutatedQuoteId)
       .maybeSingle();
+    if (routeQuoteIdRef.current !== mutatedQuoteId || quoteLoadSerialRef.current !== mutationLoad) return false;
     const nextRowVersion = readRowVersion((data as { row_version?: unknown } | null)?.row_version);
 
     if (!error
@@ -1839,17 +1883,7 @@ function QuoteBuilder() {
     }
 
     const initialRowVersion = readRowVersion((quoteRes.data as Quote & { row_version?: unknown }).row_version);
-    const [sectionsRes, itemsRes] = await Promise.all([
-      // Ties in sort_order fall back to id, the order save_quote reads as "above" for a live job's section.
-      supabase.from('quote_sections').select('*').eq('quote_id', quoteId).order('sort_order').order('id'),
-      supabase
-        .from('quote_items')
-        .select(`${QUOTE_ITEM_COLUMNS}, product:products(${PRODUCT_COLUMNS}, product_family:product_families(name))`)
-        .eq('quote_id', quoteId)
-        // Tied lines show in the order a draw takes them (save_quote: sort_order, then id).
-        .order('sort_order')
-        .order('id'),
-    ]);
+    const [sectionsRes, itemsRes] = await readQuoteSectionsAndLines(quoteId);
     if (mustNotInstall()) return false;
 
     // Build and validate the complete editable snapshot before changing any
@@ -3090,6 +3124,20 @@ function QuoteBuilder() {
     setAcresCheck(null);
     return ok;
   };
+  const confirmManualPrices = async (): Promise<boolean> => {
+    // Every price set by hand is listed, even one that matches the tier price on screen: that price was read when
+    // the quote opened and may be out of date, and the save keeps a manual price as it is (Luna, KI-193).
+    const lines = sections.flatMap((sec) => sec.items).flatMap((item) => {
+      const prod = item.product || products.find((p) => p.id === item.product_id);
+      if (!prod || item.price_override == null) return [];
+      return [`${prod.product_name}: ${formatUSD(item.price_override)} (tier ${tier} price ${isTierPriceMissing(prod, tier) ? 'not set' : formatUSD(getQuoteTierPrice(prod, tier))})`];
+    });
+    if (lines.length === 0) return true;
+    if (manualPriceCheckRef.current) return false;
+    const ok = await new Promise<boolean>((answer) => setManualPriceCheck({ lines, answer }));
+    setManualPriceCheck(null);
+    return ok;
+  };
   // A successful save marks the acres the rep checked, and only those (same line, same acres), as
   // checked: the highlight goes. A line added or changed meanwhile is still asked about (Luna, #2713).
   const acceptAutoAcres = (checked: Map<string, number | null>) => setSections((prev) => prev.map((sec) => ({
@@ -3136,7 +3184,8 @@ function QuoteBuilder() {
 
   // `auto` (PR 6): the auto-save. Same request and checks, but it never asks, jumps or toasts; a
   // refusal just returns null (the caller pauses auto-save). A committed save's reprice warning still shows.
-  const saveQuote = async (newStatus?: QuoteStatus, auto = false): Promise<string | null> => {
+  // beforeSend also checks that the saved quantities and totals match the screen before freezing a version.
+  const saveQuote = async (newStatus?: QuoteStatus, auto = false, { beforeSend = false }: { beforeSend?: boolean } = {}): Promise<string | null> => {
     // One save at a time on the one retry key and row version.
     if (!auto && id && autoSaveInFlightRef.current.has(id)) {
       toast('warning', AUTO_SAVE_BUSY);
@@ -3317,7 +3366,7 @@ function QuoteBuilder() {
     // A "use today's price" choice is sent until a save stores it, then the stored price holds.
     const wantsTodaysPrice = (item: LocalItem): boolean => item.use_todays_price === true
       && !savedLineIdsRef.current.get(item._key)?.todayApplied;
-    const sentLineProducts = new Map<string, { productId: string; price: number; todayChosen: boolean }>();
+    const sentLineProducts = new Map<string, { productId: string; price: number; todayChosen: boolean; units: number | null; total: number | null }>();
     let repricedLines = 0;
     switchedLineKeysRef.current.clear();
 
@@ -3342,6 +3391,8 @@ function QuoteBuilder() {
             productId: item.product_id,
             price: item.price_per_unit,
             todayChosen: item.use_todays_price === true,
+            units: item.total_units_needed ?? null,
+            total: item.total_price ?? null,
           });
           return {
             id: savedLineIdFor(item),
@@ -3661,6 +3712,34 @@ function QuoteBuilder() {
       // loaded, so the lines and totals shown are not the saved ones. The save stands, but no
       // chained action (Mark Presented, email, convert) may continue from it: they get no id, and
       // later attempts wait for a reload, so the customer never gets a price they were not shown.
+      // A line the screen shows as loaded (a rollover's copied quantity, say) can be stored differently: the save
+      // works the quantity out again from rate x acres. Before a send, read the stored lines back and stop on any
+      // difference, so the grower never gets a quantity or total the version and order do not hold. Every line sent
+      // must come back, compared as the exact decimal it is (1.004 is not 1.00), never as a rounded float.
+      if (beforeSend && repricedLines === 0 && quoteIdAtSend) {
+        const lineKeys = new Map([...savedLineIdsRef.current].map(([key, line]) => [line.id, key]));
+        const { data: storedLines, error: storedErr } = lineKeys.size === 0 ? { data: [], error: null }
+          // Chunked and paged: a big quote has more ids than one URL holds and more lines than the server's row cap.
+          : await fetchAllRowsForIds([...lineKeys.keys()], (idChunk, from, to) => pageWithList(supabase.from('quote_items')
+            .select('id, total_units_needed::text, total_price::text', { count: 'exact' }).in('id', idChunk).order('id').range(from, to)));
+        if (editingSessionChanged()) return null;
+        // The decimal as written, trailing zeros dropped ('588.770' and 588.77 match; blank reads as 0).
+        const decimal = (v: unknown) => String(v ?? 0).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+        const restated = storedErr || !Array.isArray(storedLines) || lineKeys.size !== sentLineProducts.size
+          || storedLines.length !== lineKeys.size
+          ? Math.max(sentLineProducts.size, 1)
+          : (storedLines as Array<{ id: string; total_units_needed: unknown; total_price: unknown }>).filter((row) => {
+              const sent = sentLineProducts.get(lineKeys.get(row.id) ?? '');
+              return !sent || decimal(row.total_units_needed) !== decimal(sent.units) || decimal(row.total_price) !== decimal(sent.total);
+            }).length;
+        if (restated > 0) {
+          quoteVersionRecoveryRequiredRef.current = true;
+          staleSaveConflictScopeRef.current = NON_SAVE_RECOVERY;
+          setStaleSaveOpen(true);
+          toast('warning', `The quote was saved, but ${restated === 1 ? 'one line was' : `${restated} lines were`} stored with a different quantity or total than this page shows. Reload the quote to see the saved lines before sending it.`);
+          return null;
+        }
+      }
       if (repricedLines > 0) {
         const repricedCount = repricedLines === 1 ? 'one line was' : `${repricedLines} lines were`;
         // A create has no saved page to reload yet (the route is still /quotes/new), so the
@@ -3849,8 +3928,18 @@ function QuoteBuilder() {
 
   // Seasonal rollover handler
   const handleRollover = async () => {
-    if (!quoteId || !profile) return;
+    if (!quoteId || !profile || rollingOverRef.current.has(quoteId)) return;
     if (saveFirstReason) { setShowRolloverModal(false); toast('warning', saveFirstReason); return; }
+    rollingOverRef.current.add(quoteId);
+    setRollingOverIds(new Set(rollingOverRef.current));
+    try {
+      await rollOver(quoteId, profile.id);
+    } finally {
+      rollingOverRef.current.delete(quoteId);
+      setRollingOverIds(new Set(rollingOverRef.current));
+    }
+  };
+  const rollOver = async (quoteId: string, performedBy: string) => {
     // One key per source quote until confirmed: this RPC checks only the key, so a changed season after a lost
     // reply must replay the rollover it already made rather than create a second quote.
     const rollScope = quoteId;
@@ -3859,7 +3948,7 @@ function QuoteBuilder() {
     const { data, error } = await supabase.rpc('rollover_quote_to_season', {
       p_quote_id: quoteId,
       p_new_season: rolloverSeason,
-      p_performed_by: profile.id,
+      p_performed_by: performedBy,
       p_idempotency_key: rolloverIdem.getKeyFor(rollScope),
     });
     if (error) {
@@ -4212,6 +4301,8 @@ function QuoteBuilder() {
 
   const handlePreviewQuote = async () => {
     if (pdfWaitsForStaff()) return;
+    // Like Download PDF: an edited saved quote is saved before it is previewed. A new quote keeps the preview's Save.
+    if (quoteId && isDirty) { toast('warning', 'You have unsaved changes. Save the quote before previewing it.'); return; }
     await runCriticalAction({
       action: async () => {
         const columns = customColumns || getTemplateColumns(selectedTemplateId);
@@ -4246,8 +4337,44 @@ function QuoteBuilder() {
     if (pdfWaitsForStaff()) return;
     if (!selectedCustomer?.email) { toast('error', 'This customer has no email address on file.'); return; }
     if (!profile) { toast('error', 'You must be signed in to send a quote.'); return; }
-    setEmailingGrower(true);
+    // Mark as presented runs its own save and freeze on this quote: one send at a time (KI-193 review).
+    if (markingPresented) return;
+    const emailingFor = quoteId;
+    if (emailingQuoteIdsRef.current.has(emailingFor)) return;
+    // This quote's version key, so a send confirmed after the rep opened another quote still retires it.
+    const retireVersionKey = resetCreateVersionIdempotencyKey;
+    emailingQuoteIdsRef.current.add(emailingFor);
+    setEmailingQuoteIds(new Set(emailingQuoteIdsRef.current));
+    const emailLoad = quoteLoadSerialRef.current;
+    const emailStillShown = () => routeQuoteIdRef.current === emailingFor && quoteLoadSerialRef.current === emailLoad;
+    // Before dispatch, leaving the saved snapshot cancels this send; an already-dispatched email still settles.
+    const emailMayContinue = () => {
+      if (emailStillShown()) return true;
+      toast('warning', `Quote ${quoteNumber} was NOT emailed. Reopen it and send again.`);
+      return false;
+    };
     try {
+      // KI-193: a draft never sent is saved first, as Mark presented does, so it goes out at today's tier price and
+      // passes Save's line checks. A save that priced a line differently from the screen stops here and asks for a
+      // reload, so the grower never gets a price the rep was not shown. Prices set by hand are named first.
+      if (!priceLocked) {
+        if (!(await confirmManualPrices()) || !emailMayContinue()) return;
+        // D1 (Taha 2026-12-11): a rolled-over draft is sent as it was rolled over. Its save would work the copied
+        // quantities out again from rounded acres and slip past B7's Send check; it was priced at today's tier when
+        // made, and the database's first-send check still checks it. Duplicates and template drafts are saved.
+        const { data: rolledData, error: rolledErr } = await supabaseUntyped.rpc('quote_is_rollover_draft', { p_quote_id: quoteId });
+        if (!emailMayContinue()) return;
+        // A missing helper (rolled back, or this screen live before its migration) keeps the old Email: no pre-send
+        // save, so a rolled-over draft is never saved here (its quantities worked out again) for want of the answer.
+        const noHelper = isMissingLifecycleSignature(rolledErr, 'quote_is_rollover_draft');
+        if (rolledErr && !noHelper) throw rolledErr;
+        if (!noHelper && assertRpcResult<boolean>(rolledData, 'quote_is_rollover_draft') !== true) {
+          if (!(await saveQuote(status, false, { beforeSend: true })) || !emailMayContinue()) return;
+          // The save moved the quote to a new row version, so a freeze attempt held from an earlier failed send names
+          // an old one: start a fresh attempt (Sol, KI-193). A freeze that did commit would have made this save fail.
+          resetCreateVersionAttempt();
+        }
+      }
       // #2 (Codex P1): FREEZE the current saved Quote before every email so the
       // grower's PDF always has a confirmed, reproducible version record. This
       // includes re-emailing an already-sent Quote after a tab remount; an
@@ -4264,6 +4391,7 @@ function QuoteBuilder() {
         p_idempotency_key: freezeAttempt.key,
         p_expected_row_version: freezeAttempt.expectedRowVersion,
       });
+      if (!emailMayContinue()) return;
       if (freezeErr) throw freezeErr;
       const freezeResult = freezeVer;
       setStatus('sent');
@@ -4274,6 +4402,7 @@ function QuoteBuilder() {
         previousRowVersion === null ? null : readRowVersion(freezeResult.row_version),
         'sent',
       );
+      if (!emailMayContinue()) return;
       fetchVersions();
       // The snapshot/status change committed, but a missing or jumped token
       // means the local lines may no longer match that frozen snapshot. Never
@@ -4294,6 +4423,7 @@ function QuoteBuilder() {
         .select('expires_at')
         .eq('id', quoteId)
         .maybeSingle();
+      if (!emailMayContinue()) return;
       const sentExpiry = (sentQuote as { expires_at?: string | null } | null)?.expires_at;
       if (expiryErr || !sentExpiry) {
         if (expiryErr) Sentry.captureException(expiryErr, { tags: { source: 'read', action: 'email_quote_expiry' } });
@@ -4307,8 +4437,9 @@ function QuoteBuilder() {
         expires_at: parseLocalDate(sentExpiry).toISOString(),
       });
       const doc = await generateQuotePdf(pdfData, customColumns || getTemplateColumns(selectedTemplateId));
+      if (!emailMayContinue()) return;
       const base64 = pdfToBase64(doc);
-      const idemKey = emailQuoteIdem.getKey();
+      const idemKey = emailQuoteIdem.getKeyFor(emailingFor);
       const result = await sendEmail({
         to: selectedCustomer.email,
         subject: `Quote ${quoteNumber} from Crop Rx Solutions`,
@@ -4325,17 +4456,18 @@ function QuoteBuilder() {
         idempotency_key: idemKey,
         attachments: [{ filename: `Quote-${quoteNumber}.pdf`, content: base64 }],
       });
-      emailQuoteIdem.resetKey();
+      emailQuoteIdem.resetKeyFor(emailingFor);
       // Codex round-8 P2: reset the version idem key only now that the whole send
       // succeeded — a failure before this point keeps the key so a retry replays the
       // same create_quote_version (returns 'duplicate') instead of snapshotting again.
-      resetCreateVersionAttempt();
+      if (emailStillShown()) resetCreateVersionAttempt();
+      else retireVersionKey();
       if (result.deduplicated) {
         toast('info', 'This quote was already emailed (duplicate send skipped).');
       } else {
         toast('success', `Quote emailed to ${selectedCustomer.email}`);
       }
-      await loadQuoteEmailStatus(quoteNumber);
+      if (emailStillShown()) await loadQuoteEmailStatus(quoteNumber);
       await logActivity({
         event: 'quote_emailed',
         description: `Quote ${quoteNumber} emailed to ${selectedCustomer.email}`,
@@ -4346,6 +4478,7 @@ function QuoteBuilder() {
       });
     } catch (err) {
       Sentry.captureException(err instanceof Error ? err : new Error(String(err)), { tags: { source: 'critical_action', action: 'email_quote_to_grower' } });
+      if (!emailStillShown()) return;
       if (hasRpcCode(err, RpcErrorCodes.QUOTE_STALE_WRITE)
         || hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_PAYLOAD_CONFLICT)) {
         resetCreateVersionAfterReloadRef.current = true;
@@ -4357,7 +4490,8 @@ function QuoteBuilder() {
         toast('error', sanitizeError(err));
       }
     } finally {
-      setEmailingGrower(false);
+      emailingQuoteIdsRef.current.delete(emailingFor);
+      setEmailingQuoteIds(new Set(emailingQuoteIdsRef.current));
     }
   };
 
@@ -4367,9 +4501,13 @@ function QuoteBuilder() {
       return false;
     }
     if (!profile) return false;
+    if (!priceLocked && !(await confirmManualPrices())) return false;
     // Save current state first
-    const savedId = await saveQuote(status === 'draft' ? 'draft' : status);
+    const savedId = await saveQuote(status === 'draft' ? 'draft' : status, false, { beforeSend: true });
     if (!savedId) return false;
+    // The save moved the quote to a new row version: an attempt held from an earlier refused press names an old one
+    // (same as the email path; Claude review, 15 Dec).
+    resetCreateVersionAttempt();
     try {
       // Create version snapshot via RPC
       const previousRowVersion = quoteRowVersionRef.current;
@@ -4423,7 +4561,7 @@ function QuoteBuilder() {
         setStaleSaveOpen(true);
         toast('error', 'The quote changed before it could be marked presented. Reload and review it before trying again.');
       } else {
-        toast('error', 'Failed to mark as presented');
+        toast('error', isNamedSendRefusal(err) ? sanitizeError(err) : 'Failed to mark as presented');
       }
       return false;
     }
@@ -4486,8 +4624,10 @@ function QuoteBuilder() {
 
   const fetchVersions = useCallback(async () => {
     if (!quoteId) return;
+    const versionsLoad = quoteLoadSerialRef.current;
     // Cost keys arrive NULL for non-admins (get_quote_versions).
     const { data, error } = await supabase.rpc('get_quote_versions', { p_quote_id: quoteId });
+    if (routeQuoteIdRef.current !== quoteId || quoteLoadSerialRef.current !== versionsLoad) return;
     if (error) {
       Sentry.captureException(error, { tags: { source: 'read', action: 'load_quote_versions' } });
       return;
@@ -5406,7 +5546,7 @@ function QuoteBuilder() {
     && (!isEditing || canEdit) && !saveDraftDisabled && !saving && !converting);
 
   // An edit made during a save, mark-presented, order action or template draft would miss what was written.
-  const formLocked = saving || converting || drawing || markingPresented || bookingAsOrder || creatingFromTemplate;
+  const formLocked = saving || converting || drawing || markingPresented || emailingGrower || bookingAsOrder || creatingFromTemplate;
   const readOnly = isEditing && !canEdit;
   const editLocked = formLocked || readOnly;
   // Scroll to a save problem and put the cursor in its box, once the form is unlocked again.
@@ -5656,7 +5796,7 @@ function QuoteBuilder() {
       disabled: !!saveFirstReason, disabledReason: saveFirstReason ?? undefined }] : []),
     ...(isEditing && !!quoteId && currentStatus === 'draft' && !draftEditLocked && !isDirty ? [{
       id: 'book', label: 'Book and draw all', icon: <ShoppingCart className="w-4 h-4" />,
-      onAction: () => setConfirmBookAsOrderOpen(true), disabled: bookingAsOrder,
+      onAction: () => setConfirmBookAsOrderOpen(true), disabled: bookingAsOrder || emailingGrower,
     }] : []),
     ...(canRevert ? [{
       id: 'revert', label: revertLabel, icon: <Undo2 className="w-4 h-4" />,
@@ -7686,7 +7826,7 @@ function QuoteBuilder() {
               icon={<Send className="w-4 h-4" />}
               onClick={() => withLevelReminder('Email', () => { void handleEmailToGrower(); })}
               loading={emailingGrower}
-              disabled={emailBlockedReason !== null}
+              disabled={emailBlockedReason !== null || markingPresented}
               aria-describedby={emailBlockedReason ? 'quote-email-blocked-reason' : undefined}
               className="h-11 w-full"
             >
@@ -7836,7 +7976,7 @@ function QuoteBuilder() {
             <Button variant="secondary" onClick={() => setShowRolloverModal(false)} className="min-h-11 w-full sm:w-auto">
               Cancel
             </Button>
-            <Button onClick={handleRollover} className="min-h-11 w-full sm:w-auto">
+            <Button onClick={handleRollover} disabled={quoteId !== null && rollingOverIds.has(quoteId)} className="min-h-11 w-full sm:w-auto">
               Roll over
             </Button>
           </div>
@@ -7852,9 +7992,11 @@ function QuoteBuilder() {
               A finished booking starts as Just quoting with no need dates.
             </p>
             <div>
-              <label className="block text-sm font-medium mb-1">Target season</label>
+              <label htmlFor="rollover-season" className="block text-sm font-medium mb-1">Target season</label>
               <input
+                id="rollover-season"
                 type="number"
+                disabled={quoteId !== null && rollingOverIds.has(quoteId)}
                 value={rolloverSeason}
                 onChange={(e) => setRolloverSeason(parseInt(e.target.value))}
                 className="w-32 px-3 py-2 text-sm border border-gray-200 rounded-lg"
@@ -8002,6 +8144,18 @@ function QuoteBuilder() {
         title="Check the auto-filled acres"
         message={`${acresCheck?.lines.length === 1 ? '1 line has' : `${acresCheck?.lines.length ?? 0} lines have`} acres filled in automatically (highlighted in yellow): ${acresCheck?.lines.join('; ') ?? ''}. They can set the quantity, the price and the treated acres. Are they right?`}
         confirmLabel="Yes, they're right"
+        cancelLabel="Let me check"
+        variant="warning"
+        icon={AlertTriangle}
+      />
+
+      <ConfirmModal
+        open={manualPriceCheck !== null}
+        onClose={() => manualPriceCheck?.answer(false)}
+        onConfirm={() => manualPriceCheck?.answer(true)}
+        title="Check the prices set by hand"
+        message={`${manualPriceCheck?.lines.length === 1 ? '1 line keeps' : `${manualPriceCheck?.lines.length ?? 0} lines keep`} a price set by hand, shown beside the tier price on screen: ${manualPriceCheck?.lines.join('; ') ?? ''}. A duplicated quote copies them. Keep them for this send?`}
+        confirmLabel="Keep them and send"
         cancelLabel="Let me check"
         variant="warning"
         icon={AlertTriangle}

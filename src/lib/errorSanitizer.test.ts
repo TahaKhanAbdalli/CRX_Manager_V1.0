@@ -970,6 +970,9 @@ describe('M9 refund and returned-check refusals', () => {
   it('keeps the rollover Send check and close refusals, without control characters (B7)', () => {
     expect(sanitizeError({ message: "ROLLOVER_SOURCE_CHANGED: Check Atra\u202Ezine\n4L: last season's booking now has 70 gal Firm left (drawn on or changed since you rolled it over), but this booking still holds the 100 it copied. Change the Firm quantity, then send." }))
       .toBe("Check Atrazine 4L: last season's booking now has 70 gal Firm left (drawn on or changed since you rolled it over), but this booking still holds the 100 it copied. Change the Firm quantity, then send.");
+    // The wording from 20270427160400 (KI-193).
+    expect(sanitizeError({ message: "ROLLOVER_SOURCE_CHANGED: Check Atrazine 4L: last season's booking now has 588.77 Gal Firm left, but this booking holds 588.8 (it copied 588.77). Lower its Firm quantity to 588.77 or less (on a rate line, lower the acres), then send. To book more, revise it after it is sent." }))
+      .toBe("Check Atrazine 4L: last season's booking now has 588.77 Gal Firm left, but this booking holds 588.8 (it copied 588.77). Lower its Firm quantity to 588.77 or less (on a rate line, lower the acres), then send. To book more, revise it after it is sent.");
     expect(sanitizeError({ message: 'ROLLOVER_FIRM_NEEDS_DATE: Pre-plant has no need date. Give each Firm section a need date before sending.' }))
       .toBe('Pre-plant has no need date. Give each Firm section a need date before sending.');
     expect(sanitizeError({ message: "ROLLOVER_ALREADY_ROLLED: last season's booking was also rolled over to Q-2027-0042. Delete one of the two, then send." }))
@@ -980,5 +983,9 @@ describe('M9 refund and returned-check refusals', () => {
       .toBe("Q-2027-0042 was rolled over from last season's booking and was deleted, so it can't be brought back.");
     expect(sanitizeError({ message: 'ROLLOVER_SEASON_REQUIRED: choose the season to roll this booking over to' }))
       .toBe('Choose the season to roll this booking over to');
+  });
+  it('keeps the first-send check refusal, without control characters (KI-193)', () => {
+    expect(sanitizeError({ message: 'QUOTE_FIRST_SEND_NOT_READY: "Atra\u202Ezine\n4L" in "Pre-plant" has a rate but no acres. Nothing was sent.' }))
+      .toBe('"Atrazine 4L" in "Pre-plant" has a rate but no acres. Nothing was sent.');
   });
 });
