@@ -6089,6 +6089,29 @@ describe('QuoteBuilder', () => {
     expect(mockSendEmail.mock.calls[2][0].idempotency_key).toBe(bKey);
   });
 
+  it('a draft whose history fails to load never shows the history of the quote opened before it (Sol MED, #4115)', async () => {
+    const a = makeSwitchFixture('quote-a', 'Q-A');
+    const b = makeSwitchFixture('quote-b', 'Q-B');
+    a.quote.status = 'sent';
+    const router = renderQuoteSwitch([a, b], {});
+    await screen.findAllByText('Q-A');
+    const served = mockFrom.getMockImplementation()!;
+    let historyFails = false;
+    mockFrom.mockImplementation((table: string) => (table !== 'quote_versions' ? served(table) : buildChain(historyFails
+      ? { data: null, error: { message: 'history unavailable' } }
+      : { data: [{ id: 'v1', version_number: 1, sent_at: '2026-12-01T00:00:00Z', sent_method: 'emailed', snapshot_data: { sections: [] } }], error: null })));
+    await goToQuote(router, b.quote.id);
+    await screen.findAllByText('Q-B');
+    await goToQuote(router, a.quote.id);
+    await screen.findAllByText('Q-A');
+    expect(await screen.findByRole('tab', { name: /history/i })).toBeInTheDocument();
+    historyFails = true;
+    await goToQuote(router, b.quote.id);
+    await screen.findAllByText('Q-B');
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', 'Quote loaded, but version history could not be refreshed.'));
+    await waitFor(() => expect(screen.queryByRole('tab', { name: /history/i })).not.toBeInTheDocument());
+  });
+
   it('KI-193 review: a late email freeze cannot mark the newly opened draft sent', async () => {
     const a = makeSwitchFixture('quote-a', 'Q-A');
     const b = makeSwitchFixture('quote-b', 'Q-B');

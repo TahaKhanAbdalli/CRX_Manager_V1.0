@@ -1067,6 +1067,8 @@ function QuoteBuilder() {
   const [rupWarnings, setRupWarnings] = useState<string[]>([]);
   const [quoteVersions, setQuoteVersions] = useState<QuoteVersion[]>([]);
   const [unreadableQuoteVersions, setUnreadableQuoteVersions] = useState<UnreadableQuoteVersion[]>([]);
+  // The quote the history above was read for: a failed read keeps that quote's list, never another's.
+  const versionsQuoteIdRef = useRef<string | null>(null);
   // Tagged with its quote, so a late reply for another quote is never read as this one's. A
   // quote whose list never loaded has none, and the page asks for a re-send rather than promising
   // a price the database may refuse; a failed refresh keeps the last list read.
@@ -2068,6 +2070,10 @@ function QuoteBuilder() {
 
     if (versionsError) {
       Sentry.captureException(versionsError, { tags: { source: 'read', action: 'load_quote_versions' } });
+      if (versionsQuoteIdRef.current !== quoteId) {
+        setQuoteVersions([]);
+        setUnreadableQuoteVersions([]);
+      }
       toast('warning', 'Quote loaded, but version history could not be refreshed.');
     } else {
       // Snapshots older than the current shape are listed, not hidden: see
@@ -2077,6 +2083,7 @@ function QuoteBuilder() {
       const { versions, unreadable } = adaptQuoteVersionList(
         assertRpcResult<QuoteVersionRow[]>(versionsData, 'get_quote_versions'),
       );
+      versionsQuoteIdRef.current = quoteId;
       setQuoteVersions(versions);
       setUnreadableQuoteVersions(unreadable);
       reportUntrustworthyQuoteVersions(unreadable, quoteId);
@@ -4620,6 +4627,7 @@ function QuoteBuilder() {
     const { versions, unreadable } = adaptQuoteVersionList(
       assertRpcResult<QuoteVersionRow[]>(data, 'get_quote_versions'),
     );
+    versionsQuoteIdRef.current = quoteId;
     setQuoteVersions(versions);
     setUnreadableQuoteVersions(unreadable);
     reportUntrustworthyQuoteVersions(unreadable, quoteId);
