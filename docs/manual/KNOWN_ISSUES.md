@@ -114,7 +114,70 @@ section and line order, `20261029110000` ~L1167-1173), shows $200 left instead o
 $400). Orders use the real line prices, so only the card is wrong. Fix: value the remainder from the surviving line
 quantities and prices, as a Phase B line item.
 
+### KI-208 — The quote email service does not check that the rep owns the quote
+
+**HIGH · OPEN (source-confirmed, not reproduced) · quotes · found 2026-12-16 (Sol, KI-193 hotfix round 1, pre-existing) · Taha**
+`send-email` (`index.ts` ~L417-440) checks that a quote belongs to the customer and that the mail goes to the customer's
+email on file. It does not check the quote's owner, or that the quote has a sent version, and it mails the PDF the caller
+supplies. A signed-in rep calling the service directly could email that customer a PDF of their choosing for another rep's
+quote, or for a draft never sent. The quote screen freezes a version first. Fix: check the owner and the
+frozen version in the service. Rule needed first: may a rep email another rep's quote?
+
+### KI-212 — Bulk quote import turns a liquid rate into pounds on a dry product
+
+**HIGH · OPEN (reported by Sol, read in code, not reproduced) · quotes, stock · found 2026-12-16 (quoting release round 3, pre-existing) · Taha**
+The import checks that both units exist, not that they are the same kind (`BulkQuoteImport.tsx` ~L885). A rate of 1 gallon
+per acre on a product stocked in pounds becomes 8 pounds per acre and sets the line's quantity and price. Refuse the row,
+as the quote screen leaves such a line blank. Already on live before the quoting release.
+
+### KI-211 — A part-ordered booking can give its agreed price to more than it booked
+
+**HIGH · OPEN (reported by Sol, not reproduced) · quotes, jobs, billing · found 2026-12-16 (quoting release round 1, pre-existing) · Taha**
+Staff order 80 of 100 booked gallons, then invoice a 40 gallon job at the booked price: 120 gallons get the price agreed
+for 100 (booked price copy, `20261204100000` ~L3445). Already on live before the quoting release. Reproduce it, then cap
+the booked price at what is left on the booking. Rule needed first: what price do the gallons over the booking get?
+
+### KI-210 — Quoting release: small cases left by its final review
+
+**MED · OPEN (reported by Sol, quoting release rounds 1 to 3; not reproduced) · quotes · found 2026-12-16 · Taha**
+Live had one draft quote, no open booking and no active job when these were logged.
+- Nightly database sweeps flag the quote version writer and the Schedule job function until their reviewed fingerprints
+  are updated after the apply (`scripts/db-invariant-sweeps/allowlist.json`).
+- v0.5.0 needs a handover step before its batch: its originals refuse once this release is applied.
+- An old job line in a unit the stock cannot count keeps its raw hold, and the booking keeps its full hold too.
+- Schedule job by a rep without the Jobs page: the booking shows its old hold and the next save can ask for a reload.
+  Two sections share one retry key after a lost reply.
+- Schedule job accepts a section whose lines cover different acres and plans every line on the largest. A booking deleted
+  while open in another tab can still be scheduled. A saved quantity labelled "Gallon" on "Gal" stock is refused.
+- A mistyped rollover season (2207 for 2027) is accepted and sets how long the booked price holds.
+- A hand-typed line whose rate unit does not fit its product still prints that rate on the PDF.
+- A new download of a quote sent before this release can print a section $/acre a few cents different on ordinary rate
+  lines: it is now price × rate, not the rounded total ÷ acres (Mason 2026-12-14). Totals do not move.
+- The 0-acre Schedule job refusal is on the screen only; an old open tab can still plan a job on 0 acres.
+- A quote left open across the season change can show the next season's expiry; downloading an already sent quote
+  rebuilds it from today's lines.
+- $/acre: a rate so small that both per-acre figures round to 0 is left off the PDF; the catalog figure can be a cent
+  low on an exact half cent; the database accepts a fraction of a cent on a rate line if a caller sends one.
+
+### KI-209 — Quote email: rare timing cases around sending
+
+**MED · OPEN (reported by Sol, KI-193 hotfix round 1; not reproduced) · quotes · found 2026-12-16 · Taha**
+- Leaving the quote while Email is freezing the version: the quote is Booked but the email is not sent. A warning says so.
+- Reopening the quote before the mail call finishes: the screen can show no email sent, and a second click sends a second copy.
+- Two sends in flight, and the first one's mail call fails: its retry asks for a reload instead of retrying the saved version.
+- The read that checks a save fails: the screen says the lines changed and asks for a reload when they did not.
+- The mail service refuses a send after the rep has moved to another quote: the rep is not told on screen (it is logged).
+- PDF layout and column choices stay usable while Email is saving: the attachment uses the choices at the click.
+- The "Check the prices set by hand" question lists products without their section, so the same product with two manual
+  prices is not told apart. The rollover-draft lookup answers yes for a cancelled rollover that was never sent (no visible effect).
+- Already there before KI-193: a late Mark as presented reply can change the next quote's status on screen; a rollover reply
+  can take over a reopened rollover window; a cancelled rollover keeps its season for the next one; a draft rolled
+  over before KI-193 goes live still has acres kept to 0.01, so a save can move its quantity by a few hundredths; and
+  `save_quote` called directly can mark a draft sent without a version (the app never does).
+
 ### KI-193 — A duplicated or template quote can be emailed without being repriced or checked
+
+> **2026-12-11: FIXED in a PR, not applied (Taha).** Migration `20270427160400_quote_first_send_check` refuses a never-sent quote's first version unless its lines are ready and at today's tier price (`QUOTE_FIRST_SEND_NOT_READY`); "Email to grower" saves a never-sent draft first and lists the prices set by hand before it goes. Proof: `scripts/smoke/prove-first-send-check-real-schema.mjs`. Closes when applied and merged.
 
 > **Re-checked 2026-12-02: still present.** The newest definition of `duplicate_quote` is `20261110160000_bind_money_inventory_replay_receipts_batch4c.sql`; no PR touches the email-readiness check.
 

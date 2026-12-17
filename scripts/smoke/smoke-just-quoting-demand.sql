@@ -34,8 +34,8 @@ BEGIN
     VALUES ('Q-JQ-' || suffix, farm, actor, 'draft') RETURNING id INTO booking;
   INSERT INTO public.quote_sections (quote_id, section_name, confidence, needed_by_date, sort_order)
     VALUES (booking, 'Firm', 'firm', today + 10, 1) RETURNING id INTO pass;
-  INSERT INTO public.quote_items (quote_id, section_id, product_id, total_units_needed, unit_size, calc_mode, price_per_unit)
-    VALUES (booking, pass, product, 10, 'Gal', 'units_direct', 20);
+  INSERT INTO public.quote_items (quote_id, section_id, product_id, total_units_needed, unit_size, calc_mode, price_per_unit, price_override)
+    VALUES (booking, pass, product, 10, 'Gal', 'units_direct', 20, 20);
   PERFORM public.create_quote_version(booking, actor, 'presented', 'jq-' || suffix,
     (SELECT row_version FROM public.quotes WHERE id = booking));
   UPDATE public.quotes SET status = 'sent' WHERE id = booking;

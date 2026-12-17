@@ -26,6 +26,8 @@
 - Preview, Download and Email all use the layout and columns the rep picked, as today.
 
 ### F2-PDF: pass $/acre on the PDF (Mason, 2026-12-13: option 3, plus "any layout that has the $/Acre column")
+
+> **Superseded 2026-12-15 (Mason):** the mixed-acres rule below is replaced. A pass's $/acre is now the sum of each line's exact price × rate, shown whatever the acres; see `docs/manual/decision-log.d/2026-12-15-quote-pass-per-acre-ignores-acres.md`. The proof cases further down that omit the figure for mixed acres, or divide a section total by its acres, are superseded with it.
 - **When it prints:** the active columns include `$/Acre` (`price_per_acre`) **and** the pass's F2 result is a per-acre figure, meaning every product line has the same acres > 0 and no line is incomplete or missing its tier price. This covers Per Acre, Program Detail (the default) and Simple Pricing as stored today, plus any custom column set that includes $/Acre.
 - **Where it prints:**
   1. On the section total line: `Section total: $1,234.56 · $12.35 per acre`.

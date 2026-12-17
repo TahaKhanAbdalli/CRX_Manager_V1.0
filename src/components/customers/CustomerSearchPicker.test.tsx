@@ -35,6 +35,72 @@ function type(input: HTMLElement, value: string) {
 }
 
 describe('CustomerSearchPicker', () => {
+  it('with browseOnFocus, clicking in lists the first customers A-Z before typing, above any dialog', async () => {
+    mocks.limit.mockResolvedValue({ data: [{ id: 'c-1', farm_name: 'Alder Farm' }, { id: 'c-2', farm_name: 'Birch Farm' }], error: null });
+    const onSelect = vi.fn();
+    const { container } = render(<CustomerSearchPicker value="" selectedLabel="" onSelect={onSelect} ariaLabel="Customer" browseOnFocus />);
+    fireEvent.focus(screen.getByRole('combobox', { name: 'Customer' }));
+    const option = await screen.findByRole('option', { name: /Birch Farm/ });
+    // The list floats on the page (a portal), so a dialog's scroll box cannot cut it off (Mason 2026-12-15).
+    expect(container.contains(option)).toBe(false);
+    expect(mocks.or).toHaveBeenCalledWith('farm_name.ilike."%%",account_number.ilike."%%"');
+    fireEvent.click(option);
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'c-2' }));
+  });
+
+  it('with browseOnFocus, Enter on a picked customer keeps it; only the arrow keys then Enter choose from the list', async () => {
+    mocks.limit.mockResolvedValue({ data: [{ id: 'c-1', farm_name: 'Alder Farm' }, { id: 'c-2', farm_name: 'Birch Farm' }], error: null });
+    const onSelect = vi.fn();
+    render(<CustomerSearchPicker value="c-9" selectedLabel="Zenith Farms" onSelect={onSelect} ariaLabel="Customer" browseOnFocus />);
+    const box = screen.getByRole('combobox', { name: 'Customer' });
+    fireEvent.focus(box);
+    await screen.findByRole('option', { name: /Alder Farm/ });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(onSelect).not.toHaveBeenCalled();
+    // Nothing is marked until an arrow key moves; the first Down lands on the first name (Sol, #4130).
+    expect(box.getAttribute('aria-activedescendant')).toBeNull();
+    fireEvent.keyDown(box, { key: 'ArrowDown' });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'c-1' }));
+  });
+
+  it('with browseOnFocus, two Downs reach the second name, and a typed search still picks its first match on Enter', async () => {
+    mocks.limit.mockResolvedValue({ data: [{ id: 'c-1', farm_name: 'Alder Farm' }, { id: 'c-2', farm_name: 'Birch Farm' }], error: null });
+    const onSelect = vi.fn();
+    render(<CustomerSearchPicker value="" selectedLabel="" onSelect={onSelect} ariaLabel="Customer" browseOnFocus />);
+    const box = screen.getByRole('combobox', { name: 'Customer' });
+    fireEvent.focus(box);
+    await screen.findByRole('option', { name: /Alder Farm/ });
+    fireEvent.keyDown(box, { key: 'ArrowDown' });
+    fireEvent.keyDown(box, { key: 'ArrowDown' });
+    expect(box.getAttribute('aria-activedescendant')).toMatch(/-option-1$/);
+    fireEvent.change(box, { target: { value: 'farm' } });
+    await waitFor(() => expect(box.getAttribute('aria-activedescendant')).toMatch(/-option-0$/));
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'c-1' }));
+  });
+
+  it('with browseOnFocus, erasing the name after using the arrow keys does not let Enter pick the first customer (#4127)', async () => {
+    mocks.limit.mockResolvedValue({ data: [{ id: 'c-1', farm_name: 'Alder Farm' }, { id: 'c-2', farm_name: 'Birch Farm' }], error: null });
+    const onSelect = vi.fn();
+    render(<CustomerSearchPicker value="c-9" selectedLabel="Zenith Farms" onSelect={onSelect} ariaLabel="Customer" browseOnFocus />);
+    const box = screen.getByRole('combobox', { name: 'Customer' });
+    fireEvent.focus(box);
+    await screen.findByRole('option', { name: /Alder Farm/ });
+    fireEvent.keyDown(box, { key: 'ArrowDown' });
+    fireEvent.change(box, { target: { value: '' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(onSelect).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'c-1' }));
+  });
+
+  it('without browseOnFocus, clicking in searches nothing until text is typed', async () => {
+    mocks.limit.mockResolvedValue({ data: [], error: null });
+    render(<CustomerSearchPicker value="" selectedLabel="" onSelect={vi.fn()} ariaLabel="Customer" />);
+    fireEvent.focus(screen.getByRole('combobox', { name: 'Customer' }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 300)); });
+    expect(mocks.limit).not.toHaveBeenCalled();
+  });
+
   it('finds a customer past the old 500-row list in the database and returns it', async () => {
     mocks.limit.mockResolvedValue({ data: [{ id: 'c-1150', farm_name: 'Seed Farm 1150', account_number: 'A1150' }], error: null });
     const onSelect = vi.fn();

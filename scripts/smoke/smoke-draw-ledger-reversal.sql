@@ -165,8 +165,8 @@ BEGIN
   INSERT INTO quote_sections (quote_id, section_name)
   VALUES (v_q1, 'Main') RETURNING id INTO v_sec;
   INSERT INTO quote_items (quote_id, section_id, product_id,
-    price_per_unit, current_cost, total_units_needed, unit_size)
-  VALUES (v_q1, v_sec, v_product, 10, v_cost, 500, 'gal');
+    price_per_unit, current_cost, total_units_needed, unit_size, calc_mode, price_override)
+  VALUES (v_q1, v_sec, v_product, 10, v_cost, 500, 'gal', 'units_direct', 10);
   -- A sent quote has the version the customer was sent (20261105160000); a void that reopens
   -- the accepted booking (S2) moves it back to sent only with one.
   PERFORM create_quote_version(v_q1, v_admin, 'presented', 'smk-dlr-send-' || v_q1::text,
@@ -380,8 +380,8 @@ BEGIN
   INSERT INTO quote_sections (quote_id, section_name)
   VALUES (v_q2, 'Main') RETURNING id INTO v_sec;
   INSERT INTO quote_items (quote_id, section_id, product_id,
-    price_per_unit, current_cost, total_units_needed, unit_size)
-  VALUES (v_q2, v_sec, v_product, 10, v_cost, 300, 'gal');
+    price_per_unit, current_cost, total_units_needed, unit_size, calc_mode, price_override)
+  VALUES (v_q2, v_sec, v_product, 10, v_cost, 300, 'gal', 'units_direct', 10);
 
   SELECT pg_temp.convert_quote_to_order_smoke(
     v_q2,

@@ -114,8 +114,8 @@ BEGIN
   INSERT INTO public.quote_sections (quote_id, section_name)
   VALUES (v_quote, 'Main') RETURNING id INTO v_sec;
   INSERT INTO public.quote_items (quote_id, section_id, product_id,
-    price_per_unit, current_cost, total_units_needed, unit_size)
-  VALUES (v_quote, v_sec, v_product, 10, 6, 300, 'gal');
+    price_per_unit, current_cost, total_units_needed, unit_size, calc_mode, price_override)
+  VALUES (v_quote, v_sec, v_product, 10, 6, 300, 'gal', 'units_direct', 10);
   -- A sent quote carries the version the customer was sent (20261105160000); the reopen to sent
   -- at the end needs it. Record it through the app's send path.
   PERFORM public.create_quote_version(v_quote, v_admin, 'smoke', 'e2e-b2-sent-version-' || v_suffix,

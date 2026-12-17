@@ -5,7 +5,7 @@ type RpcErrorShape = {
   message?: unknown;
 };
 
-function isMissingLifecycleSignature(error: unknown, functionName: string): boolean {
+export function isMissingLifecycleSignature(error: unknown, functionName: string): boolean {
   const candidate = error as RpcErrorShape | null;
   return candidate?.code === 'PGRST202'
     && typeof candidate.message === 'string'
