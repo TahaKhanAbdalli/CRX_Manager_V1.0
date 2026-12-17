@@ -86,10 +86,12 @@ async function pickLayout(page: Page, preview: Locator, name: string) {
 
 // Burndown, 7 ac each: Alpha 2 Gal/ac x 7 x $10.00 = $140.00; Beta 0.333 Gal/ac x 7 = 2.331 Gal x $2.37 = $5.52.
 // $145.52 / 7 = $20.7886, so $20.79 per acre (one rounding of the pass total).
-// Post-emerge corn, 100 ac and 80 ac (mixed): Alpha $2,000.00 + Beta 26.64 Gal x $2.37 = $63.14; pass total $2,063.14, no $/acre.
+// Post-emerge corn, 100 ac and 80 ac (mixed): Alpha $2,000.00 + Beta 26.64 Gal x $2.37 = $63.14; pass total $2,063.14.
+// Its $/acre is price x rate per line whatever the acres (Mason, 2026-12-15): $20.00 + 0.333 x $2.37 = $20.79.
 const BURNDOWN_LINE = 'Section total: $145.52 · $20.79 per acre';
 const BURNDOWN_ROW = 'Burndown ($20.79/acre)';
-const MIXED_LINE = 'Section total: $2,063.14';
+const MIXED_LINE = 'Section total: $2,063.14 · $20.79 per acre';
+const MIXED_ROW = 'Post-emerge corn ($20.79/acre)';
 
 test.beforeAll(seed);
 // Invented rows stay, as in the other quote specs (unique names per run). Only the layouts this run added go.
@@ -113,7 +115,7 @@ test('the pass $/acre prints on the section line and totals box in preview, down
 
   // The staff screen shows the same figure the PDF will print.
   await expect(page.getByRole('group', { name: 'Burndown', exact: true }).getByText('$20.79 / acre')).toBeVisible();
-  await expect(page.getByRole('group', { name: 'Post-emerge corn', exact: true }).getByText('Mixed acres')).toBeVisible();
+  await expect(page.getByRole('group', { name: 'Post-emerge corn', exact: true }).getByText('$20.79 / acre')).toBeVisible();
 
   const saved = page.waitForResponse((r) => r.url().endsWith('/rpc/save_quote'));
   await page.getByRole('button', { name: 'Save draft', exact: true }).click();
@@ -131,7 +133,7 @@ test('the pass $/acre prints on the section line and totals box in preview, down
   expect(detail).toContain(BURNDOWN_ROW);
   await test.info().attach('program-detail-preview', { body: await preview.screenshot(), contentType: 'image/png' });
 
-  // Per Acre: its five columns, the pass figure on both places, nothing for the mixed pass, no cost.
+  // Per Acre: its five columns, each pass figure in both places (mixed acres too), no cost.
   await pickLayout(page, preview, 'Per Acre');
   for (const chip of ['Product', 'Rate', 'Acres', '$/Acre', 'Total']) {
     await expect(preview.getByRole('button', { name: chip, exact: true })).toHaveAttribute('aria-pressed', 'true');
@@ -140,10 +142,10 @@ test('the pass $/acre prints on the section line and totals box in preview, down
     await expect(preview.getByRole('button', { name: chip, exact: true })).toHaveAttribute('aria-pressed', 'false');
   }
   const perAcre = await download(page, preview);
-  for (const text of [BURNDOWN_LINE, BURNDOWN_ROW, MIXED_LINE, 'Post-emerge corn', '$2,208.66', '$/Acre', '$20.00', '$0.79']) {
+  for (const text of [BURNDOWN_LINE, BURNDOWN_ROW, MIXED_LINE, MIXED_ROW, '$2,208.66', '$/Acre', '$20.00', '$0.79']) {
     expect(perAcre).toContain(text);
   }
-  expect(perAcre).not.toMatch(/Mixed acres|Post-emerge corn \(|Section total: \$2,063\.14 ·/);
+  expect(perAcre).not.toMatch(/Mixed acres/);
   expect(perAcre).not.toMatch(/Cost|Margin|Profit/);
   await test.info().attach('per-acre-preview', { body: await preview.screenshot(), contentType: 'image/png' });
   await test.info().attach('per-acre-text', { body: perAcre, contentType: 'text/plain' });

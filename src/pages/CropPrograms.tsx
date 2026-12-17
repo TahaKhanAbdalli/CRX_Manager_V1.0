@@ -8,16 +8,20 @@
  * Stored in app_settings as JSON (no new table needed).
  */
 import { useEffect, useState , useCallback, useRef } from 'react';
-import { Plus, Copy, Pencil, Trash2, Sprout, Save, X, ChevronDown, ChevronUp } from 'lucide-react';
+import { Plus, Copy, Pencil, Trash2, Sprout, Save, ChevronDown, ChevronUp } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import Input from '../components/ui/Input';
-import ProductSearchPicker from '../components/products/ProductSearchPicker';
+import Dropdown from '../components/ui/Dropdown';
+import CropProgramSectionsEditor from '../components/crop-programs/CropProgramSectionsEditor';
+import { compareProgramsForList, duplicateSectionName, unsavedRowSection, emptyProgramSection, programItems, programSections, type ProgramFormSection } from '../lib/cropProgramSections';
 import Modal from '../components/ui/Modal';
+import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import Badge from '../components/ui/Badge';
 import SplitHeading from '../components/ui/SplitHeading';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
+import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { supabase, checkMutationResult } from '../lib/db';
 import { runCriticalAction } from '../lib/criticalAction';
 import { Sentry } from '../lib/sentry';
@@ -25,21 +29,8 @@ import { logActivity } from '../lib/activityLogger';
 import HelpTip from '../components/ui/HelpTip';
 import { LoadFailedState } from '../components/ui/EmptyState';
 import { computeSeason } from '../utils/season';
-import { unitOptionsForForm, isKnownUnit } from '../lib/units';
-import { pickedProgramRate, firstItemMissingRate } from '../lib/cropProgramHelpers';
-import type { Product, ProductSearchResult, UnitConversion } from '../types';
-
-/** The picker's query already returns product_form; the unit rule needs it. */
-type PickedProduct = ProductSearchResult & Pick<Product, 'product_form'>;
-
-interface ProgramItem {
-  product_id: string;
-  product_name: string;
-  rate: number;
-  rate_unit: string;
-  section_name: string;
-  notes: string;
-}
+import { firstItemMissingRate, type ProgramItem } from '../lib/cropProgramHelpers';
+import type { UnitConversion } from '../types';
 
 interface CropProgram {
   id: string;
@@ -50,7 +41,7 @@ interface CropProgram {
   is_active: boolean;
   items: ProgramItem[];
   created_at: string;
-  updated_at: string;
+  updated_at?: string; // missing on some older saved programs
 }
 
 const CROP_TYPES = ['Corn', 'Soybeans', 'Wheat', 'Cotton', 'Hay/Forage', 'Other'];
@@ -60,7 +51,6 @@ function getSeasonChoices(): string[] {
   return [String(base - 1), String(base), String(base + 1)];
 }
 const SEASONS = getSeasonChoices();
-const SECTION_PRESETS = ['Pre-Emerge', 'Post-Emerge', 'Burndown', 'Fungicide', 'Insecticide', 'Fertilizer', 'Seed Treatment', 'Other'];
 
 export default function CropPrograms() {
   const { profile, role } = useAuth();
@@ -86,7 +76,12 @@ export default function CropPrograms() {
   const [formDesc, setFormDesc] = useState('');
   const [formCrop, setFormCrop] = useState('Corn');
   const [formSeason, setFormSeason] = useState(SEASONS[1]);
-  const [formItems, setFormItems] = useState<ProgramItem[]>([]);
+  const [formSections, setFormSections] = useState<ProgramFormSection[]>([]);
+  // The form as it was opened. Every product edit makes a new sections array, so the same array means no edit.
+  const [opened, setOpened] = useState<unknown[]>([]);
+  const productsUntouched = editingProgram !== null && opened.includes(formSections);
+  const isDirty = modalOpen && [formName, formDesc, formCrop, formSeason, formSections].some((value, i) => value !== opened[i]);
+  const blocker = useUnsavedChanges(isDirty);
   const [saving, setSaving] = useState(false);
   const [formSaving, setFormSaving] = useState(false);
   const savingRef = useRef(false);
@@ -192,25 +187,18 @@ export default function CropPrograms() {
     }
   };
 
-  const openNew = () => {
-    setEditingProgram(null);
-    setFormName('');
-    setFormDesc('');
-    setFormCrop('Corn');
-    setFormSeason(SEASONS[1]);
-    setFormItems([{ product_id: '', product_name: '', rate: 0, rate_unit: '', section_name: 'Pre-Emerge', notes: '' }]);
-    setModalOpen(true);
-  };
-
-  const openEdit = (prog: CropProgram) => {
+  const openForm = (prog: CropProgram | null, start: Pick<CropProgram, 'name' | 'description' | 'crop_type' | 'season'>, sections: ProgramFormSection[]) => {
+    setOpened([start.name, start.description, start.crop_type, start.season, sections]);
     setEditingProgram(prog);
-    setFormName(prog.name);
-    setFormDesc(prog.description);
-    setFormCrop(prog.crop_type);
-    setFormSeason(prog.season);
-    setFormItems(prog.items.map((item) => ({ ...item })));
+    setFormName(start.name);
+    setFormDesc(start.description);
+    setFormCrop(start.crop_type);
+    setFormSeason(start.season);
+    setFormSections(sections);
     setModalOpen(true);
   };
+  const openNew = () => openForm(null, { name: '', description: '', crop_type: 'Corn', season: SEASONS[1] }, [emptyProgramSection()]);
+  const openEdit = (prog: CropProgram) => openForm(prog, prog, programSections(prog.items));
 
   const handleDuplicate = async (prog: CropProgram) => {
     const dup: CropProgram = {
@@ -241,45 +229,43 @@ export default function CropPrograms() {
     });
   };
 
-  const addItem = () => {
-    setFormItems([...formItems, { product_id: '', product_name: '', rate: 0, rate_unit: '', section_name: 'Pre-Emerge', notes: '' }]);
-  };
-
-  const removeItem = (idx: number) => {
-    setFormItems(formItems.filter((_, i) => i !== idx));
-  };
-
-  const updateItem = (idx: number, field: keyof ProgramItem, value: string | number) => {
-    setFormItems(formItems.map((item, i) => (i === idx ? { ...item, [field]: value } : item)));
-  };
-
-  const selectItemProduct = (idx: number, prod: PickedProduct | null) => {
-    const updated = [...formItems];
-    // A different product never keeps the old rate number (#3537).
-    // Clearing the product blanks the rate and unit, so the next product cannot inherit either.
-    const rate = prod ? pickedProgramRate(updated[idx], prod) : { rate: 0, rate_unit: '' };
-    updated[idx] = { ...updated[idx], ...rate, product_id: prod?.id ?? '', product_name: prod?.product_name ?? '' };
-    setFormItems(updated);
-  };
-
   const handleSave = async () => {
     if (!formName.trim()) {
       toast('error', 'Program name is required');
       return;
     }
+    const formItems: ProgramItem[] = programItems(formSections);
     if (formItems.filter((i) => i.product_id).length === 0) {
       toast('error', 'Add at least one product');
+      return;
+    }
+    // One unnamed pass still saves (older programs have one; a quote loads it as "Program pass"); two would merge.
+    const unnamed = formSections.filter((s) => !s.name.trim() && s.items.some((i) => i.product_id));
+    if (!productsUntouched && unnamed.length > 1) {
+      toast('error', 'Two sections have no name. Name them so they stay separate passes.');
+      return;
+    }
+    const twice = duplicateSectionName(formSections);
+    if (!productsUntouched && twice) {
+      toast('error', `Two sections are named "${twice}". Give each section its own name, or put the products in one section.`);
+      return;
+    }
+
+    const unsaved = unsavedRowSection(formSections);
+    if (unsaved) {
+      toast('error', `A row in "${unsaved}" has a rate or staff note but no product. Choose its product or remove the row.`);
       return;
     }
 
     const missing = firstItemMissingRate(formItems);
     if (missing >= 0) {
-      toast('error', `Enter a rate and unit for item ${missing + 1}`);
+      toast('error', `Enter a rate and unit for ${formItems[missing].product_name || `item ${missing + 1}`}`);
       return;
     }
 
     const now = new Date().toISOString();
-    const cleanItems = formItems.filter((i) => i.product_id);
+    // An older program can hold mixed-up sections; unless its products were edited, they save as stored.
+    const cleanItems = productsUntouched ? editingProgram.items : formItems.filter((i) => i.product_id);
 
     await runCriticalAction({
       action: async () => {
@@ -332,10 +318,7 @@ export default function CropPrograms() {
     });
   };
 
-  const filtered = programs.sort((a, b) => {
-    if (a.is_active !== b.is_active) return a.is_active ? -1 : 1;
-    return b.updated_at.localeCompare(a.updated_at);
-  });
+  const filtered = programs.sort(compareProgramsForList);
 
   if (loading) {
     return (
@@ -356,14 +339,39 @@ export default function CropPrograms() {
         </span>
         {/* Saving rewrites the whole program list, so it must never start from a list that failed to load.
             (Until a read finishes, the page renders only the loading skeleton above, so no save can start early.) */}
-        {isAdmin && !loadError && (
+        {isAdmin && !loadError && !modalOpen && (
           <Button icon={<Plus className="w-4 h-4" />} onClick={openNew} disabled={writeBusy}>
             New Program
           </Button>
         )}
       </div>
 
-      {loadError ? (
+      {isAdmin && modalOpen ? (
+        // A full-width panel, not a dialog: the product picker opens over it without stacking two dialogs.
+        <Card>
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <h2 className="text-lg font-semibold font-heading text-nav-dark">{editingProgram ? `Edit ${editingProgram.name}` : 'New crop program'}</h2>
+            <div className="phone-touch flex gap-3">
+              <Button variant="ghost" onClick={() => setModalOpen(false)} disabled={writeBusy}>Cancel</Button>
+              <Button icon={<Save className="w-4 h-4" />} onClick={handleSave} loading={writeBusy}>
+                {editingProgram ? 'Save Changes' : 'Create Program'}
+              </Button>
+            </div>
+          </div>
+          <fieldset disabled={writeBusy} className="phone-touch space-y-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <Input label="Program Name" value={formName} onChange={(e) => setFormName(e.target.value)} placeholder="e.g. 2027 Corn Program" />
+              <Input label="Description" value={formDesc} onChange={(e) => setFormDesc(e.target.value)} placeholder="Optional description" />
+              <Dropdown label="Crop Type" value={formCrop} onChange={setFormCrop} options={CROP_TYPES.map((c) => ({ value: c, label: c }))} />
+              <Dropdown label="Season" value={formSeason} onChange={setFormSeason} options={SEASONS.map((y) => ({ value: y, label: y }))} />
+            </div>
+            <div className="border-t border-gray-100 pt-4">
+              <h3 className="mb-3 text-sm font-semibold text-nav-dark">Sections and products</h3>
+              <CropProgramSectionsEditor sections={formSections} onChange={setFormSections} unitConversions={unitConversions} />
+            </div>
+          </fieldset>
+        </Card>
+      ) : loadError ? (
         <Card>
           <LoadFailedState onRetry={retryPrograms} />
         </Card>
@@ -514,133 +522,11 @@ export default function CropPrograms() {
         </div>
       </Modal>
 
-      {/* Create/Edit Modal */}
-      <Modal
-        open={isAdmin && modalOpen}
-        onClose={() => setModalOpen(false)}
-        closeDisabled={writeBusy}
-        title={editingProgram ? 'Edit Program' : 'New Crop Program'}
-        maxWidth="lg"
-        footer={
-          <div className="phone-touch flex justify-end gap-3">
-            <Button variant="ghost" onClick={() => setModalOpen(false)} disabled={writeBusy}>Cancel</Button>
-            <Button icon={<Save className="w-4 h-4" />} onClick={handleSave} loading={writeBusy}>
-              {editingProgram ? 'Save Changes' : 'Create Program'}
-            </Button>
-          </div>
-        }
-      >
-        <fieldset disabled={writeBusy} className="phone-touch space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Input label="Program Name" value={formName} onChange={(e) => setFormName(e.target.value)} placeholder="e.g. 2026 Corn Program" />
-            <Input label="Description" value={formDesc} onChange={(e) => setFormDesc(e.target.value)} placeholder="Optional description" />
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-sm font-medium text-secondary mb-1">Crop Type</label>
-              <select
-                aria-label="Crop Type"
-                value={formCrop}
-                onChange={(e) => setFormCrop(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
-              >
-                {CROP_TYPES.map((c) => <option key={c} value={c}>{c}</option>)}
-              </select>
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-secondary mb-1">Season</label>
-              <select
-                aria-label="Season"
-                value={formSeason}
-                onChange={(e) => setFormSeason(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
-              >
-                {SEASONS.map((s) => <option key={s} value={s}>{s}</option>)}
-              </select>
-            </div>
-          </div>
-
-          <div className="border-t border-gray-100 pt-4">
-            <div className="flex items-center justify-between mb-3">
-              <h4 className="text-sm font-semibold text-nav-dark">Products</h4>
-              <button
-                onClick={addItem}
-                className="text-xs text-crx-green hover:text-crx-green-dark font-medium flex items-center gap-1"
-              >
-                <Plus className="w-3 h-3" /> Add Product
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              {formItems.map((item, idx) => (
-                <div key={idx} className="bg-gray-50 rounded-lg p-3 space-y-2">
-                  <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-end">
-                    <div className="col-span-2 sm:col-span-3">
-                      <label className="block text-xs font-medium text-secondary mb-1">Section</label>
-                      <select
-                        aria-label={`Section for item ${idx + 1}`}
-                        value={item.section_name}
-                        onChange={(e) => updateItem(idx, 'section_name', e.target.value)}
-                        className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg"
-                      >
-                        {SECTION_PRESETS.map((s) => <option key={s} value={s}>{s}</option>)}
-                      </select>
-                    </div>
-                    <div className="col-span-2 sm:col-span-4">
-                      <label className="block text-xs font-medium text-secondary mb-1">Product</label>
-                      <ProductSearchPicker<PickedProduct>
-                        value={item.product_id}
-                        selectedLabel={item.product_name}
-                        onSelect={(prod) => selectItemProduct(idx, prod)}
-                        ariaLabel={`Product for item ${idx + 1}`}
-                      />
-                    </div>
-                    <div className="col-span-1 sm:col-span-2">
-                      <label className="block text-xs font-medium text-secondary mb-1">Rate</label>
-                      <input
-                        aria-label={`Rate for item ${idx + 1}`}
-                        type="number"
-                        value={item.rate || ''}
-                        onChange={(e) => updateItem(idx, 'rate', parseFloat(e.target.value) || 0)}
-                        className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg"
-                        placeholder="0"
-                      />
-                    </div>
-                    <div className="col-span-1 sm:col-span-2">
-                      <label className="block text-xs font-medium text-secondary mb-1">Unit <span className="text-gray-400 font-normal">(per acre)</span></label>
-                      <select
-                        aria-label={`Unit per acre for item ${idx + 1}`}
-                        value={item.rate_unit || ''}
-                        onChange={(e) => updateItem(idx, 'rate_unit', e.target.value)}
-                        className="w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg"
-                      >
-                        <option value="">-- Select --</option>
-                        {/* WaveB: canonical bare units (match the product master + stored data); the rate is per-acre. Grandfather a legacy value not in the list. */}
-                        {item.rate_unit && !isKnownUnit(unitConversions, null, item.rate_unit) && (
-                          <option value={item.rate_unit}>{item.rate_unit} (existing)</option>
-                        )}
-                        {unitOptionsForForm(unitConversions, null).map((uc) => (
-                          <option key={uc.id} value={uc.unit}>{uc.unit}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="col-span-2 sm:col-span-1 flex justify-center sm:justify-center">
-                      <button
-                        onClick={() => removeItem(idx)}
-                        className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 transition-colors"
-                        aria-label={`Remove item ${idx + 1}`}
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </fieldset>
-
-      </Modal>
+      <UnsavedChangesModal
+        open={blocker.state === 'blocked'}
+        onStay={() => blocker.reset?.()}
+        onLeave={() => blocker.proceed?.()}
+      />
     </div>
   );
 }

@@ -5,18 +5,27 @@ interface ComboboxProps {
   label?: string;
   value: string;
   onChange: (value: string) => void;
-  options: string[];
+  options: readonly string[];
   placeholder?: string;
   disabled?: boolean;
   error?: string;
   className?: string;
+  /** Accessible name when there is no visible label. */
+  'aria-label'?: string;
+  'aria-describedby'?: string;
+  title?: string;
+  /** Replaces the default boxed input look (e.g. an inline heading-style name). */
+  inputClassName?: string;
+  wrapperClassName?: string;
+  /** Text matching this is selected on focus, so typing replaces a starter value (e.g. "Section 2"). */
+  selectOnFocus?: RegExp;
 }
 
 interface ComboboxStateProps {
   disabled: boolean;
   value: string;
   onChange: (value: string) => void;
-  options: string[];
+  options: readonly string[];
 }
 
 interface ComboboxOptionProps {
@@ -30,7 +39,7 @@ interface ComboboxOptionProps {
 }
 
 interface ComboboxListProps {
-  filtered: string[];
+  filtered: readonly string[];
   value: string;
   highlightIndex: number;
   inputId: string;
@@ -100,7 +109,7 @@ function useComboboxState({ disabled, value, onChange, options }: ComboboxStateP
   useLayoutEffect(() => {
     if (!listIsRendered || pendingScrollIndexRef.current === null) return;
     const item = listRef.current?.children[pendingScrollIndexRef.current] as HTMLElement | undefined;
-    item?.scrollIntoView({ block: 'nearest' });
+    item?.scrollIntoView?.({ block: 'nearest' });
     pendingScrollIndexRef.current = null;
   }, [listIsRendered, scrollVersion]);
 
@@ -246,7 +255,7 @@ function ComboboxList({
       ref={listRef}
       id={listboxId}
       role="listbox"
-      className="absolute z-30 w-full mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-48 overflow-y-auto"
+      className="absolute z-30 w-full mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-72 overflow-y-auto"
     >
       {filtered.map((option, index) => {
         const isSavedOption = option.toLowerCase() === value.toLowerCase();
@@ -278,6 +287,12 @@ export default function Combobox({
   disabled = false,
   error = '',
   className = '',
+  'aria-label': ariaLabel,
+  'aria-describedby': describedBy,
+  title,
+  inputClassName,
+  wrapperClassName = 'w-full',
+  selectOnFocus,
 }: ComboboxProps) {
   const generatedId = useId();
   const inputId = label?.toLowerCase().replace(/\s+/g, '-') || `combobox-${generatedId}`;
@@ -297,7 +312,7 @@ export default function Combobox({
   } = useComboboxState({ disabled, value, onChange, options });
 
   return (
-    <div className="w-full" ref={wrapperRef}>
+    <div className={wrapperClassName} ref={wrapperRef}>
       {label && (
         <label
           htmlFor={inputId}
@@ -312,13 +327,16 @@ export default function Combobox({
           type="text"
           value={value}
           onChange={handleInputChange}
-          onFocus={handleInputFocus}
+          onFocus={(e) => { if (selectOnFocus?.test(e.target.value)) e.target.select(); handleInputFocus(); }}
           onClick={handleInputClick}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
           disabled={disabled}
           autoComplete="off"
-          className={`
+          aria-label={label ? undefined : ariaLabel}
+          aria-describedby={describedBy}
+          title={title}
+          className={inputClassName ?? `
             w-full px-3 py-2 text-sm text-nav-dark bg-white
             border border-gray-200 rounded-lg
             placeholder:text-gray-500

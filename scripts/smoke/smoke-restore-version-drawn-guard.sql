@@ -220,8 +220,8 @@ BEGIN
   INSERT INTO quote_sections (quote_id, section_name)
   VALUES (v_q, 'Main') RETURNING id INTO v_sec;
   INSERT INTO quote_items (quote_id, section_id, product_id,
-    price_per_unit, current_cost, total_units_needed, unit_size)
-  VALUES (v_q, v_sec, v_prod_a, 10, v_cost, 100, 'gal');
+    price_per_unit, current_cost, total_units_needed, unit_size, calc_mode, price_override)
+  VALUES (v_q, v_sec, v_prod_a, 10, v_cost, 100, 'gal', 'units_direct', 10);
 
   -- V1: snapshot @ A=100
   PERFORM pg_temp.create_quote_version_smoke(
@@ -241,8 +241,8 @@ BEGIN
   -- does — delete then reinsert — instead of swapping product_id in place.
   DELETE FROM quote_items WHERE quote_id = v_q;
   INSERT INTO quote_items (quote_id, section_id, product_id,
-    price_per_unit, current_cost, total_units_needed, unit_size)
-  VALUES (v_q, v_sec, v_prod_b, 10, v_cost_b, 400, 'gal');
+    price_per_unit, current_cost, total_units_needed, unit_size, calc_mode, price_override)
+  VALUES (v_q, v_sec, v_prod_b, 10, v_cost_b, 400, 'gal', 'units_direct', 10);
   PERFORM pg_temp.create_quote_version_smoke(
     v_q, v_admin, 'presented', NULL,
     (SELECT (to_jsonb(q)->>'row_version')::bigint FROM public.quotes q WHERE q.id = v_q)
@@ -254,8 +254,8 @@ BEGIN
   -- Same line-replacement rule as V2 above.
   DELETE FROM quote_items WHERE quote_id = v_q;
   INSERT INTO quote_items (quote_id, section_id, product_id,
-    price_per_unit, current_cost, total_units_needed, unit_size)
-  VALUES (v_q, v_sec, v_prod_a, 10, v_cost, 400, 'gal');
+    price_per_unit, current_cost, total_units_needed, unit_size, calc_mode, price_override)
+  VALUES (v_q, v_sec, v_prod_a, 10, v_cost, 400, 'gal', 'units_direct', 10);
   PERFORM pg_temp.create_quote_version_smoke(
     v_q, v_admin, 'presented', NULL,
     (SELECT (to_jsonb(q)->>'row_version')::bigint FROM public.quotes q WHERE q.id = v_q)
@@ -430,8 +430,8 @@ BEGIN
   INSERT INTO quote_sections (quote_id, section_name)
   VALUES (v_qc, 'Main') RETURNING id INTO v_sec;
   INSERT INTO quote_items (quote_id, section_id, product_id,
-    price_per_unit, current_cost, total_units_needed, unit_size)
-  VALUES (v_qc, v_sec, v_prod_a, 10, v_cost, 300, 'gal');
+    price_per_unit, current_cost, total_units_needed, unit_size, calc_mode, price_override)
+  VALUES (v_qc, v_sec, v_prod_a, 10, v_cost, 300, 'gal', 'units_direct', 10);
 
   PERFORM pg_temp.create_quote_version_smoke(
     v_qc, v_admin, 'presented', NULL,

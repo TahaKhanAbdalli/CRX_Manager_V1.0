@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Product, UnitConversion } from '../types';
 import {
   SECTION_NAME_SUGGESTIONS, appendSection, copyMessage, copySection, fillBlankAcres, fillHint, fillPreview, fillResult, lineIsComplete,
-  moveBlockedReason, moveSection, parseSectionAcres, passAcres, passLineCount, passPerAcre, passTotal, sectionCopyName,
+  lineMoveBlockedReason, moveBlockedReason, moveSection, parseSectionAcres, passAcres, passLineCount, passPerAcre, passTotal, sectionCopyName,
 } from './quoteSectionPasses';
 
 const line = (over: Record<string, unknown> = {}) => ({
@@ -293,6 +293,14 @@ describe('pass $/acre', () => {
       .toEqual({ kind: 'per_acre', dollars: 3 });
   });
 
+  it('is incomplete for a price saved in a unit that is no longer the stock unit (Sol: $20/qt read as $20/gal)', () => {
+    const saved = rate({ price_per_unit: 20, actual_rate: 1, rate_unit: 'gal', unit_size: 'qt' });
+    const withQt = [...conv, { unit: 'qt', factor_oz: 32, unit_type: 'liquid' }] as UnitConversion[];
+    expect(passPerAcre([saved], none, productOf, withQt)).toEqual({ kind: 'incomplete' });
+    expect(passPerAcre([{ ...saved, unit_size: 'gal' }], none, productOf, withQt)).toEqual({ kind: 'per_acre', dollars: 20 });
+    expect(passPerAcre([{ ...saved, unit_size: null }], none, productOf, withQt)).toEqual({ kind: 'per_acre', dollars: 20 });
+  });
+
   it('with the screen\'s own completeness check, a hand-typed line with no quantity keeps the pass incomplete', () => {
     const notComplete = (i: ReturnType<typeof line>) => !lineIsComplete(i, productOf(i), conv);
     const typed = rate({ price_per_unit: 10, actual_rate: 64, calc_mode: 'units_direct', total_units_needed: 5 });
@@ -305,17 +313,15 @@ describe('pass $/acre', () => {
       rate({ _key: 'c', product_id: '', acres: null })])).toEqual({ kind: 'per_acre', dollars: 5 });
   });
 
-  it('shows mixed acres, incomplete for a flagged line, or nothing for blank acres or no lines', () => {
-    expect(perAcre([rate({ acres: 100 }), rate({ acres: 90 })])).toEqual({ kind: 'mixed' });
-    expect(perAcre([rate({ acres: 100 }), rate({ acres: null })])).toBeNull();
-    expect(perAcre([rate({ acres: 100 }), rate({ acres: 0 })])).toBeNull();
-    expect(perAcre([rate({ acres: 100, _key: 'x' })], (i) => i._key === 'x')).toEqual({ kind: 'incomplete' });
-    // A typed-quantity line missing acres hides the figure even when the rest share 160 acres.
-    expect(perAcre([rate({ acres: 160 }), rate({ acres: null, calc_mode: 'units_direct' })])).toBeNull();
+  it('figures $/acre whatever the acres (Mason 2026-12-15): unequal, blank or 0 acres still show it', () => {
+    // $10/gal at 64 fl oz is $5.00/acre per line, so two lines are $10.00 at any acres.
+    const two = (a: unknown, b: unknown) => [rate({ price_per_unit: 10, actual_rate: 64, acres: a }), rate({ _key: 'b', price_per_unit: 10, actual_rate: 64, acres: b })];
+    expect(perAcre(two(200, 400))).toEqual({ kind: 'per_acre', dollars: 10 });
+    expect(perAcre(two(100, null))).toEqual({ kind: 'per_acre', dollars: 10 });
+    expect(perAcre(two(0, 0))).toEqual({ kind: 'per_acre', dollars: 10 });
+    expect(perAcre([rate({ acres: 100, _key: 'x' }), rate({ acres: 90 })], (i) => i._key === 'x')).toEqual({ kind: 'incomplete' });
     expect(perAcre([rate({ product_id: '' })])).toBeNull();
-    expect(perAcre([rate({ acres: Infinity })])).toBeNull();
-    // Unequal acres say "mixed" before a missing price is considered.
-    expect(perAcre([rate({ acres: 100, _key: 'x' }), rate({ acres: 90 })], (i) => i._key === 'x')).toEqual({ kind: 'mixed' });
+    expect(perAcre([])).toBeNull();
   });
 
   it('$0.10 + $0.20 + $0.70 totals a $1.00 pass', () => {
@@ -390,4 +396,19 @@ describe('Fill after a product change (Luna round 2)', () => {
   });
 });
 
+});
+
+describe('lineMoveBlockedReason (Mason, 2026-12-17: rearrange the products in a section)', () => {
+  const lines = [{ _key: 'a' }, { _key: 'b' }, { _key: 'c' }];
+  it('lets a line move inside a draft section, up to its ends', () => {
+    expect(lineMoveBlockedReason(lines, 'b', 'up', false, false)).toBeNull();
+    expect(lineMoveBlockedReason(lines, 'b', 'down', false, false)).toBeNull();
+    expect(lineMoveBlockedReason(lines, 'a', 'up', false, false)).toBe('Already the first product.');
+    expect(lineMoveBlockedReason(lines, 'c', 'down', false, false)).toBe('Already the last product.');
+    expect(lineMoveBlockedReason([lines[0]], 'a', 'down', false, false)).toBe('This is the only product in the section.');
+  });
+  it('keeps the order of a scheduled section and of a sent quote', () => {
+    expect(lineMoveBlockedReason(lines, 'b', 'up', true, false)).toBe('A section with a scheduled job keeps its order.');
+    expect(lineMoveBlockedReason(lines, 'b', 'up', false, true)).toBe('Products on a sent quote keep their order.');
+  });
 });
