@@ -57,9 +57,27 @@ describe('CustomerSearchPicker', () => {
     await screen.findByRole('option', { name: /Alder Farm/ });
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(onSelect).not.toHaveBeenCalled();
+    // Nothing is marked until an arrow key moves; the first Down lands on the first name (Sol, #4130).
+    expect(box.getAttribute('aria-activedescendant')).toBeNull();
     fireEvent.keyDown(box, { key: 'ArrowDown' });
     fireEvent.keyDown(box, { key: 'Enter' });
-    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'c-2' }));
+    expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'c-1' }));
+  });
+
+  it('with browseOnFocus, two Downs reach the second name, and a typed search still picks its first match on Enter', async () => {
+    mocks.limit.mockResolvedValue({ data: [{ id: 'c-1', farm_name: 'Alder Farm' }, { id: 'c-2', farm_name: 'Birch Farm' }], error: null });
+    const onSelect = vi.fn();
+    render(<CustomerSearchPicker value="" selectedLabel="" onSelect={onSelect} ariaLabel="Customer" browseOnFocus />);
+    const box = screen.getByRole('combobox', { name: 'Customer' });
+    fireEvent.focus(box);
+    await screen.findByRole('option', { name: /Alder Farm/ });
+    fireEvent.keyDown(box, { key: 'ArrowDown' });
+    fireEvent.keyDown(box, { key: 'ArrowDown' });
+    expect(box.getAttribute('aria-activedescendant')).toMatch(/-option-1$/);
+    fireEvent.change(box, { target: { value: 'farm' } });
+    await waitFor(() => expect(box.getAttribute('aria-activedescendant')).toMatch(/-option-0$/));
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'c-1' }));
   });
 
   it('with browseOnFocus, erasing the name after using the arrow keys does not let Enter pick the first customer (#4127)', async () => {

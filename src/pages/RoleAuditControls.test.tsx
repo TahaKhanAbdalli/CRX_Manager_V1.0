@@ -22,6 +22,9 @@ vi.mock('../lib/db', async (importOriginal) => ({
   supabase: { from: mocks.from, rpc: mocks.rpc },
 }));
 
+// These tests render the page without a data router; CropPrograms.test.tsx covers the unsaved-changes prompt.
+vi.mock('../hooks/useUnsavedChanges', () => ({ useUnsavedChanges: () => ({ state: 'unblocked' }) }));
+
 const cropProgram = {
   id: 'fixture-program',
   name: 'Invented Corn Program',

@@ -2059,7 +2059,8 @@ function QuoteBuilder() {
     } else {
       const sectionJobMap: Record<string, { id: string; job_number: string; status: JobStatus }> = {};
       ((sectionJobsData || []) as { id: string; job_number: string; status: JobStatus; quote_section_id: string }[])
-        .forEach((j) => { sectionJobMap[j.quote_section_id] = { id: j.id, job_number: j.job_number, status: j.status }; });
+        // A section can hold a cancelled job and the live one scheduled after it: the live one locks it.
+        .forEach((j) => { if (j.status !== 'cancelled' || !sectionJobMap[j.quote_section_id]) sectionJobMap[j.quote_section_id] = { id: j.id, job_number: j.job_number, status: j.status }; });
       setSectionJobs(sectionJobMap);
     }
 

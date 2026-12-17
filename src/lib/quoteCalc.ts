@@ -267,7 +267,7 @@ function roundedCents(dollars: bigint, denominator: bigint): bigint {
  * not usable here: the rate x acres line math reads it untrimmed, so the two would disagree (Astra).
  */
 export function exactRatePerAcreSum(
-  lines: { item: Pick<CalcItem, 'actual_rate' | 'rate_unit' | 'price_per_unit'>; product: Product | undefined }[],
+  lines: { item: RateOfLine & Pick<CalcItem, 'price_per_unit'>; product: Product | undefined }[],
   conversions: UnitConversion[],
 ): number | null {
   let p = 0n;
@@ -278,6 +278,10 @@ export function exactRatePerAcreSum(
     if ([rateUnitOf(item.rate_unit, product), stockUnitOf(product)].some((u) => u != null && u !== u.trim())) return null;
     const f = knownRateFactors(item.rate_unit, product, conversions);
     if (!f) return null;
+    // A price saved per an older stock unit is not a price per today's: no figure, never a wrong one (Sol, #4130).
+    // A label that is no unit, like "2.5 gal", says nothing about that and is left alone.
+    const saved = item.unit_size ? knownRateFactors(item.unit_size, product, conversions) : null;
+    if (saved && saved.rateOz !== saved.invOz) return null;
     const [a, b] = exactRatio([item.price_per_unit, rate, f.rateOz], [f.invOz]);
     p = p * b + a * q;
     q *= b;

@@ -293,6 +293,14 @@ describe('pass $/acre', () => {
       .toEqual({ kind: 'per_acre', dollars: 3 });
   });
 
+  it('is incomplete for a price saved in a unit that is no longer the stock unit (Sol: $20/qt read as $20/gal)', () => {
+    const saved = rate({ price_per_unit: 20, actual_rate: 1, rate_unit: 'gal', unit_size: 'qt' });
+    const withQt = [...conv, { unit: 'qt', factor_oz: 32, unit_type: 'liquid' }] as UnitConversion[];
+    expect(passPerAcre([saved], none, productOf, withQt)).toEqual({ kind: 'incomplete' });
+    expect(passPerAcre([{ ...saved, unit_size: 'gal' }], none, productOf, withQt)).toEqual({ kind: 'per_acre', dollars: 20 });
+    expect(passPerAcre([{ ...saved, unit_size: null }], none, productOf, withQt)).toEqual({ kind: 'per_acre', dollars: 20 });
+  });
+
   it('with the screen\'s own completeness check, a hand-typed line with no quantity keeps the pass incomplete', () => {
     const notComplete = (i: ReturnType<typeof line>) => !lineIsComplete(i, productOf(i), conv);
     const typed = rate({ price_per_unit: 10, actual_rate: 64, calc_mode: 'units_direct', total_units_needed: 5 });
