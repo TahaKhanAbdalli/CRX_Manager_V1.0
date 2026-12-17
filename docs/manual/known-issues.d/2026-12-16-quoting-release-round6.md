@@ -16,7 +16,6 @@
 - **MED: a preview opened before the unit list has loaded can leave out a section's price per acre** until it is opened again.
 - **MED: a write that skips the screen can store a fraction of a cent in `price_per_acre` on a rate line.** The new check only refuses non-finite numbers.
 - **LOW: a rate × acres line figured on fewer acres than the section's largest is scheduled without a question.** The job is planned on the largest acres and takes the line's own quantity, as it did before this release.
-- **MED: a hand-typed line with acres and no rate is scheduled without a question.** There is no rate to compare with, so the confirm says nothing about it. The job takes the typed quantity.
 - **MED: a late answer to Schedule job can show "(new)" for the job number** to a rep without the Job Schedule page who reopened the same booking in between. A reload shows the number.
 - **MED: a quote that was cancelled as a draft counts as sent in the migration's check.** It can only stop the apply, never change a quote.
 - **LOW: the schedule confirm says the quantity entered by hand is billed.** A job finished on fewer acres bills less.
