@@ -130,20 +130,22 @@ export const notSavedMessage = (count: number) => `Not saved: fix ${count} ${cou
 
 /**
  * Schedule job copies a typed quantity as it is, and a corrected rate no longer moves it, so the job can take more (or
- * less) than rate × acres. One sentence per line where they differ, or where they cannot be compared (Sol HIGH). The
- * job is planned on the most acres in the section, as the database does, not on each line's own (Sol round 7 HIGH).
+ * less) than rate × acres. One sentence per line where they differ, or where they cannot be compared, a cleared rate
+ * included (Sol HIGH). The job is planned on the most acres in the section, as the database does, not on each line's
+ * own (Sol round 7 HIGH).
  */
 export function typedQuantityNotes<Item extends Pick<SaveCheckItem, 'product_id' | 'calc_mode' | 'total_units_needed' | 'actual_rate' | 'rate_unit' | 'acres'> & { unit_size: string | null }>(
   items: Item[], productOf: (item: Item) => Product | undefined, conversions: UnitConversion[],
 ): string[] {
   const jobAcres = Math.max(0, ...items.map((item) => (item.product_id && item.acres) || 0));
   return items.flatMap((item) => {
-    if (!item.product_id || item.calc_mode !== 'units_direct' || !((item.actual_rate ?? 0) > 0) || !(jobAcres > 0)) return [];
+    if (!item.product_id || item.calc_mode !== 'units_direct' || !(jobAcres > 0)) return [];
     const product = productOf(item);
     const needed = product ? unitsForAcres(jobAcres, item, product, conversions) : null;
     if (needed != null && needed === item.total_units_needed) return [];
     const unit = item.unit_size?.trim() || (product && stockUnitOf(product)) || 'units';
     const has = `"${product?.product_name ?? 'A product'}" has ${item.total_units_needed ?? 0} ${unit} entered by hand`;
+    if (!((item.actual_rate ?? 0) > 0)) return [`${has} and no rate, so it can't be checked against the job's ${jobAcres} acres.`];
     const rule = item.acres === jobAcres ? 'rate × acres' : `rate × the job's ${jobAcres} acres`;
     return [needed == null ? `${has}; it can't be compared with ${rule}.` : `${has}; ${rule} needs ${needed} ${unit}.`];
   });
