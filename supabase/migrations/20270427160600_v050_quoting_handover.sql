@@ -5,11 +5,13 @@
 -- on the same quoting code live runs today.
 -- ============================================================================
 -- SQL is scripts/smoke/quoting-release-reverse.sql plus one guard. 20270427160400 (first-send check) is not touched.
--- NEVER ON ITS OWN: until 20270429130000 has run, live is back on the old quoting rules. Apply the whole batch in one
---   quiet window, straight after this file.
+-- ONE TRANSACTION WITH THE WHOLE BATCH: while this is committed alone, quoting runs the old rules, and a booking draw or
+--   a sent quote saved then stays wrong afterwards (Sol HIGH). So the commit is refused where quotes exist unless the
+--   originals have put the live bodies back by then: apply-migration-file.mjs --batch. An empty database (a rebuild from
+--   the files, one transaction per file) has nothing to protect and passes.
 -- STAGING: recorded, never run (its originals already ran); pinned in .github/scripts/db-apply.mjs.
 -- DATA: none. Per-acre figures already refigured stay.
--- APPLY: as ONE transaction.  ROLLBACK: re-run 20270427160300_quoting_release.sql, before any original has run.
+-- APPLY: first file of the v0.5.0 --batch.  ROLLBACK: a refused or failed batch rolls back whole; live keeps today's rules.
 
 SET LOCAL lock_timeout = '5s';
 CREATE TEMP TABLE v050_quoting_handover_tx ON COMMIT DROP AS SELECT pg_current_xact_id()::text AS transaction_id;
@@ -978,3 +980,43 @@ BEGIN
   END IF;
 END;
 $postflight$;
+
+-- Checked at COMMIT: the six bodies and the three triggers live has today are back, or the database holds no quotes.
+CREATE FUNCTION pg_temp.v050_quoting_handover_finished() RETURNS trigger
+LANGUAGE plpgsql SET search_path TO 'public', 'pg_temp'
+AS $finished$
+DECLARE
+  v_bad text;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM public.quotes) THEN RETURN NULL; END IF;
+  SELECT string_agg(e.sig, ', ') INTO v_bad
+    FROM (VALUES
+      ('public._create_quote_version_owner_impl(uuid,uuid,text,text)', '2bdc517b52fcc63ac6c626449aafd43f', true, 'v', '{postgres=X/postgres,service_role=X/postgres}'),
+      ('public._create_job_from_quote_section_replay_impl_20261015(uuid,uuid,uuid,text)', '64a8dd0ca3457e3408a8e3a5dd3f43b4', true, 'v', '{postgres=X/postgres}'),
+      ('public.get_purchasing_plan(integer)', '10bc300591ca2252c0114ab147d20fa5', true, 's', '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'),
+      ('public._booking_line_remaining(uuid)', '1e79a6f8ca90199ca4b675fc98636c71', false, 's', '{postgres=X/postgres,service_role=X/postgres}'),
+      ('public._quote_item_per_acre_from_rate_20270428()', 'e8a6feb40569ce6dbdbf008a61277086', false, 'v', '{postgres=X/postgres}'),
+      ('public._job_chemical_unit_convertible()', 'f72fb15c8e5e5274f6e5ea9a659d2ca1', true, 'v', '{postgres=X/postgres}')
+    ) AS e(sig, body_md5, secdef, vol, acl)
+    LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
+   WHERE p.oid IS NULL
+      OR md5(replace(p.prosrc, chr(13), '')) <> e.body_md5
+      OR pg_get_userbyid(p.proowner) <> 'postgres' OR p.prosecdef IS DISTINCT FROM e.secdef OR p.provolatile::text <> e.vol
+      OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
+      OR ARRAY(SELECT unnest(p.proacl)::text ORDER BY 1) IS DISTINCT FROM ARRAY(SELECT unnest(e.acl::aclitem[])::text ORDER BY 1)
+      OR (SELECT count(*) FROM pg_proc o WHERE o.pronamespace = p.pronamespace AND o.proname = p.proname) <> 1;
+  IF v_bad IS NOT NULL OR (
+    SELECT count(*) FROM pg_trigger t
+     WHERE t.tgenabled = 'O' AND NOT t.tgisinternal
+       AND ((t.tgrelid = 'public.quote_items'::regclass AND t.tgname = 'trigger_d_quote_item_per_acre_from_rate')
+         OR (t.tgrelid = 'public.job_chemicals'::regclass AND t.tgname IN ('job_chemicals_unit_convertible', 'job_chemicals_unit_convertible_kept')))
+  ) <> 3 THEN
+    RAISE EXCEPTION 'V050_QUOTING_HANDOVER_ALONE: apply this with every v0.5.0 migration in one transaction (--batch); still on the old quoting rules: %', COALESCE(v_bad, 'a quote line or job line trigger');
+  END IF;
+  RETURN NULL;
+END;
+$finished$;
+CREATE CONSTRAINT TRIGGER v050_quoting_handover_finished
+  AFTER INSERT ON pg_temp.v050_quoting_handover_tx DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION pg_temp.v050_quoting_handover_finished();
+INSERT INTO pg_temp.v050_quoting_handover_tx SELECT pg_current_xact_id()::text;
