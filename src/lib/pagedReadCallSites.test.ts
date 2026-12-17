@@ -58,6 +58,7 @@ const SHARED_FILES = [
 // money, check, compliance and lookup panels. A file listed here must still exist.
 const COMPONENT_FILES = [
   'blendtickets/ManualTicketCreate.tsx',
+  'crop-programs/CropProgramSectionsEditor.tsx',
   'customers/CustomerContacts.tsx',
   'dashboard/CallbackAssignmentModal.tsx',
   'dashboard/SalesFollowUps.tsx',

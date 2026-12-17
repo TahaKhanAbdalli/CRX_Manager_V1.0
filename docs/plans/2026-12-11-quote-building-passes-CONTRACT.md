@@ -84,6 +84,8 @@ Sources of the decisions: master list v3 PR 7 and action plan v2 PR C1 (`docs/pl
 - The box value belongs to its section (by `_key`), is cleared after Fill and on reload, does not mark the quote unsaved, and is never saved.
 
 ### F2 Pass $/acre (staff, while building)
+
+> **Superseded 2026-12-15 (Mason):** the mixed-acres rule below is replaced. A pass's $/acre is now the sum of each line's exact price × rate, shown whatever the acres; see `docs/manual/decision-log.d/2026-12-15-quote-pass-per-acre-ignores-acres.md`.
 - Lines that count = lines with a product (the same set Save sends, QB:2777). Section total = `computeQuoteTotals(lines).totalPrice`, a **dollars number** already exact to the cent (summed internally in bigint cents, quoteCalc.ts:260-280). $/acre = `exactRound2([total], [acres])` (exact decimal division, one rounding half away from zero, quoteCalc.ts:120-136). Shown as "$X.XX / acre".
 - With no product lines or any missing or nonpositive acreage, leave the summary blank. If all acres are positive but different, show “Mixed acres”. For common positive acres show a numeric figure only when every counted line is complete as described in the December 12 revision, with no missing-tier-price warning. Otherwise show “Incomplete line” for common positive acres and keep the underlying warning visible. A legitimately priced $0 line counts.
 - Selling price only, never cost. Shown wherever the section header shows on the building screen (draft, revised, frozen) except Customer view. Not on preview, print or PDF (PR 10).

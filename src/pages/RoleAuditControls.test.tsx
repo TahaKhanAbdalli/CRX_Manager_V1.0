@@ -161,7 +161,7 @@ describe('role audit controls', () => {
     fireEvent.click(save);
     expect(update).toHaveBeenCalledTimes(1);
     finishAudit();
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Program Name' })).toBeNull());
   });
 
   // Mason's QA, 2026-12-17: the rate box wiped a typed 0, so 0.09 typed one key at a time was saved as 9.
@@ -174,7 +174,7 @@ describe('role audit controls', () => {
     });
     render(<CropPrograms />);
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
-    const rate = screen.getByRole<HTMLInputElement>('spinbutton', { name: 'Rate for item 1' });
+    const rate = screen.getByRole<HTMLInputElement>('spinbutton', { name: /^Rate for item 1/ });
     fireEvent.change(rate, { target: { value: '' } });
     // Each key lands on what the box shows; a browser reports "0." as 0.
     fireEvent.change(rate, { target: { value: `${rate.value}0` } });
@@ -197,7 +197,7 @@ describe('role audit controls', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('error', expect.stringContaining('changed by someone else')));
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Program Name' })).toBeInTheDocument();
     expect(mocks.logActivity).not.toHaveBeenCalled();
   });
 
