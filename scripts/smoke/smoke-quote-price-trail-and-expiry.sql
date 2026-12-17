@@ -13,7 +13,8 @@
 --      line still needs the tick
 --   G  an owning rep cannot set expires_at directly (update or insert); a permitted column still
 --      saves, so the refusal is the column grant and not row security
---   H  a send still sets the expiry, and a past date picked for it is still refused
+--   H  a send still sets the expiry, and a past date picked for it is still refused; H3 a quote with a later
+--      season (rollover) runs to that season's end, an earlier season keeps today's (20270428100000)
 --   I  sent 9.00 then 7.50, rewind to 9.00, save 8.50 with no tick: Convert refused
 --   J  a ticked raise to 12.00, then a cut to 11.00 with no tick: converts at 11.00
 --   L  sent 9.00, cut to 8.00 and sent, 9.00 sent again by rewind, rewind to 8.00: Convert refused,
@@ -50,6 +51,7 @@ DECLARE
   v_rv bigint;
   v_rows integer;
   v_today date := (now() AT TIME ZONE 'America/Chicago')::date;
+  v_case integer;
 BEGIN
   SELECT id INTO v_admin FROM profiles
   WHERE role = 'admin' AND is_active = true
@@ -333,6 +335,24 @@ BEGIN
     GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
     IF v_err NOT LIKE 'QUOTE_EXPIRY_IN_PAST%' THEN RAISE EXCEPTION 'SMOKE_FAIL: (H) send: %', v_err; END IF;
   END;
+  -- H3/H4 (20270428100000, Mason 2026-12-10): a quote with a later season (a rollover sets it) runs to the end of
+  -- that season; an earlier season keeps today's season end. The season is set directly, as rollover's INSERT does.
+  FOR v_case IN SELECT unnest(ARRAY[1, 0, -1]) LOOP
+    v_res := save_quote(NULL, jsonb_build_object(
+        'quote_number', '[SMOKE] TRAIL-H3-' || v_case || '-' || v_suffix, 'customer_id', v_c1, 'status', 'draft',
+        'tier', 1, 'commission_split', '{"splits": []}'::jsonb),
+      v_sections, v_admin, 'smk-trail-save-H3-' || v_case || '-' || v_suffix);
+    v_id := (v_res->>'quote_id')::uuid;
+    UPDATE quotes SET season = compute_season(v_today) + v_case WHERE id = v_id;
+    PERFORM create_quote_version(v_id, v_admin, 'presented', 'smk-trail-v1-H3-' || v_case || '-' || v_suffix,
+      (SELECT row_version FROM quotes WHERE id = v_id));
+    IF (SELECT expires_at FROM quotes WHERE id = v_id)
+       IS DISTINCT FROM season_end_date(compute_season(v_today) + GREATEST(v_case, 0)) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: (H3) season % sent with expiry %, expected the end of season %',
+        compute_season(v_today) + v_case, (SELECT expires_at FROM quotes WHERE id = v_id),
+        compute_season(v_today) + GREATEST(v_case, 0);
+    END IF;
+  END LOOP;
 
   -- --------------------------------------------------------------------
   -- I: 8.50 is below the rewound price but above the last sent 7.50, and nobody ticked.

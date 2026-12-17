@@ -102,11 +102,116 @@ export function savedPriceUnit(line: { price_unit?: string | null; unit_size: st
   return line.unit_size || (line.product ? stockUnitOf(line.product) : null) || line.price_unit || null;
 }
 
+/**
+ * The PDF's rate unit as the screen reads it (a blank seed/each unit is the stock unit) and the line's $/acre:
+ * a hand-typed line's comes from its rate, so it prints without acres too; a rate x acres line needs acres
+ * (PR 10). A real $0.00 prints. A hand-typed line saved before that rule stored 0 for a priced product: that
+ * stale 0 stays off the PDF, as before, until the line is refigured (Sol, v0.5.0 release review).
+ */
+export function pdfLineRate(i: {
+  product?: Product | null; rate_unit: string | null; calc_mode?: string | null; actual_rate: number | null;
+  acres: number | null; price_per_acre: number | null; price_per_unit: number | null; oz_per_acre?: number | null;
+}): { rate_unit: string; price_per_acre: number | undefined } {
+  // A rate-figured line always has oz/acre; a stale one saved before the rule has none. A rate-figured $0.00 prints.
+  const staleZero = i.calc_mode === 'units_direct' && i.price_per_acre === 0 && (i.price_per_unit ?? 0) > 0 && !((i.oz_per_acre ?? 0) > 0);
+  const shows = i.calc_mode === 'units_direct' ? (i.actual_rate ?? 0) > 0 : (i.acres ?? 0) > 0;
+  return {
+    rate_unit: (i.product ? rateUnitOf(i.rate_unit, i.product) : i.rate_unit) || '',
+    price_per_acre: shows && !staleZero ? i.price_per_acre ?? undefined : undefined,
+  };
+}
+
 /** A blank seed/each rate unit means the stock unit, never the 1-oz default. */
 export function rateUnitOf(rateUnit: string | null | undefined, product: Product): string | null {
   return (product.product_form === 'seed' || product.product_form === 'each') && !rateUnit?.trim()
     ? product.inventory_unit
     : rateUnit ?? null;
+}
+
+/**
+ * A hand-typed line's rate and stock unit factors, only when both units are known: never the
+ * fallback factor 1 for a blank or unknown unit (Luna, 2026-12-14). The same unit on both sides
+ * (a seed or each line counts in its own unit) needs no conversion; a liquid rate never converts to a
+ * dry stock unit or the other way (Luna round 2: a bulk-imported line can carry one).
+ */
+function knownRateFactors(rateUnit: string | null, product: Product, conversions: UnitConversion[]): { rateOz: number; invOz: number } | null {
+  const rate = rateUnitOf(rateUnit, product)?.trim().toLowerCase();
+  const stock = stockUnitOf(product)?.trim().toLowerCase();
+  if (!rate || !stock) return null;
+  const known = (unit: string) => conversions.find((c) => c.unit.toLowerCase() === unit && c.factor_oz > 0);
+  if (rate === stock) {
+    // Seed and each lines count in their own unit (bags, units); any other unknown unit stays blank (Sol).
+    const f = known(stock)?.factor_oz ?? (['seed', 'each'].includes(product.product_form ?? '') ? 1 : undefined);
+    return f ? { rateOz: f, invOz: f } : null;
+  }
+  const r = known(rate);
+  const i = known(stock);
+  // A plain "oz" rate on dry stock means weight ounces (KI-114), as rate x acres lines read it.
+  if (!r || !i || (r.unit_type !== i.unit_type && !(rate === 'oz' && i.unit_type === 'dry'))) return null;
+  return { rateOz: r.factor_oz, invOz: i.factor_oz };
+}
+
+/** Stocked in a count unit (Ea or Unit): save_quote refuses a fractional quantity (WHOLE_ITEMS_ONLY). */
+export function sellsWholeItems(product: Product | undefined): boolean {
+  const unit = product ? stockUnitOf(product)?.replace(/\s+/g, '').toLowerCase() : undefined;
+  return unit === 'ea' || unit === 'unit';
+}
+
+/** The rate fields, with the unit a saved quantity was counted in (blank on a line not saved yet: the stock unit). */
+type RateOfLine = Pick<CalcItem, 'actual_rate' | 'rate_unit'> & { unit_size?: string | null };
+
+// A quantity saved before the product's stock unit changed is not in today's unit: 10 quarts are not 10 gallons (Sol).
+function countedInStockUnit(item: RateOfLine, product: Product, conversions: UnitConversion[]): boolean {
+  const saved = item.unit_size?.trim().toLowerCase();
+  if (!saved || saved === stockUnitOf(product)?.trim().toLowerCase()) return true;
+  const f = knownRateFactors(saved, product, conversions);
+  return !!f && f.rateOz === f.invOz;
+}
+
+/** The acres a typed quantity covers at the line's rate (quantity ÷ rate), or null with no rate or an unknown unit. */
+export function acresForUnits(
+  units: number | null,
+  item: RateOfLine,
+  product: Product,
+  conversions: UnitConversion[],
+): number | null {
+  const rate = item.actual_rate || 0;
+  const f = knownRateFactors(item.rate_unit, product, conversions);
+  if (units == null || !(units > 0) || !(rate > 0) || !f || !countedInStockUnit(item, product, conversions)) return null;
+  return exactRound2([units, f.invOz], [rate, f.rateOz]);
+}
+
+/** The quantity rate x acres needs (what Refigure qty sets), or null with no acres, no rate or an unknown unit. */
+export function unitsForAcres(
+  acres: number | null,
+  item: RateOfLine,
+  product: Product,
+  conversions: UnitConversion[],
+): number | null {
+  const rate = item.actual_rate || 0;
+  const f = knownRateFactors(item.rate_unit, product, conversions);
+  if (acres == null || !(acres > 0) || !(rate > 0) || !f || !countedInStockUnit(item, product, conversions)) return null;
+  return exactRound2([rate, acres, f.rateOz], [f.invOz]);
+}
+
+// PostgreSQL can return special numeric values as strings, which survive JSON serialization.
+export function finiteQuoteRate(rate: number | null): number | null {
+  return Number.isFinite(rate) ? rate : null;
+}
+
+/** A hand-typed line's $/acre and oz/acre from its rate (never quantity ÷ acres), or blank with no usable rate. */
+function ratePerAcre(
+  item: Pick<CalcItem, 'actual_rate' | 'rate_unit'>,
+  pricePerUnit: number,
+  product: Product,
+  conversions: UnitConversion[],
+): { oz_per_acre: number | null; price_per_acre: number | null } {
+  const actualRate = finiteQuoteRate(item.actual_rate) ?? 0;
+  const f = actualRate > 0 ? knownRateFactors(item.rate_unit, product, conversions) : null;
+  return {
+    oz_per_acre: f ? exactRound2([actualRate, f.rateOz]) : null,
+    price_per_acre: f ? exactRound2([pricePerUnit, actualRate, f.rateOz], [f.invOz]) : null,
+  };
 }
 
 /** Core pricing recalculation — pure function (no React deps) */
@@ -130,17 +235,54 @@ export function exactRound2(nums: number[], dens: number[] = []): number {
   return Number(exactRoundedCents(nums, dens)) / 100;
 }
 
-function exactRoundedCents(nums: number[], dens: number[] = []): bigint {
-  let p = 100n;
+// The exact ratio product(nums) / product(dens), as [numerator, denominator].
+function exactRatio(nums: number[], dens: number[] = []): [bigint, bigint] {
+  let p = 1n;
   let q = 1n;
   for (const n of nums) { const [a, b] = decimalOf(n); p *= a; q *= b; }
   for (const d of dens) { const [a, b] = decimalOf(d); p *= b; q *= a; }
+  return [p, q];
+}
+
+function exactRoundedCents(nums: number[], dens: number[] = []): bigint {
+  return roundedCents(...exactRatio(nums, dens));
+}
+
+// p / q dollars to whole cents, half away from zero; 0 for a zero denominator.
+function roundedCents(dollars: bigint, denominator: bigint): bigint {
+  let p = dollars * 100n;
+  let q = denominator;
   if (q === 0n) return 0n;
   const negative = (p < 0n) !== (q < 0n);
   if (p < 0n) p = -p;
   if (q < 0n) q = -q;
   const cents = p / q + (2n * (p % q) >= q ? 1n : 0n);
   return (negative ? -1n : 1n) * cents;
+}
+
+/**
+ * A pass's selling $/acre: every line's exact price × rate (in stock units) per acre, summed exactly and
+ * rounded once (Mason, 2026-12-14: $/acre comes from the rate, never the quantity bought). Null when any
+ * line has no product or no usable rate, so the pass shows as incomplete. A unit with stray spaces is
+ * not usable here: the rate x acres line math reads it untrimmed, so the two would disagree (Astra).
+ */
+export function exactRatePerAcreSum(
+  lines: { item: Pick<CalcItem, 'actual_rate' | 'rate_unit' | 'price_per_unit'>; product: Product | undefined }[],
+  conversions: UnitConversion[],
+): number | null {
+  let p = 0n;
+  let q = 1n;
+  for (const { item, product } of lines) {
+    const rate = item.actual_rate || 0;
+    if (!product || !(rate > 0) || !Number.isFinite(rate) || !Number.isFinite(item.price_per_unit)) return null;
+    if ([rateUnitOf(item.rate_unit, product), stockUnitOf(product)].some((u) => u != null && u !== u.trim())) return null;
+    const f = knownRateFactors(item.rate_unit, product, conversions);
+    if (!f) return null;
+    const [a, b] = exactRatio([item.price_per_unit, rate, f.rateOz], [f.invOz]);
+    p = p * b + a * q;
+    q *= b;
+  }
+  return Number(roundedCents(p, q)) / 100;
 }
 
 /**
@@ -192,22 +334,14 @@ export function recalcItem<T extends CalcItem>(
     const enteredUnits = item.total_units_needed || 0;
     const billed = billedLine(pricePerUnit, cost, [enteredUnits]);
 
-    // Back-calculate rate if acres is also set (informational); save_quote uses the entered units
-    const acres = item.acres || 0;
-    let ozPerAcre: number | null = item.oz_per_acre;
-    let pricePerAcre: number | null = item.price_per_acre;
-    if (acres > 0 && inventoryUnitFactorOz > 0) {
-      ozPerAcre = exactRound2([enteredUnits, inventoryUnitFactorOz], [acres]);
-      pricePerAcre = exactRound2([pricePerUnit, enteredUnits], [acres]);
-    }
-
+    // Per acre always comes from the rate, never quantity ÷ acres: buying 50 gal when 47.9 is
+    // needed must not raise the grower's $/acre. No rate: blank (Mason, 2026-12-14).
     return {
       ...item,
       ...priceUnit,
       price_per_unit: pricePerUnit,
       current_cost: cost,
-      oz_per_acre: ozPerAcre,
-      price_per_acre: pricePerAcre,
+      ...ratePerAcre(item, pricePerUnit, product, conversions),
       total_units_needed: billed.units,
       total_price: billed.totalPrice,
       profit: billed.profit,
