@@ -67,9 +67,13 @@ async function startDraft(page: Page, units = 2) {
   await qty(page).fill(String(units));
 }
 
+/** The typed quantity filled the line's blank acres (#3943), so the first Save asks once if they are right. */
+const acresAreRight = (page: Page) => page.getByRole('button', { name: "Yes, they're right" }).click();
+
 async function saveNew(page: Page) {
   const saved = page.waitForResponse((response) => response.url().endsWith('/rpc/save_quote'));
   await saveDraft(page).click();
+  await acresAreRight(page);
   expect((await saved).ok()).toBe(true);
   await expect(page).toHaveURL(/\/quotes\/[0-9a-f-]{36}$/i);
   await expect(saveDraft(page)).toBeDisabled();
@@ -85,6 +89,7 @@ test('#3672: an edit typed straight after a new quote\'s first Save is kept (5 r
     await startDraft(page, 2);
     const saved = page.waitForResponse((response) => response.url().endsWith('/rpc/save_quote'));
     await saveDraft(page).click();
+    await acresAreRight(page);
     await saved;
     // Typed as soon as a Quantity box can take it: the page must not drop it when the saved quote reloads.
     await qty(page).fill('7');
@@ -97,6 +102,36 @@ test('#3672: an edit typed straight after a new quote\'s first Save is kept (5 r
     await expect.poll(() => savedQty(quoteId), { timeout: 45_000 }).toBe('7');
   }
   await shot(page, '3672-edit-kept-after-first-save');
+});
+
+test('the acres question: "Let me check" saves nothing, "Yes" saves, and auto-save never answers it', async ({ page }) => {
+  test.setTimeout(240_000);
+  const watch = watchSaves(page);
+  await startDraft(page, 2);
+  await saveDraft(page).click();
+  await page.getByRole('button', { name: 'Let me check', exact: true }).click();
+  await expect(page.getByText('Figured from quantity: check')).toBeVisible();
+  await expect(page).toHaveURL(/\/quotes\/new$/);
+  expect(watch.statuses).toEqual([]);
+  const quoteId = await saveNew(page);
+  expect(watch.statuses).toEqual(['draft']);
+  // 2 gal at 2 gal/acre.
+  const savedAcres = () => localSql(`SELECT trim_scale(acres::numeric) FROM public.quote_items WHERE quote_id = '${quoteId}'`);
+  expect(savedAcres()).toBe('1');
+
+  // Acres figured again and not yet checked: auto-save leaves them to the rep.
+  await page.getByLabel('Acres', { exact: true }).fill('');
+  await qty(page).fill('6');
+  await expect(page.getByText('Figured from quantity: check')).toBeVisible();
+  await page.waitForTimeout(TICK);
+  expect(watch.statuses).toEqual(['draft']);
+  expect(savedQty(quoteId)).toBe('2');
+  await expect(unsaved(page)).toBeVisible();
+  await saveDraft(page).click();
+  await acresAreRight(page);
+  await expect.poll(savedAcres).toBe('3');
+  expect(savedQty(quoteId)).toBe('6');
+  watch.stop();
 });
 
 test('auto-save: a saved draft saves itself, never a new quote, and never holds, sends or versions', async ({ page }) => {
@@ -297,6 +332,8 @@ test('auto-save: waits while a new line has no product, whose boxes stay locked 
   await page.getByRole('button', { name: 'Select product', exact: true }).last().click();
   await page.getByPlaceholder(/search by name, SKU, category, or vendor/i).fill(product.name);
   await page.getByRole('dialog', { name: 'Select Product' }).getByRole('button', { name: new RegExp(product.name) }).click();
+  // Acres the rep types are not asked about, so the next tick saves without a question.
+  await page.getByLabel('Acres', { exact: true }).last().fill('10');
   await page.getByRole('spinbutton', { name: 'Quantity' }).last().fill('4');
   await expect(line(page)).toHaveText(/^Auto-saved /, { timeout: TICK + 15_000 });
   expect(watch.statuses).toEqual(['draft']);

@@ -284,14 +284,16 @@ export function lineIsComplete(item: CalcItem, product: Product | undefined, con
   return known(stock) && known(rate);
 }
 
-export type PassPerAcre = { kind: 'per_acre'; dollars: number } | { kind: 'mixed' } | { kind: 'incomplete' } | null;
+export type PassPerAcre = { kind: 'per_acre'; dollars: number } | { kind: 'incomplete' } | null;
 
 /**
  * F2: a pass's selling price per acre: the sum of every line's exact price × rate, rounded once
  * (exactRatePerAcreSum). Never the total ÷ acres: a bought quantity (50 gal for 47.9 needed) or a
  * rounded billed quantity must not move it (Mason, 2026-12-14).
- * "mixed" for unequal acres; "incomplete" for common acres with a line `incomplete` flags (not countable,
- * or missing its tier price) or with no usable rate; nothing for blank acres or no lines. Never uses cost.
+ * Acres never matter: unequal or blank acres still get a figure (Mason, 2026-12-15: "always offer a
+ * price per acre ... strictly off the price per unit and entered rate"). "incomplete" for a line
+ * `incomplete` flags (not countable, or missing its tier price) or with no usable rate; nothing for no
+ * lines. Never uses cost.
  */
 export function passPerAcre<I extends CalcItem>(
   items: I[],
@@ -299,9 +301,8 @@ export function passPerAcre<I extends CalcItem>(
   productOf: (item: I) => Product | undefined,
   conversions: UnitConversion[],
 ): PassPerAcre {
-  const acres = passAcres(items);
-  if (acres?.kind !== 'common') return acres;
   const lines = productLines(items);
+  if (lines.length === 0) return null;
   if (lines.some(incomplete)) return { kind: 'incomplete' };
   const dollars = exactRatePerAcreSum(lines.map((item) => ({ item, product: productOf(item) })), conversions);
   return dollars == null ? { kind: 'incomplete' } : { kind: 'per_acre', dollars };

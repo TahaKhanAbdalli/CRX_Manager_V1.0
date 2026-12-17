@@ -8357,6 +8357,46 @@ describe('QuoteBuilder', () => {
       }
     });
 
+    it('a refused save from Mark as presented on an unchanged saved draft lists why in the preview', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'quotes' ? { ...fixture.quote, customer: QUOTE_FIXTURE_CUSTOMER }
+        : table === 'quote_sections' ? [fixture.section] : table === 'customers' ? [QUOTE_FIXTURE_CUSTOMER]
+          : table === 'products' ? [fixture.product] : [], error: null }));
+      renderQuoteBuilder(fixture.quote.id);
+      await screen.findByRole('heading', { level: 1, name: fixture.quote.quote_number });
+      const dialog = await openPreview();
+      expect(within(dialog).queryByRole('button', { name: 'Save quote' })).not.toBeInTheDocument();
+
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Mark as presented' }));
+      // A section left just quoting asks first; go on past that reminder.
+      const goOn = screen.queryAllByRole('button', { name: 'Mark as presented' });
+      if (goOn.length > 1) fireEvent.click(goOn.at(-1)!);
+      const problems = await within(dialog).findByRole('alert', { name: 'Problems to fix before saving' });
+      expect(problems).toHaveTextContent('has no products');
+      expect(screen.getByRole('dialog', { name: 'Preview and send' })).toBeInTheDocument();
+      expect(mockRpc.mock.calls.some(([name]) => name === 'create_quote_version')).toBe(false);
+    });
+
+    it('a refused Save quote keeps the preview open and lists why there, each item jumping to its box', async () => {
+      mockFrom.mockImplementation((table: string) => buildChain({ data: table === 'customers'
+        ? [{ ...QUOTE_FIXTURE_CUSTOMER, default_commission_split: { splits: [] } }] : [], error: null }));
+      mockRpc.mockImplementation((name: string) => Promise.resolve({ data: name === 'generate_quote_number' ? 'Q-new-refused' : null, error: null }));
+      renderQuoteBuilder();
+      fireEvent.change(await screen.findByRole('combobox', { name: 'Customer' }), { target: { value: 'Farm' } });
+      fireEvent.click(await screen.findByRole('option', { name: /Farm/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add one' }));
+      const dialog = await openPreview();
+
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save quote' }));
+      const problems = await within(dialog).findByRole('alert', { name: 'Problems to fix before saving' });
+      expect(problems).toHaveTextContent('Not saved: fix 1 item.');
+      expect(screen.getByRole('dialog', { name: 'Preview and send' })).toBeInTheDocument();
+      expect(mockRpc.mock.calls.filter(([name]) => name === 'save_quote')).toHaveLength(0);
+
+      fireEvent.click(within(problems).getAllByRole('button')[0]);
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Preview and send' })).not.toBeInTheDocument());
+    });
+
     it('a new quote saved from the preview keeps the PDF layout picked there', async () => {
       const fixture = makeQuoteFixture('draft', 7);
       const tpl = (id: string, name: string, columns: string[], isDefault: boolean) => ({
@@ -8589,7 +8629,7 @@ describe('QuoteBuilder', () => {
       fireEvent.click(within(preview).getByRole('button', { name: 'Mark as presented' }));
       const check = await screen.findByRole('alertdialog', { name: 'Check the prices set by hand' });
       expect(rpcNames()).not.toContain('save_quote');
-      fireEvent.click(within(check).getByRole('button', { name: 'Keep them and send' }));
+      fireEvent.click(within(check).getByRole('button', { name: 'Keep prices and mark as presented' }));
       await waitFor(() => expect(rpcNames()).toContain('create_quote_version'));
     });
 
@@ -8655,7 +8695,7 @@ describe('QuoteBuilder', () => {
       const check = await screen.findByRole('alertdialog', { name: 'Check the prices set by hand' });
       expect(check).toHaveTextContent('Product: $15.00 (tier 1 price $12.00)');
       expect(rpcNames()).not.toContain('create_quote_version');
-      fireEvent.click(within(check).getByRole('button', { name: 'Keep them and send' }));
+      fireEvent.click(within(check).getByRole('button', { name: 'Keep prices and email grower' }));
       await waitFor(() => expect(mockSendEmail).toHaveBeenCalledTimes(1));
       const saved = mockRpc.mock.calls.find(([name]) => name === 'save_quote')![1] as { p_sections: Array<{ items: Line[] }> };
       expect(saved.p_sections[0].items[0]).toEqual(expect.objectContaining({ price_per_unit: 15, price_override: 15 }));
@@ -8673,7 +8713,7 @@ describe('QuoteBuilder', () => {
       expect(check).toHaveTextContent('Product: $12.00 (tier 1 price $12.00)');
       // Luna r1: no edit can slip in between the click and what is saved, frozen and emailed.
       expect(screen.getByPlaceholderText(/top of the quote/i)).toBeDisabled();
-      fireEvent.click(within(check).getByRole('button', { name: 'Keep them and send' }));
+      fireEvent.click(within(check).getByRole('button', { name: 'Keep prices and email grower' }));
       await waitFor(() => expect(mockSendEmail).toHaveBeenCalledTimes(1));
     });
 
@@ -8823,7 +8863,7 @@ describe('QuoteBuilder', () => {
       serveDraft({ ...RATE_LINE, acres: null });
       await emailIt();
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Not saved: fix 1 item.'));
-      expect(screen.getByText(/has a rate but no acres/)).toBeInTheDocument();
+      expect(within(screen.getByRole('alert', { name: 'Problems to fix before saving' })).getByText(/has a rate but no acres/)).toBeInTheDocument();
       expect(rpcNames()).not.toContain('create_quote_version');
       expect(mockSendEmail).not.toHaveBeenCalled();
     });
@@ -8832,7 +8872,7 @@ describe('QuoteBuilder', () => {
       serveDraft({ ...RATE_LINE, rate_unit: null, acres: 40 });
       await emailIt();
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', 'Not saved: fix 1 item.'));
-      expect(screen.getByText(/has a rate but no unit/)).toBeInTheDocument();
+      expect(within(screen.getByRole('alert', { name: 'Problems to fix before saving' })).getByText(/has a rate but no unit/)).toBeInTheDocument();
       expect(rpcNames()).not.toContain('create_quote_version');
       expect(mockSendEmail).not.toHaveBeenCalled();
     });
@@ -9014,10 +9054,13 @@ describe('QuoteBuilder load failures', () => {
     it('offers the nine pass names while keeping free typing', async () => {
       setUpPasses();
       const name = await screen.findByRole('combobox', { name: 'Section name' });
-      expect(name).toHaveAttribute('list', 'section-name-suggestions');
-      const options = Array.from(document.querySelectorAll('#section-name-suggestions option')).map((o) => (o as HTMLOptionElement).value);
+      // Opening lists every suggestion even while the box holds a name (the browser list hid them; Mason 2026-12-15).
+      fireEvent.focus(name);
+      const options = within(await screen.findByRole('listbox')).getAllByRole('option').map((o) => o.textContent);
       expect(options).toEqual(['Burndown', 'Pre-emerge corn', 'Post-emerge corn', 'Pre-emerge soybean', 'Post-emerge soybean',
         'Fungicide corn', 'Fungicide soybean', 'Side dress', 'Seed treatment']);
+      fireEvent.mouseDown(within(screen.getByRole('listbox')).getByRole('option', { name: 'Side dress' }));
+      expect(name).toHaveValue('Side dress');
       fireEvent.change(name, { target: { value: 'My own pass' } });
       expect(name).toHaveValue('My own pass');
     });
@@ -9560,18 +9603,20 @@ describe('QuoteBuilder load failures', () => {
       expect(await screen.findByText('$0.30 per acre for this section')).toBeInTheDocument();
     });
 
-    it('shows each pass’s selling $/acre while building, mixed acres, and nothing in Customer view', async () => {
+    it('shows each pass’s selling $/acre while building, even with unequal acres, and nothing in Customer view', async () => {
       const fixture = makeQuoteFixture('draft', 7);
       const second = { ...fixture.section, id: 'section-2', section_name: 'Burndown', sort_order: 2 };
       setUpPasses({ sections: [{ ...fixture.section, sort_order: 1, section_name: 'Pre-emerge corn' }, second], items: [
         // Hand-typed lines add their rate $/acre: $10.00 + $2.35.
         { ...fixture.item, id: 'a1', acres: 100, total_units_needed: 100, total_price: 1000.01, actual_rate: 1, rate_unit: 'gal', price_per_acre: 10 },
         { ...fixture.item, id: 'a2', acres: 100, total_units_needed: 23.45, total_price: 234.55, actual_rate: 0.235, rate_unit: 'gal', price_per_acre: 2.35 },
-        { ...fixture.item, id: 'b1', section_id: 'section-2', acres: 100 },
-        { ...fixture.item, id: 'b2', section_id: 'section-2', acres: 90 },
+        { ...fixture.item, id: 'b1', section_id: 'section-2', acres: 100, total_units_needed: 100, total_price: 1000.01, actual_rate: 1, rate_unit: 'gal' },
+        { ...fixture.item, id: 'b2', section_id: 'section-2', acres: 90, total_units_needed: 90, total_price: 900.01, actual_rate: 1, rate_unit: 'gal' },
       ] });
       expect(await screen.findByText('$12.35 per acre for this section')).toBeInTheDocument();
-      expect(screen.getByText('Mixed acres')).toBeInTheDocument();
+      // 100 and 90 acres still get a figure from price x rate (Mason 2026-12-15); "Mixed acres" is gone.
+      expect(screen.getAllByText(/per acre for this section/)).toHaveLength(2);
+      expect(screen.queryByText('Mixed acres')).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
       fireEvent.click(await screen.findByRole('menuitem', { name: /Customer view/ }));
       expect(await screen.findByText(/^Customer view: cost/)).toBeInTheDocument();

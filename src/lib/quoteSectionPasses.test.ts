@@ -305,17 +305,15 @@ describe('pass $/acre', () => {
       rate({ _key: 'c', product_id: '', acres: null })])).toEqual({ kind: 'per_acre', dollars: 5 });
   });
 
-  it('shows mixed acres, incomplete for a flagged line, or nothing for blank acres or no lines', () => {
-    expect(perAcre([rate({ acres: 100 }), rate({ acres: 90 })])).toEqual({ kind: 'mixed' });
-    expect(perAcre([rate({ acres: 100 }), rate({ acres: null })])).toBeNull();
-    expect(perAcre([rate({ acres: 100 }), rate({ acres: 0 })])).toBeNull();
-    expect(perAcre([rate({ acres: 100, _key: 'x' })], (i) => i._key === 'x')).toEqual({ kind: 'incomplete' });
-    // A typed-quantity line missing acres hides the figure even when the rest share 160 acres.
-    expect(perAcre([rate({ acres: 160 }), rate({ acres: null, calc_mode: 'units_direct' })])).toBeNull();
+  it('figures $/acre whatever the acres (Mason 2026-12-15): unequal, blank or 0 acres still show it', () => {
+    // $10/gal at 64 fl oz is $5.00/acre per line, so two lines are $10.00 at any acres.
+    const two = (a: unknown, b: unknown) => [rate({ price_per_unit: 10, actual_rate: 64, acres: a }), rate({ _key: 'b', price_per_unit: 10, actual_rate: 64, acres: b })];
+    expect(perAcre(two(200, 400))).toEqual({ kind: 'per_acre', dollars: 10 });
+    expect(perAcre(two(100, null))).toEqual({ kind: 'per_acre', dollars: 10 });
+    expect(perAcre(two(0, 0))).toEqual({ kind: 'per_acre', dollars: 10 });
+    expect(perAcre([rate({ acres: 100, _key: 'x' }), rate({ acres: 90 })], (i) => i._key === 'x')).toEqual({ kind: 'incomplete' });
     expect(perAcre([rate({ product_id: '' })])).toBeNull();
-    expect(perAcre([rate({ acres: Infinity })])).toBeNull();
-    // Unequal acres say "mixed" before a missing price is considered.
-    expect(perAcre([rate({ acres: 100, _key: 'x' }), rate({ acres: 90 })], (i) => i._key === 'x')).toEqual({ kind: 'mixed' });
+    expect(perAcre([])).toBeNull();
   });
 
   it('$0.10 + $0.20 + $0.70 totals a $1.00 pass', () => {

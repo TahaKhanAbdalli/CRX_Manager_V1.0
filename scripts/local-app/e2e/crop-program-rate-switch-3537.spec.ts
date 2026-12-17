@@ -22,8 +22,10 @@ async function signIn(page: Page) {
   await expect(page).not.toHaveURL(/login/);
 }
 
+const ROW = 'item 1 in Burndown';
+
 async function pick(page: Page, name: string) {
-  const box = page.getByRole('combobox', { name: 'Product for item 1' });
+  const box = page.getByRole('combobox', { name: `Product for ${ROW}` });
   await box.click();
   // Part of the name: the picker does not search when the text equals the current product's name.
   await box.fill(name.slice(0, -1));
@@ -41,41 +43,50 @@ test('a relinked crop program row never keeps the old rate number (#3537)', asyn
   await page.goto('/crop-programs');
   await page.getByRole('button', { name: /New Program|Create First Program/ }).first().click();
   await page.getByLabel('Program Name').fill(programName);
+  await page.getByRole('combobox', { name: 'Name of section 1' }).fill('Burndown');
+  await page.getByLabel('Program Name').click();
 
-  const rate = page.getByLabel('Rate for item 1');
-  const unit = page.getByLabel('Unit per acre for item 1');
+  // The first product comes from the same picker the quote screen uses.
+  await page.getByRole('button', { name: 'Add products' }).click();
+  const picker = page.getByRole('dialog');
+  await picker.getByLabel('Search products').fill(oz.name);
+  await picker.getByRole('button', { name: new RegExp(oz.name.replace(/[()]/g, '\\$&')) }).click();
+  await page.keyboard.press('Escape');
+  await expect(picker).toBeHidden();
 
-  await pick(page, oz.name);
+  const rate = page.getByLabel(`Rate for ${ROW}`);
+  // The program has one product row, so its Unit dropdown is the only one (named by its value, then "Unit").
+  const unit = page.getByRole('button', { name: /Unit$/ });
   await expect(rate).toHaveValue('32');
-  await expect(unit).toHaveValue('oz');
+  await expect(unit).toContainText('oz');
 
   // 0. Clearing the product blanks the rate, so the next product cannot inherit 32 oz.
   await page.getByRole('button', { name: 'Clear product' }).click();
   await expect(rate).toHaveValue('');
-  await expect(unit).toHaveValue('');
+  await expect(unit).not.toContainText('oz');
   await pick(page, oz.name);
   await expect(rate).toHaveValue('32');
 
   // 1. No default rate: blank, never "32 Gal"; Save refuses.
   await pick(page, galNoDefault.name);
   await expect(rate).toHaveValue('');
-  await expect(unit).toHaveValue('Gal');
+  await expect(unit).toContainText('Gal');
   await page.getByRole('button', { name: 'Create Program' }).click();
-  await expect(page.getByText('Enter a rate and unit for item 1')).toBeVisible();
-  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(page.getByText(`Enter a rate and unit for ${galNoDefault.name}`)).toBeVisible();
+  await expect(page.getByLabel('Program Name')).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('1-blank-rate-save-refused.png'), fullPage: true });
 
   // 2. A product with a default loads its own rate and unit.
   await pick(page, pt.name);
   await expect(rate).toHaveValue('1.5');
-  await expect(unit).toHaveValue('pt');
+  await expect(unit).toContainText('pt');
   await page.screenshot({ path: test.info().outputPath('2-new-default-loaded.png'), fullPage: true });
 
   // 3. A typed rate survives re-picking the same product.
   await rate.fill('2');
   await pick(page, pt.name);
   await expect(rate).toHaveValue('2');
-  await expect(unit).toHaveValue('pt');
+  await expect(unit).toContainText('pt');
   await page.getByRole('button', { name: 'Create Program' }).click();
   await expect(page.getByText('Program created')).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('3-saved.png'), fullPage: true });

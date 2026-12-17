@@ -172,8 +172,8 @@ test('case 1 and 10: pass names, one-section menu, and another rep’s revised b
   test.setTimeout(150_000);
   await startDraft(page);
   // The nine suggestions are offered on the name box; free typing stays.
-  await expect(names(page).first()).toHaveAttribute('list', 'section-name-suggestions');
-  const options = await page.locator('#section-name-suggestions option').evaluateAll((els) => els.map((el) => (el as HTMLOptionElement).value));
+  await names(page).first().click();
+  const options = await page.getByRole('listbox').getByRole('option').allTextContents();
   expect(options).toEqual(['Burndown', 'Pre-emerge corn', 'Post-emerge corn', 'Pre-emerge soybean', 'Post-emerge soybean',
     'Fungicide corn', 'Fungicide soybean', 'Side dress', 'Seed treatment']);
   await names(page).first().fill('Pre-emerge corn');
@@ -254,7 +254,8 @@ test('case 2 and 7a: Duplicate makes a clean Just quoting copy at today’s pric
   localSql(`INSERT INTO public.fields (id, field_name, customer_id, total_acres, is_active) VALUES ('${randomUUID()}', '${fieldName}', '${customerId}', 75, true)`);
   await page.getByRole('combobox', { name: 'Field for Pre-emerge corn' }).fill(fieldName.slice(0, 12));
   await page.getByRole('option', { name: new RegExp(fieldName) }).click();
-  await expect(page.getByText(/^Field changed: check/)).toHaveCount(1);
+  // All three: the two typed quantities filled their own blank acres (#3943).
+  await expect(page.getByText(/^Field changed: check/)).toHaveCount(3);
   await duplicate(page, 'Pre-emerge corn');
   await expectValues(names(page), ['Pre-emerge corn', 'Pre-emerge corn (copy)']);
   await expect(page.getByText(/as Just quoting with \d+ product lines?\. 1 price changed to today's price\./)).toBeVisible();
@@ -262,7 +263,7 @@ test('case 2 and 7a: Duplicate makes a clean Just quoting copy at today’s pric
   await expect(copy.getByRole('radio', { name: 'Just quoting', exact: true })).toBeChecked();
   await expect(copy.getByText(/^Job /)).toHaveCount(0);
   await expect(copy.getByText('Set by hand')).toHaveCount(0);
-  await expect(copy.getByText(/^Field changed: check/)).toHaveCount(1);
+  await expect(copy.getByText(/^Field changed: check/)).toHaveCount(3);
   await expect(copy.getByRole('spinbutton', { name: 'Quantity' }).nth(1)).toHaveValue('7');
   await expect(names(page).last()).toBeFocused();
   await shot(page, 'case2-duplicate-copy');
@@ -690,6 +691,10 @@ test('case 8: section acres fill blank and 0 lines only, refills its own fill, a
   await addLine(page, P.qty, { acres: '', qty: 7 });
   const acres = () => page.getByLabel('Acres', { exact: true });
   const quantities = page.getByRole('spinbutton', { name: 'Quantity' });
+  // 7 Gal at 2 Gal/acre filled its own acres (#3943), so that line is not blank.
+  await expectValues(acres(), ['', '0', '80', '3.5']);
+  await expect(page.getByText('2 lines with blank or 0 acres can be filled. 2 lines stay unchanged.')).toBeVisible();
+  await acres().last().fill('');
   await expectValues(acres(), ['', '0', '80', '']);
   const box = page.getByLabel('Acres for this section');
   const fill = page.getByRole('button', { name: 'Fill blank lines' });
@@ -736,15 +741,19 @@ test('case 9: each pass shows its selling $/acre while building, mixed acres, an
   await addLine(page, P.a, { first: true, qty: 1, acres: 8, price: '1.00' });
   const first = card(page, 'Pre-emerge corn');
   const second = card(page, 'Side dress');
-  await expect(first.getByText('$12.35 per acre for this section')).toHaveCount(1);
-  await expect(first.getByText('$12.35 / acre')).toBeVisible();
+  // Price x rate summed over the lines, never the total over the acres (Mason, 2026-12-14): ($1,000.00 + $234.56) x 2 Gal.
+  await expect(first.getByText('$2,469.12 per acre for this section')).toHaveCount(1);
+  await expect(first.getByText('$2,469.12 / acre')).toBeVisible();
+  // A half cent rounds up: $1.00 x 0.125 Gal = $0.125.
+  await second.getByLabel('Actual rate', { exact: true }).fill('0.125');
   await expect(second.getByText('$0.13 per acre for this section')).toHaveCount(1);
   await shot(page, 'case9-per-acre-desktop');
   await page.setViewportSize({ width: 390, height: 900 });
   await shot(page, 'case9-per-acre-390px');
   await page.setViewportSize({ width: 1440, height: 900 });
   await first.getByLabel('Acres', { exact: true }).nth(1).fill('90');
-  await expect(first.getByText('Mixed acres')).toBeVisible();
+  // Mixed acres no longer hide the figure (Mason, 2026-12-15).
+  await expect(first.getByText('Mixed acres')).toHaveCount(0);
   await first.getByLabel('Acres', { exact: true }).nth(1).fill('');
   await expect(first.getByText(/per acre for this section|Mixed acres/)).toHaveCount(0);
   await page.getByRole('button', { name: 'More actions' }).click();
@@ -836,6 +845,9 @@ test('case 14: fill hint counts, incomplete lines, the exact-cents pass price an
   await addLine(page, P.rate, { acres: 80 });
   await addLine(page, P.qty, { acres: '', qty: 7 });
   const fillCard = card(page, 'Fill pass');
+  // The typed quantity filled its own acres (#3943); clear them so the section box can fill that line.
+  await expect(fillCard.getByLabel('Acres', { exact: true }).last()).toHaveValue('3.5');
+  await fillCard.getByLabel('Acres', { exact: true }).last().fill('');
   const box = fillCard.getByLabel('Acres for this section');
   await box.fill('1200');
   await box.press('Enter');
@@ -846,7 +858,7 @@ test('case 14: fill hint counts, incomplete lines, the exact-cents pass price an
   await box.fill('120');
   await box.press('Enter');
   await expect(page.getByText('Corrected 2 lines')).toBeVisible();
-  await expect(fillCard.getByText('Mixed acres')).toBeVisible();
+  await expect(fillCard.getByText('Mixed acres')).toHaveCount(0);
 
   await addSection(page, 'Price pass');
   await addLine(page, P.a, { first: true, qty: 1, acres: 8, price: '0.10' });
@@ -854,15 +866,16 @@ test('case 14: fill hint counts, incomplete lines, the exact-cents pass price an
   await addLine(page, P.a, { qty: 1, acres: 8, price: '0.70' });
   const priceCard = card(page, 'Price pass');
   await expect(priceCard.getByText('$1.00', { exact: true })).toBeVisible();
-  await expect(priceCard.getByText('$0.13 / acre')).toBeVisible();
+  // Price x rate (2 Gal), summed (Mason, 2026-12-14).
+  await expect(priceCard.getByText('$2.00 / acre')).toBeVisible();
   await addLine(page, P.rate, { acres: 8 });
   await priceCard.getByRole('spinbutton', { name: 'Actual rate' }).last().fill('0');
   await expect(priceCard.getByText('Incomplete line')).toBeVisible();
   await expect(priceCard.getByText(/per acre for this section/)).toHaveCount(0);
   await priceCard.getByRole('spinbutton', { name: 'Actual rate' }).last().fill('2');
-  // 16 Gal at $10 plus $1.00 = $161.00 over 8 acres: $20.125 rounds half away to $20.13.
+  // 16 Gal at $10 plus $1.00 = $161.00; per acre $10 x 2 Gal plus the $2.00 above.
   await expect(priceCard.getByText('$161.00', { exact: true })).toBeVisible();
-  await expect(priceCard.getByText('$20.13 / acre')).toBeVisible();
+  await expect(priceCard.getByText('$22.00 / acre')).toBeVisible();
   await priceCard.getByRole('button', { name: 'Collapse section' }).click();
   await expect(priceCard.getByText('4 product lines · 8 acres', { exact: true })).toBeVisible();
   for (const width of [360, 390, 768, 1024, 1366]) {
