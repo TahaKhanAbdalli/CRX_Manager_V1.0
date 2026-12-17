@@ -563,6 +563,43 @@ test('case 6: Move up and down saves the new order and changes nothing else', as
   await evidence('case6-move', { before, after, countsBefore, countsAfter: counts() });
 });
 
+test('Move up and Move down on a product save its new place and change nothing else; a sent quote keeps its order (Mason 2026-12-17)', async ({ page }) => {
+  test.setTimeout(150_000);
+  await startDraft(page);
+  await names(page).first().fill('Burndown');
+  await addLine(page, P.a, { first: true, qty: 2 });
+  await addLine(page, P.b, { qty: 3 });
+  await addLine(page, P.notes, { qty: 4 });
+  const id = await save(page);
+  const before = stored(id);
+  await page.reload();
+  const lineMenu = async (n: number) => {
+    await page.getByRole('button', { name: `Actions for line ${n} in Burndown`, exact: true }).click();
+    return page.getByRole('menu');
+  };
+  const first = await lineMenu(1);
+  await expect(first.getByRole('menuitem', { name: /Move up/ })).toHaveAttribute('aria-disabled', 'true');
+  await shot(page, 'line-move-menu');
+  await first.getByRole('menuitem', { name: /Move down/ }).click();
+  await (await lineMenu(3)).getByRole('menuitem', { name: /Move up/ }).click();
+  await expectValues(page.getByRole('spinbutton', { name: 'Quantity' }), ['3', '4', '2']);
+  await save(page);
+  await page.reload();
+  await expectValues(page.getByRole('spinbutton', { name: 'Quantity' }), ['3', '4', '2']);
+  const after = stored(id);
+  expect(after.items.map((i) => i.product_id)).toEqual([P.b.id, P.notes.id, P.a.id]);
+  const stable = (s: Stored) => s.items.map((i) => ({ id: i.id, product: i.product_id, price: i.price_per_unit, cost: i.cost_at_quote_cents,
+    qty: i.total_units_needed, total: i.total_price, acres: i.acres, notes: i.notes })).sort((x, y) => x.id.localeCompare(y.id));
+  expect(stable(after)).toEqual(stable(before));
+  await shot(page, 'line-move-saved');
+  await markPresented(page);
+  await revise(page, id);
+  const sent = await lineMenu(2);
+  for (const item of [/Move up/, /Move down/]) await expect(sent.getByRole('menuitem', { name: item })).toHaveAttribute('aria-disabled', 'true');
+  await expect(sent.getByText('Products on a sent quote keep their order.').first()).toBeVisible();
+  await evidence('line-move', { before, after });
+});
+
 
 test('case 13: on a sent quote, removing an unsaved copy keeps tied passes in place, so a draw bills the same price', async ({ page }) => {
   test.setTimeout(150_000);
