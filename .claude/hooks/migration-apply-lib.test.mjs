@@ -1988,7 +1988,6 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
     writeFileSync(proofFile, JSON.stringify({ ...goodProof, review_ref: "origin/main", release_rules: true }));
     try {
       refused(gate(), "no fresh gpt-6.2-sol/high proof", "a release-rules proof does not prove a hotfix");
-      ok(gate({ pr: { headRefName: "release/next" } }).ok === true, "a release-rules proof still proves the release PR");
       writeFileSync(proofFile, JSON.stringify({ ...goodProof, review_ref: "origin/main", release_rules: false }));
       ok(gate().ok === true, "a hotfix's own main review still proves it");
       // Nor a proof that records no review kind, or a staging review (Sol r1 HIGH 3 and LOW on the follow-up).
@@ -1996,8 +1995,14 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
       for (const [proof, why] of [[unkinded, "a proof with no review kind"], [{ ...goodProof, review_ref: "origin/staging" }, "a staging review"]]) {
         writeFileSync(proofFile, JSON.stringify(proof));
         refused(gate(), "no fresh gpt-6.2-sol/high proof", `${why} does not prove a hotfix`);
-        refused(gate({ pr: { headRefName: "release/next" } }), "no fresh gpt-6.2-sol/high proof", `${why} does not prove the release`);
       }
+      // Mason, 2026-12-17: the release head needs no Sol of its own; a hotfix still does, and every other release check stays.
+      rmSync(proofFile, { force: true });
+      ok(gate({ pr: { headRefName: "release/next" } }).ok === true, "the release PR applies with no Sol proof on its head");
+      refused(gate(), "no fresh gpt-6.2-sol/high proof", "a hotfix with no Sol proof is refused");
+      refused(gate({ pr: { headRefName: "release/next", comments: [] } }), "Taha hasn't given the go-ahead", "a release with no Sol proof still waits for Taha");
+      refused(gate({ pr: { headRefName: "release/next" }, stagingBehind: "1\n" }), "does not contain staging's tip", "and must hold staging's tip");
+      refused(gate({ pr: { headRefName: "release/next", statusCheckRollup: [] } }), "not merge-ready", "and needs its green checks");
     } finally {
       writeFileSync(proofFile, JSON.stringify(goodProof));
     }

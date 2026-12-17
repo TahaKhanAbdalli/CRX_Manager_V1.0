@@ -153,6 +153,16 @@
 > unknown outcome; a retry is refused inside the transaction if anything landed. Procedure: `ship.md` › Release-day
 > applies.
 >
+> **No second Sol on the release (Mason, 2026-12-17).** "Feel free to take Sol out of the release gate … so we're not
+> paying for the same review twice." `migration-landing-gate-lib.mjs` no longer asks for a Sol proof on `release/next`'s
+> head. Every other check stays: the release guard, staging's tip inside the head, green checks, Taha's `Ready to merge`,
+> and both apply reviewers with their Sol half for every migration. A hotfix still needs Sol on its exact head.
+>
+> **Searching for TRUNCATE is not a TRUNCATE (2026-12-17).** `destructiveMigrationCheck` ignores the word inside the one
+> plain string right after `~`, `~*`, `!~` or `!~*`. It had parked `20270429130000`, whose preflight searches function
+> bodies, and a batch apply cannot carry the approval a parked file needs. An `E''`, dollar-quoted, concatenated or
+> continued pattern still parks the migration, and so does any TRUNCATE that can run.
+>
 > **Post-apply carry (Mason, 2026-11-04).** The records committed after a live migration apply no longer void the Sol
 > review. `node scripts/write-codex-push-proof.mjs --carry-post-apply` mints a carried proof (`carry.mode`
 > `post_apply`, same `base_sha` as the source) only when HEAD is ONE ordinary commit on top of a
@@ -294,7 +304,7 @@
 > `production-action-guard` blocks every live apply. The "flag absent → Mason's in-chat OK is the prose gate" rule-set in the `migration-apply-guard.mjs`
 > row below no longer exists. As its LAST check it runs `migration-landing-gate-lib.mjs`: the apply must come from a
 > clean checkout of the PR's branch (migration committed at HEAD, HEAD = the open PR's head into `main`) whose head
-> has green checks and a fresh exact-SHA Sol merge proof (and, until 2026-10-19, CodeRabbit's APPROVED verdict) — so no migration reaches
+> has green checks and, for a hotfix, a fresh exact-SHA Sol merge proof (not the release PR since 2026-12-17; and, until 2026-10-19, CodeRabbit's APPROVED verdict) — so no migration reaches
 > production before its PR's final reviews. A fixture with no real PR therefore always ends at that refusal. (3) `autopilot-lib.mjs` lets exactly two whole-command shapes through to those guards
 > while armed — `git push [-u] origin [HEAD:]<work-branch>` and `gh pr merge <n> [--squash|--merge|--rebase|
 > --delete-branch] --match-head-commit <40-hex sha>` with the pin required exactly once (`isArmedLandingCommand`) — and

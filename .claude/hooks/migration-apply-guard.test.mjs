@@ -137,6 +137,34 @@ for (const [name, sqlText] of [
   ["mismatched dollar tags around a real TRUNCATE", "SELECT has_table_privilege('a', 'b', $p$TRUNCATE$q$); TRUNCATE customers; SELECT $q$x$p$);"],
   ["a plain top-level TRUNCATE", "TRUNCATE public.customers;"],
 ]) ok(destructiveMigrationCheck(sqlText).destructive, `${name} stays destructive`);
+// TRUNCATE in the pattern of a ~ match is only searched for. 20270429130000's preflight looks for functions that write
+// jobs that way, and a batch apply cannot carry the approval it was parked for (v0.5.0, 2026-12-17).
+eq(destructiveMigrationCheck(readFileSync(path.join(__dirname, "../../supabase/migrations/20270429130000_release_apply_review_fixes_7.sql"), "utf8")).destructive, false,
+  "20270429130000 only searches for the word truncate");
+for (const sqlText of [
+  "DO $$ BEGIN PERFORM 1 FROM pg_proc p WHERE p.prosrc ~* '(delete\\s+from|truncate)\\s+jobs\\M' AND p.prosecdef; END $$;",
+  "SELECT 1 FROM pg_proc p WHERE (p.prosrc !~ 'truncate');",
+  "DO LANGUAGE plpgsql $x$ BEGIN IF v !~* 'it''s truncate' THEN RAISE EXCEPTION 'x'; END IF; END $x$;",
+]) eq(destructiveMigrationCheck(sqlText).destructive, false, `a match pattern is not destructive: ${sqlText}`);
+for (const [name, sqlText] of [
+  ["a match then a real TRUNCATE", "DO $$ BEGIN IF v ~ 'truncate' THEN TRUNCATE customers; END IF; END $$;"],
+  ["a match then EXECUTE of a TRUNCATE", "DO $$ BEGIN IF v ~* 'truncate' THEN EXECUTE 'TRUNCATE t'; END IF; END $$;"],
+  ["a match operator inside a string before a real TRUNCATE", "SELECT 'x ~ '; TRUNCATE customers; SELECT '';"],
+  ["the same inside a DO block", "DO $$ BEGIN PERFORM 'x ~ '; TRUNCATE customers; PERFORM ''; END $$;"],
+  ["a match operator in a line comment before EXECUTE's string", "DO $$ BEGIN EXECUTE -- ~\n 'TRUNCATE t'; END $$;"],
+  ["a match operator in a nested comment before a real TRUNCATE", "DO $$ BEGIN /* /* */ ~ ' */ TRUNCATE customers; PERFORM ''; END $$;"],
+  ["a quoted name holding a match operator", `DO $$ BEGIN PERFORM 1 AS "x ~ '"; TRUNCATE customers; PERFORM ''; END $$;`],
+  ["a concatenated pattern", "DO $$ BEGIN PERFORM v ~ 'truncate ' || 'customers'; END $$;"],
+  ["a continued pattern", "DO $$ BEGIN PERFORM v ~ 'truncate '\n'customers'; END $$;"],
+  ["an escaped quote that keeps the string open", "DO $$ BEGIN PERFORM v ~ 'a''; TRUNCATE customers; PERFORM '' '; TRUNCATE orders; END $$;"],
+  ["an E'' pattern", "DO $$ BEGIN PERFORM v ~ E'truncate'; END $$;"],
+  ["a dollar-quoted pattern", "DO $$ BEGIN PERFORM v ~ $p$truncate$p$; END $$;"],
+  ["a match inside an executed string", "DO $$ BEGIN EXECUTE 'DO $x$ BEGIN PERFORM v ~ ''truncate''; TRUNCATE t; END $x$'; END $$;"],
+  ["a match inside an executed dollar-quoted string", "DO $$ BEGIN EXECUTE $q$SELECT v ~ 'TRUNCATE t'$q$; END $$;"],
+  ["backslash escapes switched on", "SET standard_conforming_strings = off; SELECT '\\' ~ '; TRUNCATE t; SELECT '';"],
+  ["a match inside a kept comment before a real TRUNCATE", "DO $$ BEGIN -- v ~ '\n TRUNCATE customers; PERFORM ''; END $$;"],
+  ["a LIKE operator", "SELECT v ~~ 'TRUNCATE t';"],
+]) ok(destructiveMigrationCheck(sqlText).destructive, `${name} stays destructive`);
 // A function the migration RUNS that truncates is caught by the data-rewrite check (bodies never reach the one above).
 ok(dataRewriteCheck(`${rateLockTriggers}\nCREATE FUNCTION public.wipe() RETURNS void LANGUAGE sql AS $$ TRUNCATE public.customers $$;\nSELECT public.wipe();`, { history: [] }).rewrites,
   "a migration-run function that TRUNCATEs is still sent to Mason");
