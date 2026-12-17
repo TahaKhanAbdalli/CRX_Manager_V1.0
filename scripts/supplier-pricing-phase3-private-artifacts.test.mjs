@@ -1540,7 +1540,7 @@ git() { return 0; }
   assert(!/^    if:/m.test(candidateContainmentJob), 'candidate containment must not conditionally skip: GitHub treats skipped required jobs as successful');
   assert(!ci.includes('github.event.changes.base.ref.from'), 'candidate workflow expressions must not decide whether a base edit is safe');
   assert(ci.includes("github.event.action == 'edited' && 'edited' || 'code'"), 'metadata edits must not cancel an in-flight code-proof run');
-  assert(ci.includes("cancel-in-progress: ${{ github.event_name == 'pull_request' }}"), 'only pull-request concurrency groups may cancel stale proof runs within the same event lane');
+  assert(ci.includes("cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' }}"), 'only pull-request code runs may cancel stale proof runs; edit runs queue so a cancelled run never posts a false red required check');
   assert(ci.includes('--event-path "$GITHUB_EVENT_PATH"'), 'trusted comparison-base classifier must inspect the exact event payload');
   assert(ci.includes('name: Publish exact full-CI proof'), 'a successful full PR run must publish an exact base/head proof artifact');
   assert(ci.includes('crx-full-ci-proof-${{ github.event.pull_request.base.sha }}-${{ github.event.pull_request.head.sha }}'), 'full proof artifact name must bind both event SHAs');
