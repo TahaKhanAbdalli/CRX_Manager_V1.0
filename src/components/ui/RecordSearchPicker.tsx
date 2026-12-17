@@ -301,7 +301,7 @@ export default function RecordSearchPicker<T extends { id: string }>({
           aria-activedescendant={showList && options[highlightedIndex] ? `${listId}-option-${highlightedIndex}` : undefined}
           value={query}
           disabled={disabled}
-          onChange={(e) => { editedRef.current = true; setQuery(e.target.value); setIsOpen(true); setHighlightedIndex(0); }}
+          onChange={(e) => { editedRef.current = true; arrowedRef.current = false; setQuery(e.target.value); setIsOpen(true); setHighlightedIndex(0); }}
           onFocus={(e) => { setIsOpen(true); e.currentTarget.select(); }}
           onBlur={handleBlur}
           onKeyDown={handleKeyDown}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareProgramsForList, duplicateSectionName, programItems, programSections } from './cropProgramSections';
+import { compareProgramsForList, duplicateSectionName, unsavedRowSection, programItems, programSections } from './cropProgramSections';
 
 const item = (section_name: string, product_id: string) => ({ product_id, product_name: product_id, rate: 1, rate_unit: 'gal', section_name, notes: '' });
 
@@ -32,6 +32,13 @@ describe('crop program sections', () => {
     const sections = programSections([item('', 'a'), item('program PASS', 'b')]);
     expect(duplicateSectionName(sections)).toBe('program PASS');
     expect(duplicateSectionName(programSections([item('', 'a'), item('Burndown', 'b')]))).toBeNull();
+  });
+
+  it('finds a row with no product that still holds a typed note or rate, which a save would drop (#4127)', () => {
+    const blank = { ...item('Burndown', ''), notes: '', rate: 0 };
+    expect(unsavedRowSection(programSections([item('Burndown', 'a'), blank]))).toBeNull();
+    expect(unsavedRowSection(programSections([item('Burndown', 'a'), { ...blank, notes: 'Spray early' }]))).toBe('Burndown');
+    expect(unsavedRowSection(programSections([item('', 'a'), { ...blank, section_name: '', rate: 2 }]))).toBe('Section 1');
   });
 
   it('reads an older saved item with no section name as an unnamed section', () => {

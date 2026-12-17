@@ -14,7 +14,7 @@ import Button from '../components/ui/Button';
 import Input from '../components/ui/Input';
 import Dropdown from '../components/ui/Dropdown';
 import CropProgramSectionsEditor from '../components/crop-programs/CropProgramSectionsEditor';
-import { compareProgramsForList, duplicateSectionName, emptyProgramSection, programItems, programSections, type ProgramFormSection } from '../lib/cropProgramSections';
+import { compareProgramsForList, duplicateSectionName, unsavedRowSection, emptyProgramSection, programItems, programSections, type ProgramFormSection } from '../lib/cropProgramSections';
 import Modal from '../components/ui/Modal';
 import Badge from '../components/ui/Badge';
 import SplitHeading from '../components/ui/SplitHeading';
@@ -248,6 +248,12 @@ export default function CropPrograms() {
     const twice = duplicateSectionName(formSections);
     if (twice) {
       toast('error', `Two sections are named "${twice}". Give each section its own name, or put the products in one section.`);
+      return;
+    }
+
+    const unsaved = unsavedRowSection(formSections);
+    if (unsaved) {
+      toast('error', `A row in "${unsaved}" has a rate or staff note but no product. Choose its product or remove the row.`);
       return;
     }
 

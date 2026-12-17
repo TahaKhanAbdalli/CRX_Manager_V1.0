@@ -43,6 +43,12 @@ export function duplicateSectionName(sections: ProgramFormSection[]): string | n
   return null;
 }
 
+/** The section of the first row with no product that still holds a staff note or rate (a save drops such rows), else null. */
+export function unsavedRowSection(sections: ProgramFormSection[]): string | null {
+  const at = sections.findIndex((s) => s.items.some((i) => !i.product_id && (i.rate || i.notes?.trim())));
+  return at < 0 ? null : sections[at].name.trim() || `Section ${at + 1}`;
+}
+
 /** List order: active first, then newest edit. Older saved programs may have no updated_at; they sort last instead of crashing the page. */
 export const compareProgramsForList = (
   a: { is_active: boolean; updated_at?: string | null },
