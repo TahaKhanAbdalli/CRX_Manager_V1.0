@@ -16,10 +16,12 @@ import Dropdown from '../components/ui/Dropdown';
 import CropProgramSectionsEditor from '../components/crop-programs/CropProgramSectionsEditor';
 import { compareProgramsForList, duplicateSectionName, unsavedRowSection, emptyProgramSection, programItems, programSections, type ProgramFormSection } from '../lib/cropProgramSections';
 import Modal from '../components/ui/Modal';
+import UnsavedChangesModal from '../components/ui/UnsavedChangesModal';
 import Badge from '../components/ui/Badge';
 import SplitHeading from '../components/ui/SplitHeading';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
+import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { supabase, checkMutationResult } from '../lib/db';
 import { runCriticalAction } from '../lib/criticalAction';
 import { Sentry } from '../lib/sentry';
@@ -75,6 +77,11 @@ export default function CropPrograms() {
   const [formCrop, setFormCrop] = useState('Corn');
   const [formSeason, setFormSeason] = useState(SEASONS[1]);
   const [formSections, setFormSections] = useState<ProgramFormSection[]>([]);
+  // The form as it was opened. Every product edit makes a new sections array, so the same array means no edit.
+  const [opened, setOpened] = useState<unknown[]>([]);
+  const productsUntouched = editingProgram !== null && opened.includes(formSections);
+  const isDirty = modalOpen && [formName, formDesc, formCrop, formSeason, formSections].some((value, i) => value !== opened[i]);
+  const blocker = useUnsavedChanges(isDirty);
   const [saving, setSaving] = useState(false);
   const [formSaving, setFormSaving] = useState(false);
   const savingRef = useRef(false);
@@ -180,25 +187,18 @@ export default function CropPrograms() {
     }
   };
 
-  const openNew = () => {
-    setEditingProgram(null);
-    setFormName('');
-    setFormDesc('');
-    setFormCrop('Corn');
-    setFormSeason(SEASONS[1]);
-    setFormSections([emptyProgramSection()]);
-    setModalOpen(true);
-  };
-
-  const openEdit = (prog: CropProgram) => {
+  const openForm = (prog: CropProgram | null, start: Pick<CropProgram, 'name' | 'description' | 'crop_type' | 'season'>, sections: ProgramFormSection[]) => {
+    setOpened([start.name, start.description, start.crop_type, start.season, sections]);
     setEditingProgram(prog);
-    setFormName(prog.name);
-    setFormDesc(prog.description);
-    setFormCrop(prog.crop_type);
-    setFormSeason(prog.season);
-    setFormSections(programSections(prog.items));
+    setFormName(start.name);
+    setFormDesc(start.description);
+    setFormCrop(start.crop_type);
+    setFormSeason(start.season);
+    setFormSections(sections);
     setModalOpen(true);
   };
+  const openNew = () => openForm(null, { name: '', description: '', crop_type: 'Corn', season: SEASONS[1] }, [emptyProgramSection()]);
+  const openEdit = (prog: CropProgram) => openForm(prog, prog, programSections(prog.items));
 
   const handleDuplicate = async (prog: CropProgram) => {
     const dup: CropProgram = {
@@ -241,12 +241,12 @@ export default function CropPrograms() {
     }
     // One unnamed pass still saves (older programs have one; a quote loads it as "Program pass"); two would merge.
     const unnamed = formSections.filter((s) => !s.name.trim() && s.items.some((i) => i.product_id));
-    if (unnamed.length > 1) {
+    if (!productsUntouched && unnamed.length > 1) {
       toast('error', 'Two sections have no name. Name them so they stay separate passes.');
       return;
     }
     const twice = duplicateSectionName(formSections);
-    if (twice) {
+    if (!productsUntouched && twice) {
       toast('error', `Two sections are named "${twice}". Give each section its own name, or put the products in one section.`);
       return;
     }
@@ -264,7 +264,8 @@ export default function CropPrograms() {
     }
 
     const now = new Date().toISOString();
-    const cleanItems = formItems.filter((i) => i.product_id);
+    // An older program can hold mixed-up sections; unless its products were edited, they save as stored.
+    const cleanItems = productsUntouched ? editingProgram.items : formItems.filter((i) => i.product_id);
 
     await runCriticalAction({
       action: async () => {
@@ -521,6 +522,11 @@ export default function CropPrograms() {
         </div>
       </Modal>
 
+      <UnsavedChangesModal
+        open={blocker.state === 'blocked'}
+        onStay={() => blocker.reset?.()}
+        onLeave={() => blocker.proceed?.()}
+      />
     </div>
   );
 }

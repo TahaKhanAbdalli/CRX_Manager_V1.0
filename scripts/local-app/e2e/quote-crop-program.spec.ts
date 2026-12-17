@@ -441,6 +441,11 @@ async function markPresented(page: Page, id: string) {
   await page.getByRole('button', { name: 'Preview & send', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Preview and send' });
   await dialog.getByRole('button', { name: 'Mark as presented', exact: true }).click();
+  // A quote with a price typed by hand asks first (#4115).
+  const keep = page.getByRole('button', { name: 'Keep prices and mark as presented', exact: true });
+  const revise = page.getByRole('button', { name: 'Revise quote', exact: true });
+  await expect(keep.or(revise).first()).toBeVisible();
+  if (await keep.isVisible()) await keep.click();
   await expect(dialog).toBeHidden();
   await expect(page.getByRole('button', { name: 'Revise quote', exact: true })).toBeVisible();
   expect(storedQuote(id).quote.status).toBe('sent');

@@ -255,10 +255,9 @@ export default function RecordSearchPicker<T extends { id: string }>({
     };
   }, [listShown]);
 
-  // A browsing list opened on an empty box picks on Enter only after the arrow keys moved to a row:
-  // Enter on a filled-in box must not swap the record for the first one listed.
-  const arrowedRef = useRef(false);
-  useEffect(() => { arrowedRef.current = false; }, [term, isOpen]);
+  // A browsing list marks no row until an arrow key moves to one, so Enter on a filled-in box never swaps
+  // the record for the first one listed. A typed search marks its first match.
+  useEffect(() => { setHighlightedIndex(term ? 0 : -1); }, [term, isOpen]);
 
   // A shorter result list must not leave the highlight past its end.
   useEffect(() => {
@@ -269,14 +268,12 @@ export default function RecordSearchPicker<T extends { id: string }>({
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       setIsOpen(true);
-      arrowedRef.current = true;
       setHighlightedIndex((i) => Math.max(0, Math.min(i + 1, options.length - 1)));
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      arrowedRef.current = true;
       setHighlightedIndex((i) => Math.max(i - 1, 0));
     } else if (event.key === 'Enter') {
-      if (!showList || !options[highlightedIndex] || (!term && !arrowedRef.current)) return;
+      if (!showList || !options[highlightedIndex]) return;
       event.preventDefault();
       select(options[highlightedIndex]);
     } else if (event.key === 'Escape') {
@@ -301,7 +298,7 @@ export default function RecordSearchPicker<T extends { id: string }>({
           aria-activedescendant={showList && options[highlightedIndex] ? `${listId}-option-${highlightedIndex}` : undefined}
           value={query}
           disabled={disabled}
-          onChange={(e) => { editedRef.current = true; arrowedRef.current = false; setQuery(e.target.value); setIsOpen(true); setHighlightedIndex(0); }}
+          onChange={(e) => { editedRef.current = true; setQuery(e.target.value); setIsOpen(true); setHighlightedIndex(e.target.value.trim() && e.target.value !== selectedLabel ? 0 : -1); }}
           onFocus={(e) => { setIsOpen(true); e.currentTarget.select(); }}
           onBlur={handleBlur}
           onKeyDown={handleKeyDown}

@@ -9668,6 +9668,14 @@ describe('QuoteBuilder load failures', () => {
       expect(within(jobMenu).getByText('Job J-8 was scheduled from this section, so it stays on this quote.')).toBeInTheDocument();
     });
 
+    it('a cancelled job listed after a live one does not unlock the section (Sol, #4130)', async () => {
+      const fixture = makeQuoteFixture('draft', 7);
+      const jobs = ['scheduled', 'cancelled'].map((status, i) => ({ id: `job-${i}`, job_number: `J-${i}`, status, quote_section_id: fixture.section.id }));
+      setUpPasses({ sections: [fixture.section], items: [fixture.item, { ...fixture.item, id: 'item-2' }], jobs });
+      expect(await screen.findByRole('button', { name: 'Job J-0' })).toBeInTheDocument();
+      expect(screen.getByLabelText('Acres for this section')).toBeDisabled();
+    });
+
     it('locks the section controls while a save runs', async () => {
       setUpPasses({ save: () => new Promise(() => {}) });
       fireEvent.change(await screen.findByRole('combobox', { name: 'Section name' }), { target: { value: 'Renamed' } });

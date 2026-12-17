@@ -220,17 +220,16 @@ test('auto-save: an edit typed while it runs stays unsaved, also when typed back
   await shot(page, 'autosave-edit-during-save-kept');
 });
 
-test('auto-save: waits while Preview & send is open, and never runs on a draft with a scheduled job', async ({ page }) => {
+test('auto-save: Preview & send asks for a save first, and auto-save never runs on a draft with a scheduled job', async ({ page }) => {
   test.setTimeout(240_000);
   await startDraft(page, 2);
   const quoteId = await saveNew(page);
   const watch = watchSaves(page);
   await qty(page).fill('4');
   await page.getByRole('button', { name: 'Preview & send', exact: true }).click();
-  const preview = page.getByRole('dialog', { name: 'Preview and send' });
-  await expect(preview).toBeVisible();
-  await page.waitForTimeout(TICK);
-  expect(watch.statuses).toEqual([]);
+  // Unsaved changes never reach the preview, so auto-save has nothing to wait for behind it.
+  await expect(page.getByText('You have unsaved changes. Save the quote before previewing it.')).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Preview and send' })).toBeHidden();
 
   // A spray job made from this draft by someone else while the page is open: the read just before
   // sending finds it, so the job's stock is never re-synced by an auto-save.
@@ -238,8 +237,6 @@ test('auto-save: waits while Preview & send is open, and never runs on a draft w
   localSql(`INSERT INTO public.jobs (job_number, customer_id, status, job_date, quote_id, quote_section_id, created_by, total_acres)
     SELECT 'JOB-AUTO-${run}', '${customerId}', 'scheduled', current_date + 10, quote_id, id, '${adminId}', 80
     FROM public.quote_sections WHERE quote_id = '${quoteId}' LIMIT 1`);
-  await page.keyboard.press('Escape');
-  await expect(preview).toBeHidden();
   await expect(line(page)).toHaveText('Auto-save is off: a job was scheduled from this quote.', { timeout: TICK + 15_000 });
   await page.waitForTimeout(TICK);
   expect(watch.statuses).toEqual([]);
