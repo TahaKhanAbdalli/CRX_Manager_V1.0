@@ -50,7 +50,7 @@ test('a relinked crop program row never keeps the old rate number (#3537)', asyn
   await page.getByRole('button', { name: 'Add products' }).click();
   const picker = page.getByRole('dialog');
   await picker.getByLabel('Search products').fill(oz.name);
-  await picker.getByRole('button', { name: new RegExp(oz.name.replace(/[()]/g, '\\$&')) }).click();
+  await picker.getByRole('button', { name: oz.name }).click();
   await page.keyboard.press('Escape');
   await expect(picker).toBeHidden();
 

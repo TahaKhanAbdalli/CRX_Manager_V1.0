@@ -575,6 +575,8 @@ test('Move up and Move down on a product save its new place and change nothing e
   await addLine(page, P.a, { first: true, qty: 2 });
   await addLine(page, P.b, { qty: 3 });
   await addLine(page, P.notes, { qty: 4 });
+  // Maybe, so sending it below doesn't stop on the just quoting question.
+  await level(page, 'Maybe').click();
   const id = await save(page);
   const before = stored(id);
   await page.reload();

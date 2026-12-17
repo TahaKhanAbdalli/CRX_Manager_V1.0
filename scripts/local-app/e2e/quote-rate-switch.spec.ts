@@ -260,6 +260,8 @@ test('selecting the same product preserves the rate, incomplete unit, negotiated
   await page.getByRole('button', { name: 'Preview & send', exact: true }).click();
   await page.getByRole('button', { name: 'Mark as presented', exact: true }).click();
   await page.getByRole('button', { name: 'Mark as presented', exact: true }).last().click();
+  // The negotiated price was set by hand, so a never-sent quote asks about it first (#4115).
+  await page.getByRole('button', { name: 'Keep prices and mark as presented', exact: true }).click();
   await page.getByRole('button', { name: 'Revise quote', exact: true }).click();
   const reminder = page.getByRole('alertdialog', { name: /^Revise with/ });
   await reminder.getByRole('button', { name: 'Revise', exact: true }).click();
