@@ -86,7 +86,8 @@ function buildChain(
     onSelect?.(columns);
     return self;
   };
-  const promise = Promise.resolve(result);
+  // Like the server, a list answers with its exact row count.
+  const promise = Promise.resolve({ count: Array.isArray(result.data) ? result.data.length : null, ...result });
   self.then = promise.then.bind(promise);
   self.catch = promise.catch.bind(promise);
   self.finally = promise.finally.bind(promise);
@@ -565,6 +566,27 @@ describe('QuoteBuilder', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'More actions' }));
     return within(screen.getByRole('menu')).getAllByRole('menuitem').map((el) => el.textContent);
   };
+
+  it('loads every line when the server answers one page at a time (Sol HIGH: a save would delete the lines left out)', async () => {
+    const fixture = makeQuoteFixture('draft', 7);
+    const lines = ['line-a', 'line-b', 'line-c'].map((id, i) => ({ ...fixture.item, id, sort_order: i }));
+    mockFrom.mockImplementation((table: string) => {
+      if (table !== 'quote_items') {
+        return buildChain({ data: table === 'quotes' ? fixture.quote : table === 'quote_sections' ? [fixture.section]
+          : table === 'products' ? [fixture.product] : [], error: null });
+      }
+      // The server's row cap, at 2 instead of 1,000.
+      let range = [0, 1];
+      const self: Record<string, unknown> = {};
+      for (const name of ['select', 'eq', 'order', 'in']) self[name] = () => self;
+      self.range = (from: number, to: number) => { range = [from, Math.min(to, from + 1)]; return self; };
+      self.then = (done: (r: unknown) => unknown, failed?: (e: unknown) => unknown) =>
+        Promise.resolve({ data: lines.slice(range[0], range[1] + 1), error: null, count: lines.length }).then(done, failed);
+      return self;
+    });
+    renderQuoteBuilder(fixture.quote.id);
+    await waitFor(() => expect(screen.getAllByRole('spinbutton', { name: 'Quantity' })).toHaveLength(3));
+  });
 
   it.each([
     { role: 'sales_rep', creator: 'other-user', locked: true },
@@ -8832,6 +8854,36 @@ describe('QuoteBuilder', () => {
       await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('stored with a different quantity or total than this page shows')));
       expect(rpcNames()).not.toContain('create_quote_version');
       expect(mockSendEmail).not.toHaveBeenCalled();
+    });
+
+    it('a quote with more lines than one server page holds is checked whole after the save, and goes out', async () => {
+      const fixture = serveDraft({});
+      const lines = ['item-1', 'item-2', 'item-3'].map((id, i) => ({ ...fixture.item, id, sort_order: i }));
+      const loaded = mockFrom.getMockImplementation()!;
+      mockFrom.mockImplementation((table: string) => {
+        if (table !== 'quote_items') return loaded(table);
+        // The server's row cap, at 2 instead of 1,000.
+        let range = [0, 1];
+        const self: Record<string, unknown> = {};
+        for (const name of ['select', 'eq', 'order', 'in']) self[name] = () => self;
+        self.range = (from: number, to: number) => { range = [from, Math.min(to, from + 1)]; return self; };
+        self.then = (done: (r: unknown) => unknown, failed?: (e: unknown) => unknown) =>
+          Promise.resolve({ data: lines.slice(range[0], range[1] + 1), error: null, count: lines.length }).then(done, failed);
+        return self;
+      });
+      const served = mockRpc.getMockImplementation()!;
+      mockRpc.mockImplementation((name: string, args?: unknown) => {
+        if (name !== 'save_quote') return served(name, args);
+        const sent = (args as { p_sections: Array<{ items: Line[] }> }).p_sections.flatMap((section) => section.items);
+        return served(name, args).then((r: { data: Record<string, unknown> }) => ({ ...r, data: { ...r.data,
+          item_ids: Object.fromEntries(sent.map((line, i) => [line.client_key, lines[i].id])),
+          item_prices: Object.fromEntries(sent.map((line) => [line.client_key, 10])),
+        } }));
+      });
+      await emailIt();
+      await waitFor(() => expect(mockSendEmail).toHaveBeenCalledTimes(1));
+      const saved = mockRpc.mock.calls.find(([name]) => name === 'save_quote')![1] as { p_sections: Array<{ items: Line[] }> };
+      expect(saved.p_sections.flatMap((section) => section.items)).toHaveLength(3);
     });
 
     it('KI-193 review: a save reply missing a sent line stops the send', async () => {

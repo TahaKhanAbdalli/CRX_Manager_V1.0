@@ -10,4 +10,10 @@
 - **MED: after `quoting-release-reverse.sql`, the new per-acre figures stay stored** until each quote is saved again.
 - **LOW: Mark as presented shows the general failure for `ROLLOVER_ALREADY_ROLLED`**, not the database's message.
 - **LOW: `quote_is_rollover_draft` checks the role, not Quotes page access.** It returns yes or no only.
+- **LOW: Email asks again for a below-cost reason already approved at Save**, because it saves first (browser test by Mason's agents, 2026-12-17).
+- **LOW: when a price moved, the warning and "Reload this quote before saving?" show together** (same test).
+- **LOW: the hand-price question says "A duplicated quote copies them" on a fresh quote too** (same test).
+- **LOW: Escape on the hand-price question also closes the preview under it.** Nothing is sent.
+- **LOW: the write-boundary smoke can pick a draft that is not ready to send as its sample**, and then fails on the new check, not on the boundary.
+- **LOW: the Draw window reads a booking's first 1,000 lines.** On a bigger booking it shows too little left; the database still decides what can be drawn.
 - **Already live, rated HIGH by Sol: a finished job from a Maybe section comes off Firm when the booking is rolled over.** With 10 Firm and 6 used by a Maybe job, 4 Firm are copied. Firm first is the rule decided on 2026-12-06 (`decision-log.d/2026-12-06-rollover-close-prompt-b7.md`), made because order draws are recorded per product. Job draws do know their section, so they could come off it first. Needs a decision before any change.

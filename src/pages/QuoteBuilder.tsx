@@ -47,7 +47,7 @@ const tierChoiceKey = (quoteId: string | null | undefined, customerId: string, t
   `${quoteId ?? 'new'}:${customerId}:${tier}:${assignedTier}`;
 import CustomerSearchPicker, { CUSTOMER_SEARCH_SELECT, type CustomerSearchResult } from '../components/customers/CustomerSearchPicker';
 import FieldSearchPicker, { FIELD_SEARCH_SELECT, type FieldSearchResult } from '../components/fields/FieldSearchPicker';
-import { fetchAllRows, pageWithList } from '../lib/pagedRead';
+import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
 import { billableAcres } from '../lib/fieldGeometry';
 import Modal from '../components/ui/Modal';
 import ConfirmModal from '../components/ui/ConfirmModal';
@@ -637,6 +637,26 @@ export default function QuoteBuilderPage() {
     if (!id) setScreen((n) => n + 1);
   }
   return <QuoteBuilder key={screen} />;
+}
+
+/**
+ * A quote's sections and lines, all of them: read past the server's 1,000-row cap, because a save replaces every
+ * stored line and would delete the ones a capped read left out (Sol HIGH, #4115).
+ */
+function readQuoteSectionsAndLines(quoteId: string) {
+  return Promise.all([
+    // Ties in sort_order fall back to id, the order save_quote reads as "above" for a live job's section.
+    fetchAllRows((from, to) => pageWithList(supabase.from('quote_sections').select('*', { count: 'exact' })
+      .eq('quote_id', quoteId).order('sort_order').order('id').range(from, to))),
+    fetchAllRows((from, to) => pageWithList(supabase
+      .from('quote_items')
+      .select(`${QUOTE_ITEM_COLUMNS}, product:products(${PRODUCT_COLUMNS}, product_family:product_families(name))`, { count: 'exact' })
+      .eq('quote_id', quoteId)
+      // Tied lines show in the order a draw takes them (save_quote: sort_order, then id).
+      .order('sort_order')
+      .order('id')
+      .range(from, to))),
+  ]);
 }
 
 function QuoteBuilder() {
@@ -1850,17 +1870,7 @@ function QuoteBuilder() {
     }
 
     const initialRowVersion = readRowVersion((quoteRes.data as Quote & { row_version?: unknown }).row_version);
-    const [sectionsRes, itemsRes] = await Promise.all([
-      // Ties in sort_order fall back to id, the order save_quote reads as "above" for a live job's section.
-      supabase.from('quote_sections').select('*').eq('quote_id', quoteId).order('sort_order').order('id'),
-      supabase
-        .from('quote_items')
-        .select(`${QUOTE_ITEM_COLUMNS}, product:products(${PRODUCT_COLUMNS}, product_family:product_families(name))`)
-        .eq('quote_id', quoteId)
-        // Tied lines show in the order a draw takes them (save_quote: sort_order, then id).
-        .order('sort_order')
-        .order('id'),
-    ]);
+    const [sectionsRes, itemsRes] = await readQuoteSectionsAndLines(quoteId);
     if (mustNotInstall()) return false;
 
     // Build and validate the complete editable snapshot before changing any
@@ -3694,7 +3704,9 @@ function QuoteBuilder() {
       if (beforeSend && repricedLines === 0 && quoteIdAtSend) {
         const lineKeys = new Map([...savedLineIdsRef.current].map(([key, line]) => [line.id, key]));
         const { data: storedLines, error: storedErr } = lineKeys.size === 0 ? { data: [], error: null }
-          : await supabase.from('quote_items').select('id, total_units_needed::text, total_price::text').in('id', [...lineKeys.keys()]);
+          // Chunked and paged: a big quote has more ids than one URL holds and more lines than the server's row cap.
+          : await fetchAllRowsForIds([...lineKeys.keys()], (idChunk, from, to) => pageWithList(supabase.from('quote_items')
+            .select('id, total_units_needed::text, total_price::text', { count: 'exact' }).in('id', idChunk).order('id').range(from, to)));
         if (editingSessionChanged()) return null;
         // The decimal as written, trailing zeros dropped ('588.770' and 588.77 match; blank reads as 0).
         const decimal = (v: unknown) => String(v ?? 0).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
