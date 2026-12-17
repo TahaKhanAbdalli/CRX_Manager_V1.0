@@ -229,6 +229,11 @@ function story(phase) {
   out.rollSmallDraw = pair(rolledLine('b7small', 1.378746, 68.74, 0.01));
   out.rollHalfCent = pair(rolledLine('b7half', 3, 166.675, 0.05));
   out.rollOunces = pair(rolledLine('b7oz', 7, 100, 0.05, 'oz'));
+  // More units an acre than six decimals of an acre can hold, and a pickup in pints (0.125 gal): quote quantities are kept
+  // to 0.01, so 588.875 gal left copies 588.87, never 588.88, which the send would refuse as more than is left.
+  out.rollDense = pair(rolledLine('b7dense', 32000, 1, 30999));
+  const pint = rolledLine('b7pint', 10, 100, 411.125);
+  out.rollPint = `${pair(pint)} -> ${lastLine(send(pint.next))} | ${versions(pint.next)}`;
   const down = rolledLine('b7down', 20, 50, 411.11);
   const exact = rolledLine('b7exact', 10, 100, 500);
   out.rollUp = `${up.copied} -> ${up.saved} -> ${lastLine(send(up.next))} | ${versions(up.next)}`;
@@ -323,6 +328,8 @@ function assertFixed(after) {
   assert.equal(after.rollSmallDraw, 'rate_acres 94.77 gal on 68.736373 ac -> rate_acres 94.77 gal on 68.736373 ac', 'a 0.01 gal draw: the save keeps what is left');
   assert.equal(after.rollHalfCent, 'rate_acres 499.98 gal on 166.66 ac -> rate_acres 499.98 gal on 166.66 ac');
   assert.equal(after.rollOunces, 'rate_acres 5.42 gal on 99.108571 ac -> rate_acres 5.42 gal on 99.108571 ac', 'an ounce rate on a gallon product');
+  assert.equal(after.rollDense, 'rate_acres 1001 gal on 0.03128125 ac -> rate_acres 1001 gal on 0.03128125 ac');
+  assert.equal(after.rollPint, 'rate_acres 588.87 gal on 58.887 ac -> rate_acres 588.87 gal on 58.887 ac -> sent | 1');
   assert.match(after.rollRaised, /ROLLOVER_SOURCE_CHANGED: Check .*: last season's booking now has 588\.77 Gal Firm left, but this booking holds 588\.8 .* \| 0$/,
     'a rep cannot raise it past what is left');
   for (const k of ['unsaved', 'noAcres', 'noUnit', 'unknownUnit', 'noQty']) assert.match(after[k], NOT_READY);

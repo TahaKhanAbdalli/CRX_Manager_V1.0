@@ -29,7 +29,7 @@ BEGIN
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._rollover_send_guard_20270417()')
                   AND md5(replace(p.prosrc, chr(13), '')) = 'af8d268d74628e9232585fbb92bf5195')
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)')
-                  AND md5(replace(p.prosrc, chr(13), '')) = 'b8b4e0f0ee7167ac096d364ec8128f77') THEN
+                  AND md5(replace(p.prosrc, chr(13), '')) = 'c9307649ef39e20f49964ecf1b86e43b') THEN
     RAISE EXCEPTION 'QUOTE_FIRST_SEND_CHECK_REVERSE: the check is not the one 20270427160400 installed; write a reviewed rollback for the current one instead';
   END IF;
 END

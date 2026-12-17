@@ -30,9 +30,10 @@
 --   Lowering the Firm quantity to what is left, or moving the section off Firm, still sends; a rep who wants more books
 --   it by revising after the first Send (Taha 2026-12-15).
 --   The rollover copy (_rollover_quote_to_season_replay_impl_20261015 from 20270424000000, pre md5
---   574248557abac82cdb88594f7030b21f, post b8b4e0f0ee7167ac096d364ec8128f77) is re-emitted with one change, so
+--   574248557abac82cdb88594f7030b21f, post c9307649ef39e20f49964ecf1b86e43b) is re-emitted with one change, so
 --   that save no longer moves the quantity at all: a partly drawn rate line's acres are the quantity that is left
---   divided by the rate, to six decimals (58.877 ac, not 58.88). The line keeps its rate and its mode.
+--   divided by the rate, to six decimals (58.877 ac, not 58.88), and that quantity is copied to 0.01, rounded down, as
+--   save_quote keeps it. The line keeps its rate and its mode.
 --
 -- NOT CHANGED: create_quote_version, save_quote, duplicate_quote, create_quote_from_template, prices, a re-send of a
 --   quote that already has a version (its prices are locked), the rest of B7's Send check and its trigger.
@@ -309,7 +310,7 @@ $guard$;
 REVOKE ALL ON FUNCTION public._rollover_send_guard_20270417() FROM PUBLIC, anon, authenticated, service_role;
 
 -- The rollover copy (20270424000000) with one change, marked KI-193: a partly drawn rate line's acres are worked out
--- from the quantity that is left, to six decimals, so a save gives that quantity back. It keeps its rate and its mode.
+-- from the quantity that is left (to 0.01, rounded down), so a save gives that quantity back. It keeps its rate and its mode.
 CREATE OR REPLACE FUNCTION public._rollover_quote_to_season_replay_impl_20261015(p_quote_id uuid, p_new_season integer, p_performed_by uuid, p_idempotency_key text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -405,7 +406,7 @@ BEGIN
     INTO v_has_draws;
     IF v_has_draws THEN
       -- LAYER2<<< remainder subtracts order + job draws per product
-      SELECT COALESCE(SUM(GREATEST(b.booked - COALESCE(d.quantity_drawn, 0) - COALESCE(jd.qty, 0), 0)), 0)
+      SELECT COALESCE(SUM(GREATEST(TRUNC(b.booked - COALESCE(d.quantity_drawn, 0) - COALESCE(jd.qty, 0), 2), 0)), 0)
       INTO v_total_remainder
       FROM (
         SELECT product_id, SUM(COALESCE(total_units_needed, 0)) AS booked
@@ -540,6 +541,11 @@ BEGIN
             AND (CASE WHEN qs2.confidence = 'firm' THEN 0 ELSE 1 END, qs2.sort_order, qs2.id, qi2.sort_order, qi2.id)
               < (CASE WHEN v_section.confidence = 'firm' THEN 0 ELSE 1 END, v_section.sort_order, v_section.id, v_item.sort_order, v_item.id);
           v_new_tun := LEAST(v_item_tun, GREATEST(v_cum_before + v_item_tun - v_drawn, 0));
+          -- KI-193: save_quote keeps quantities to 0.01, so a part of a line is copied to 0.01, rounded down: after a
+          -- pint pickup 588.875 gal left copies 588.87, and no save can make it 588.88, more than is left.
+          IF v_new_tun < v_item_tun THEN
+            v_new_tun := TRUNC(v_new_tun, 2);
+          END IF;
           IF v_new_tun <= 0 THEN
             CONTINUE;
           END IF;
@@ -547,7 +553,8 @@ BEGIN
             v_new_acres := v_item.acres;
           ELSIF v_item.acres IS NOT NULL AND v_item_tun > 0 THEN
             -- KI-193 (Sol HIGH): the acres that give back exactly the quantity that is left at this rate, by save_quote's
-            -- own sum, to six decimals (588.77 gal at 10 gal/ac is 58.877 ac; 58.88 made the next save 588.80). Scaling
+            -- own sum, to six decimals (588.77 gal at 10 gal/ac is 58.877 ac; 58.88 made the next save 588.80), or twelve
+            -- at more units an acre than six can hold to 0.01. Scaling
             -- the old acres is not enough: the old quantity was rounded, and the next save could lose 0.01. The line
             -- stays a rate line. A line with a typed quantity keeps it on a save, so its acres are only scaled.
             SELECT CASE WHEN COALESCE(v_item.calc_mode, 'rate_acres') = 'rate_acres' AND v_item.acres > 0 THEN
@@ -556,7 +563,8 @@ BEGIN
                                          WHERE lower(u.unit) = lower(COALESCE(p.inventory_unit, p.unit_size, 'Ea'))), 1), 0) END
               INTO v_per_acre FROM products p WHERE p.id = v_item.product_id;
             v_new_acres := ROUND(CASE WHEN v_per_acre > 0 THEN v_new_tun / v_per_acre
-                                      ELSE v_item.acres * v_new_tun / v_item_tun END, 6);
+                                      ELSE v_item.acres * v_new_tun / v_item_tun END,
+                                 CASE WHEN v_per_acre > 5000 THEN 12 ELSE 6 END);
           ELSE
             v_new_acres := v_item.acres;
           END IF;
@@ -716,7 +724,7 @@ BEGIN
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc p
                   WHERE p.oid = to_regprocedure('public._rollover_quote_to_season_replay_impl_20261015(uuid,integer,uuid,text)')
-                    AND md5(replace(p.prosrc, chr(13), '')) = 'b8b4e0f0ee7167ac096d364ec8128f77'
+                    AND md5(replace(p.prosrc, chr(13), '')) = 'c9307649ef39e20f49964ecf1b86e43b'
                     AND p.proowner = 'postgres'::regrole AND p.prosecdef
                     AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
                     AND ARRAY(SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END

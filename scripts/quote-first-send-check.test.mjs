@@ -26,6 +26,6 @@ test('rollover copy re-emit (Sol HIGH): postflight and rollback pin the new body
   const md5 = (text) => createHash('md5').update(text.split('$rollover$')[1].replace(/\r/g, '')).digest('hex');
   assert.equal(md5(reverse), '574248557abac82cdb88594f7030b21f');
   assert.ok(sql.includes(`= '${md5(sql)}'`) && reverse.includes(`= '${md5(sql)}'`));
-  assert.match(sql.split('$rollover$')[1], /v_new_acres := ROUND\(CASE WHEN v_per_acre > 0 THEN v_new_tun \/ v_per_acre\s+ELSE v_item\.acres \* v_new_tun \/ v_item_tun END, 6\);/);
+  assert.match(sql.split('$rollover$')[1], /v_new_acres := ROUND\(CASE WHEN v_per_acre > 0 THEN v_new_tun \/ v_per_acre\s+ELSE v_item\.acres \* v_new_tun \/ v_item_tun END,\s+CASE WHEN v_per_acre > 5000 THEN 12 ELSE 6 END\);/);
   assert.doesNotMatch(sql.split('$rollover$')[1], /units_direct' ELSE/, 'a rate line stays a rate line');
 });
