@@ -9372,6 +9372,28 @@ describe('QuoteBuilder load failures', () => {
       expect(within(menu).getAllByText("Only the quote's rep or an admin can change sections.")).toHaveLength(3);
     });
 
+    it('Move up and Move down on a product change its place in the section, and Save keeps the new order (Mason 2026-12-17)', async () => {
+      const fx = makeQuoteFixture('draft', 7);
+      const section = { ...fx.section, sort_order: 1, section_name: 'Burndown' };
+      setUpPasses({ sections: [section], items: ['First', 'Second', 'Third'].map((notes, i) => ({ ...fx.item, id: `item-${i + 1}`, sort_order: i + 1, notes })) });
+      const lineMenu = async (n: number) => {
+        fireEvent.click(await screen.findByRole('button', { name: `Actions for line ${n} in Burndown` }));
+        return screen.getByRole('menu');
+      };
+      let menu = await lineMenu(1);
+      expect(within(menu).getByRole('menuitem', { name: /Move up/ })).toHaveAttribute('aria-disabled', 'true');
+      expect(within(menu).getByText('Already the first product.')).toBeInTheDocument();
+      fireEvent.click(within(menu).getByRole('menuitem', { name: /Move down/ }));
+      await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+      menu = await lineMenu(3);
+      fireEvent.click(within(menu).getByRole('menuitem', { name: /Move up/ }));
+      await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+      fireEvent.click(screen.getAllByRole('button', { name: /Save draft/ })[0]);
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_quote', expect.anything()));
+      const saved = savedSections()[0].items as unknown as Array<{ notes: string; sort_order: number }>;
+      expect([...saved].sort((a, b) => a.sort_order - b.sort_order).map((i) => i.notes)).toEqual(['Second', 'Third', 'First']);
+    });
+
     it('a live job keeps its section in place and its acres frozen; Duplicate still appends after it', async () => {
       const fixture = makeQuoteFixture('draft', 7);
       const top = { ...fixture.section, id: 'section-0', section_name: 'Burndown', sort_order: 1, confidence: null };

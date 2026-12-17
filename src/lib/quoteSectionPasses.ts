@@ -113,6 +113,25 @@ export function moveBlockedReason<T extends { _key: string }>(
   return null;
 }
 
+/** Why a product line cannot move inside its section, or null. moveSection() does the move: a line has the same key and place. */
+export function lineMoveBlockedReason(
+  lines: Array<{ _key: string }>,
+  key: string,
+  direction: 'up' | 'down',
+  liveJob: boolean,
+  sentQuote: boolean,
+): string | null {
+  const index = lines.findIndex((line) => line._key === key);
+  if (index < 0) return 'This product is not in the section.';
+  if (lines.length === 1) return 'This is the only product in the section.';
+  if (direction === 'up' && index === 0) return 'Already the first product.';
+  if (direction === 'down' && index === lines.length - 1) return 'Already the last product.';
+  if (liveJob) return 'A section with a scheduled job keeps its order.';
+  // Orders take a product from its lines in this order, so a move could change which sent price the next one uses.
+  if (sentQuote) return 'Products on a sent quote keep their order.';
+  return null;
+}
+
 /**
  * Swaps a section with its neighbour and swaps their two positions; every other section keeps its
  * own. A swap touching a shared position renumbers the quote 1..n (never sent, so no draws).

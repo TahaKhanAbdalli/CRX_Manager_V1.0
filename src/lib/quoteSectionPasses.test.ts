@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Product, UnitConversion } from '../types';
 import {
   SECTION_NAME_SUGGESTIONS, appendSection, copyMessage, copySection, fillBlankAcres, fillHint, fillPreview, fillResult, lineIsComplete,
-  moveBlockedReason, moveSection, parseSectionAcres, passAcres, passLineCount, passPerAcre, passTotal, sectionCopyName,
+  lineMoveBlockedReason, moveBlockedReason, moveSection, parseSectionAcres, passAcres, passLineCount, passPerAcre, passTotal, sectionCopyName,
 } from './quoteSectionPasses';
 
 const line = (over: Record<string, unknown> = {}) => ({
@@ -388,4 +388,19 @@ describe('Fill after a product change (Luna round 2)', () => {
   });
 });
 
+});
+
+describe('lineMoveBlockedReason (Mason, 2026-12-17: rearrange the products in a section)', () => {
+  const lines = [{ _key: 'a' }, { _key: 'b' }, { _key: 'c' }];
+  it('lets a line move inside a draft section, up to its ends', () => {
+    expect(lineMoveBlockedReason(lines, 'b', 'up', false, false)).toBeNull();
+    expect(lineMoveBlockedReason(lines, 'b', 'down', false, false)).toBeNull();
+    expect(lineMoveBlockedReason(lines, 'a', 'up', false, false)).toBe('Already the first product.');
+    expect(lineMoveBlockedReason(lines, 'c', 'down', false, false)).toBe('Already the last product.');
+    expect(lineMoveBlockedReason([lines[0]], 'a', 'down', false, false)).toBe('This is the only product in the section.');
+  });
+  it('keeps the order of a scheduled section and of a sent quote', () => {
+    expect(lineMoveBlockedReason(lines, 'b', 'up', true, false)).toBe('A section with a scheduled job keeps its order.');
+    expect(lineMoveBlockedReason(lines, 'b', 'up', false, true)).toBe('Products on a sent quote keep their order.');
+  });
 });

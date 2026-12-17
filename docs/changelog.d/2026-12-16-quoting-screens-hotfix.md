@@ -6,3 +6,7 @@ Ships the quoting screen changes already merged to staging (#3836, #3870, #3899,
 - Not included, because they need database changes that ship with v0.5.0: $/acre from the rate on hand-typed quantities (#3943, #3972), a quote expiring at the end of its own season (#3850), and Just quoting kept out of holds and Purchasing (#3751).
 - **Quotes:** the question about prices set by hand names what happens next: "Keep prices and mark as presented" in person, "Keep prices and email grower" for an email. It said "Keep them and send" for both (Mason's QA, 2026-12-17).
 - **Crop Programs:** the new editor's rate box keeps what is typed, so 0.09 typed one key at a time is no longer saved as 9.
+- **Quotes:** each product's menu has Move up and Move down, so the products in a section can be put in any order; Save keeps it. As with sections, the order is locked on a sent quote and in a section with a scheduled job (Mason, 2026-12-17).
+- **Quotes:** when a quote's version history cannot be read, the page no longer shows the history of the quote opened before it.
+- **Customer box:** Enter after erasing the name no longer picks the first customer listed (#4127).
+- **Crop Programs:** a row with a rate or staff note but no product stops the save instead of being dropped (#4127).

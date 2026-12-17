@@ -153,7 +153,7 @@ import type { Json } from '../types/supabase';
 import { pairCompareLines } from '../lib/quoteCompare';
 import {
   SECTION_NAME_SUGGESTIONS, appendSection, copyMessage, copySection, fillBlankAcres, fillHint, fillPreview, fillResult, lineIsComplete,
-  moveBlockedReason, moveSection, parseSectionAcres, passAcres, passLineCount, passPerAcre, passTotal,
+  lineMoveBlockedReason, moveBlockedReason, moveSection, parseSectionAcres, passAcres, passLineCount, passPerAcre, passTotal,
 } from '../lib/quoteSectionPasses';
 
 interface LocalSection {
@@ -2782,6 +2782,12 @@ function QuoteBuilder() {
     // Follow the moved section so the rep (and keyboard focus) keeps their place.
     focusSectionRef.current = { key, target: 'card' };
     toast('success', `Moved ${sec.section_name || 'the section'} ${direction}`);
+  };
+
+  /** Moves a product inside its section (Mason 2026-12-17). Reprices nothing; Save keeps the new order. */
+  const moveLineBy = (sec: LocalSection, key: string, direction: 'up' | 'down') => {
+    if (passLockReason || lineMoveBlockedReason(sec.items, key, direction, hasLiveJob(sec), priceLocked)) return;
+    setSections((prev) => prev.map((s) => (s._key === sec._key ? { ...s, items: moveSection(s.items, key, direction) } : s)));
   };
 
   // E1 "Fill blank lines" (PR 7): the section box's acres on product lines with blank or 0 acres.
@@ -6750,6 +6756,14 @@ function QuoteBuilder() {
                   id: 'note', label: item.notes ? 'Edit note' : 'Add note', onAction: () => setEditingLineNote(item._key),
                   ...(prod ? {} : { disabled: true, disabledReason: 'Pick a product first' }),
                 },
+                ...(['up', 'down'] as const).map((direction) => {
+                  const blocked = passLockReason ?? lineMoveBlockedReason(sec.items, item._key, direction, hasLiveJob(sec), priceLocked);
+                  return {
+                    id: `move-${direction}`, label: `Move ${direction}`, onAction: () => moveLineBy(sec, item._key, direction),
+                    icon: direction === 'up' ? <ArrowUp className="w-4 h-4" /> : <ArrowDown className="w-4 h-4" />,
+                    disabled: !!blocked, disabledReason: blocked ?? undefined,
+                  };
+                }),
                 {
                   id: 'remove',
                   label: lineNeedsRemoveConfirm({ product_id: item.product_id || null, units_needed: item.total_units_needed, edited: hasUserEnteredItemValues(item) }) ? 'Remove line…' : 'Remove line',
