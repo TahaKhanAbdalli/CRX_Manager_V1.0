@@ -19,6 +19,7 @@ Releases of CRX Manager, newest first.
 * a quote expires at the end of its own season (#3850)
 
 #### 🧹 Refactors & Chore
+* v0.5.0 accepted known issue item 13, field-side weather (Mason 18 Dec) (#4153)
 * v0.5.0 accepted known issues items 11 and 12 (Mason 18 Dec) (#4152)
 * v0.5.0 accepted known issues items 9 and 10 (Mason 18 Dec) (#4151)
 * v0.5.0 accepted known issue item 8, offline staging key conflict (Mason 18 Dec) (#4150)
