@@ -19,6 +19,7 @@ Releases of CRX Manager, newest first.
 * a quote expires at the end of its own season (#3850)
 
 #### 🧹 Refactors & Chore
+* v0.5.0 accepted known issue item 8, offline staging key conflict (Mason 18 Dec) (#4150)
 * v0.5.0 accepted known issues 6 and 7 (#4147)
 * release apply reviews track Mason's accepted v0.5.0 known issues as MED (#4146)
 * staging records two pinned quoting files it already has (#4132)
