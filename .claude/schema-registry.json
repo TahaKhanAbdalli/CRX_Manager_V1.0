@@ -1,12 +1,12 @@
 {
   "_meta": {
     "registry_version": 2,
-    "generated_at": "2026-12-10",
+    "generated_at": "2026-12-14",
     "generated_from": "Supabase project rhyzpcqhnizqbxphqdkr — public schema introspection",
     "regenerate_with": "node scripts/regenerate-schema-registry.mjs --live (or --from-introspection <queries.json>; queries in INTROSPECTION_QUERIES)",
     "purpose": "Single source of truth for hooks: generated columns, status enums, ALL parseable CHECK IN-lists, NOT NULL columns, full column lists, sequences, tables-with/without updated_at, applied-migration high water.",
     "note": "For a fresh refresh from the live DB, ask Claude Code: 'regenerate the schema-registry from Supabase' (/regen-schema-registry). skipped_constraints lists every CHECK the hooks can NOT validate — review it when touching those tables.",
-    "migrations_high_water": "20261210052620",
+    "migrations_high_water": "20261214092124",
     "applied_migration_names": [
       "20260207_gap_analysis_fixes.sql",
       "20260209050000_inventory_overhaul",
@@ -815,6 +815,39 @@
       "20270419210200_field_batch_save_keeps_lines",
       "20270420150000_callback_outcome_office",
       "20270420150100_job_bills_sprayed_acres",
+      "20270420160000_rollover_keeps_levels",
+      "20270420170000_rollover_close_prompt",
+      "20270420180000_m14_opening_balances",
+      "20270420190000_early_pay_discount_at_payment",
+      "20270421100200_pricing_export_margins_exact",
+      "20270422120000_merge_zeta_cypermethrin_duplicates",
+      "20270422130000_supplier_evidence_package_quantity",
+      "20270422180000_m15_chemical_sale_history",
+      "20270422190000_ingredient_acid_links_fill",
+      "20270422210000_product_stock_split_followups",
+      "20270422230000_job_lines_saved_at",
+      "20270423110000_msrp_staff_only_step1",
+      "20270423120000_cmp2_label_corrections",
+      "20270423140000_season_acres_credit_payer",
+      "20270423150000_sales_report_distinct_total",
+      "20270423200000_split_stock_activity_feed",
+      "20270423210000_new_products_no_return_policy",
+      "20270423220000_blend_duplicate_visible_tickets",
+      "20270423230000_delete_rebate_program_atomic",
+      "20270423233000_office_reads_customer_prep_card",
+      "20270423234000_program_owner_link_notice",
+      "20270424000000_offseason_quote_lines",
+      "20270424020000_m14_rep_scope_followup",
+      "20270424030000_guard_online_phone_job_completion",
+      "20270424050000_job_catalog_cost_basis",
+      "20270424060000_require_followup_scheduling_page",
+      "20270424070000_customer_financing_accounts",
+      "20270424080000_require_usable_po_receipts",
+      "20270424090000_label_short_receiving_notice",
+      "20270426130000_remainder_status_changes_through_rpcs_only",
+      "20270426170000_quote_sales_rep",
+      "20270427150000_statement_amount_due_after_prepay",
+      "20270427160000_field_invoice_money_batch",
       "a1_dispatched_list_recent_completed",
       "a1b_dispatched_to_me_completed_tail",
       "accounting_and_integrity_fixes",
@@ -1944,6 +1977,7 @@
     "purchase_order_items",
     "quote_items",
     "quote_price_changes",
+    "quote_rep_changes",
     "quote_rollover_sources",
     "quote_section_confidence_changes",
     "quote_sections",
@@ -2910,7 +2944,8 @@
         "payment_deleted",
         "allocation_set_deleted",
         "prepay_refunded_outside",
-        "payment_returned"
+        "payment_returned",
+        "opening_balance_recorded"
       ],
       "constraints": [
         "financial_audit_log_operation_type_check"
@@ -3071,7 +3106,8 @@
         "chemical_sale",
         "field_application",
         "misc_charge",
-        "credit_memo"
+        "credit_memo",
+        "opening_balance"
       ],
       "constraints": [
         "invoices_invoice_type_check"
@@ -4108,7 +4144,8 @@
       "values": [
         "save",
         "switch_on",
-        "likely_to_maybe"
+        "likely_to_maybe",
+        "rollover"
       ],
       "constraints": [
         "quote_section_confidence_changes_source_check"
@@ -4495,6 +4532,15 @@
       ],
       "constraints": [
         "watchdog_flags_severity_check"
+      ]
+    },
+    "write_offs.kind": {
+      "values": [
+        "write_off",
+        "early_pay_discount"
+      ],
+      "constraints": [
+        "write_offs_kind_check"
       ]
     }
   },
@@ -5002,6 +5048,24 @@
       "constraint": "customer_facts_value_json_check",
       "def": "CHECK (((value_json IS NULL) OR (jsonb_typeof(value_json) = ANY (ARRAY['object'::text, 'array'::text]))))",
       "reason": "conditional/multi-column — not a single-column IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "customer_financing_accounts",
+      "constraint": "customer_financing_accounts_cfa_account_number_check",
+      "def": "CHECK ((((char_length(cfa_account_number) >= 1) AND (char_length(cfa_account_number) <= 128)) AND (cfa_account_number = btrim(cfa_account_number, '                  　﻿'::text)) AND (cfa_account_number !~ '[[:cntrl:]]'::text) AND (cfa_account_number !~ '[\\u200B-\\u200D\\u2060\\u180E\\uFEFF]'::text)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "customer_financing_accounts",
+      "constraint": "customer_financing_accounts_dll_account_number_check",
+      "def": "CHECK ((((char_length(dll_account_number) >= 1) AND (char_length(dll_account_number) <= 128)) AND (dll_account_number = btrim(dll_account_number, '                  　﻿'::text)) AND (dll_account_number !~ '[[:cntrl:]]'::text) AND (dll_account_number !~ '[\\u200B-\\u200D\\u2060\\u180E\\uFEFF]'::text)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "customer_financing_accounts",
+      "constraint": "customer_financing_accounts_john_deere_financial_account__check",
+      "def": "CHECK ((((char_length(john_deere_financial_account_number) >= 1) AND (char_length(john_deere_financial_account_number) <= 128)) AND (john_deere_financial_account_number = btrim(john_deere_financial_account_number, '                  　﻿'::text)) AND (john_deere_financial_account_number !~ '[[:cntrl:]]'::text) AND (john_deere_financial_account_number !~ '[\\u200B-\\u200D\\u2060\\u180E\\uFEFF]'::text)))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
       "table": "customer_interactions",
@@ -5893,6 +5957,12 @@
     },
     {
       "table": "job_chemicals",
+      "constraint": "job_chemicals_catalog_cost_basis_check",
+      "def": "CHECK ((((catalog_cost_stock_cents IS NULL) AND (catalog_cost_factor IS NULL)) OR ((catalog_cost_stock_cents IS NOT NULL) AND (catalog_cost_stock_cents >= 0) AND (catalog_cost_factor IS NOT NULL) AND (catalog_cost_factor > (0)::numeric) AND (catalog_cost_factor < 'Infinity'::numeric) AND ((source_vendor_id IS NULL) OR (NOT COALESCE(customer_supplied, false))) AND (NOT ((cost_per_unit_cents)::numeric IS DISTINCT FROM round(((catalog_cost_stock_cents)::numeric * catalog_cost_factor)))))))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
+    },
+    {
+      "table": "job_chemicals",
       "constraint": "job_chemicals_quantity_finite_chk",
       "def": "CHECK (((quantity > '-Infinity'::numeric) AND (quantity < 'Infinity'::numeric)))",
       "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
@@ -6664,6 +6734,12 @@
       "constraint": "product_parent_fertilizer_unknown",
       "def": "CHECK (((percent IS NULL) = percent_unknown))",
       "reason": "unparseable — hooks do NOT validate this constraint"
+    },
+    {
+      "table": "product_parent_ingredients",
+      "constraint": "product_parent_ingredients_replaced_only_retired",
+      "def": "CHECK (((replaced_by_row_id IS NULL) OR ((status = 'retired'::text) AND (replaced_by_row_id <> id))))",
+      "reason": "range/comparison — not an IN-list; hooks do NOT validate this constraint"
     },
     {
       "table": "product_parent_ingredients",
@@ -8191,6 +8267,16 @@
         "updated_at"
       ]
     },
+    "customer_financing_accounts": {
+      "no_default": [
+        "customer_id"
+      ],
+      "with_default": [
+        "created_at",
+        "updated_at",
+        "row_version"
+      ]
+    },
     "customer_interactions": {
       "no_default": [
         "customer_id",
@@ -9190,7 +9276,8 @@
       "with_default": [
         "id",
         "quantity",
-        "customer_supplied"
+        "customer_supplied",
+        "saved_at"
       ]
     },
     "job_dispatch_preservation": {
@@ -10420,6 +10507,15 @@
         "updated_at"
       ]
     },
+    "quote_rep_changes": {
+      "no_default": [
+        "quote_id"
+      ],
+      "with_default": [
+        "id",
+        "changed_at"
+      ]
+    },
     "quote_rollover_sources": {
       "no_default": [
         "quote_id",
@@ -11011,7 +11107,8 @@
       ],
       "with_default": [
         "id",
-        "created_at"
+        "created_at",
+        "kind"
       ]
     }
   },
@@ -11665,6 +11762,15 @@
       "superseded_by",
       "created_at",
       "updated_at"
+    ],
+    "customer_financing_accounts": [
+      "customer_id",
+      "cfa_account_number",
+      "john_deere_financial_account_number",
+      "dll_account_number",
+      "created_at",
+      "updated_at",
+      "row_version"
     ],
     "customer_interactions": [
       "id",
@@ -12817,7 +12923,10 @@
       "vendor",
       "customer_supplied",
       "driver",
-      "source_vendor_id"
+      "source_vendor_id",
+      "saved_at",
+      "catalog_cost_stock_cents",
+      "catalog_cost_factor"
     ],
     "job_dispatch_preservation": [
       "job_id",
@@ -13658,7 +13767,8 @@
       "created_by",
       "updated_by",
       "created_at",
-      "updated_at"
+      "updated_at",
+      "replaced_by_row_id"
     ],
     "product_parent_members": [
       "product_id",
@@ -14103,10 +14213,20 @@
       "created_at",
       "updated_at"
     ],
+    "quote_rep_changes": [
+      "id",
+      "quote_id",
+      "from_rep",
+      "to_rep",
+      "changed_by",
+      "changed_at"
+    ],
     "quote_rollover_sources": [
       "quote_id",
       "source_quote_id",
-      "created_at"
+      "created_at",
+      "copied_firm",
+      "send_checked_at"
     ],
     "quote_section_confidence_changes": [
       "id",
@@ -14709,7 +14829,8 @@
       "created_at",
       "reversed_at",
       "reversed_reason",
-      "reversed_by"
+      "reversed_by",
+      "kind"
     ]
   },
   "sequences": [

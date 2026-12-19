@@ -1218,6 +1218,9 @@ for (const command of [
   // Trusted files a plain copy or tee could forge before (reviewer probes).
   "cp /tmp/x.json .claude/session-state/migration-review-x.json",
   "echo {} | tee .claude/session-state/owner-approval-x.json",
+  // The superseded-batch proof stands in for both apply reviewers (Sol, 2026-12-14).
+  "cp /tmp/x.json .claude/session-state/superseded-batch-proof-a--b.json",
+  "rm superseded-batch-proof-20270427170000_x--20270430100000_y.json",
   "node -e \"require('fs').writeFileSync('.claude/session-state/migration-review-x.json','{}')\"",
   "rm owner-approval-code-used-123456.json",
   "printf on > AUTOPILOT.on",

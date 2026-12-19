@@ -1,6 +1,6 @@
 ---
 name: codex-driven-bug-hunt
-description: "Use when the user asks for the CRX Codex Driven Bug Hunt workflow; loads the canonical command from .claude/commands/codex-driven-bug-hunt.md."
+description: "Use \"let Codex hunt and you fix\" for an authorized CRX bug hunt with Codex finding issues and Claude verifying and repairing them. Loads the canonical CRX command .claude/commands/codex-driven-bug-hunt.md."
 ---
 
 # Codex Driven Bug Hunt

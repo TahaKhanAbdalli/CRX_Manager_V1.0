@@ -45,9 +45,12 @@ BEGIN
   INSERT INTO public.customers(farm_name,account_number) VALUES
     ('[SMOKE] 4e B '||s,'[SMOKE]-4E-B-'||s) RETURNING id INTO cust2;
   INSERT INTO public.jobs(job_number,customer_id,job_date,created_by,status) VALUES
-    ('[SMOKE]-4E-J1-'||s,cust,current_date,a,'completed') RETURNING id INTO j;
+    ('[SMOKE]-4E-J1-'||s,cust,current_date,a,'scheduled') RETURNING id INTO j;
   INSERT INTO public.jobs(job_number,customer_id,job_date,created_by,status) VALUES
-    ('[SMOKE]-4E-J2-'||s,cust,current_date,a,'completed') RETURNING id INTO j2;
+    ('[SMOKE]-4E-J2-'||s,cust,current_date,a,'scheduled') RETURNING id INTO j2;
+  -- Jobs start scheduled (20270429130000); the fixture moves it on through the allowed transitions.
+  UPDATE public.jobs SET status = 'in_progress' WHERE id IN (j, j2);
+  UPDATE public.jobs SET status = 'completed' WHERE id IN (j, j2);
   INSERT INTO public.jobs(job_number,customer_id,job_date,created_by,status) VALUES
     ('[SMOKE]-4E-P1-'||s,cust,current_date,a,'scheduled') RETURNING id INTO pre_job;
   INSERT INTO public.jobs(job_number,customer_id,job_date,created_by,status) VALUES

@@ -42,6 +42,7 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
   // Tagged with the crew they belong to, so another crew's list is never shown or edited (#3718).
   const [memberList, setMemberList] = useState<{ crewId: string; rows: GroundCrewMember[] | null } | null>(null);
   const [newMemberName, setNewMemberName] = useState('');
+  const memberEdit = useRef(0);
   const [memberBusy, setMemberBusy] = useState(false);
 
   const editFor = (crew: GroundCrew) => edits[crew.id] ?? crew.name;
@@ -71,6 +72,7 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
 
   useEffect(() => {
     openCrewRef.current = expandedCrewId;
+    memberEdit.current++;
     setNewMemberName(''); // a name typed for one crew is never added to another
     if (open && expandedCrewId) loadMembers(expandedCrewId); // reopening the manager reloads
   }, [open, expandedCrewId, loadMembers]);
@@ -158,6 +160,7 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
 
   const addMember = async () => {
     const name = newMemberName.trim();
+    const edit = memberEdit.current;
     if (!name || !expandedCrewId || memberBusy || !Array.isArray(members)) return; // Enter must not bypass the disabled Add button
     setMemberBusy(true);
     try {
@@ -166,7 +169,7 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
         .insert({ crew_id: expandedCrewId, name })
         .select();
       checkMutationResult(result, 'Add crew member');
-      setNewMemberName('');
+      if (edit === memberEdit.current) setNewMemberName('');
       loadMembers(expandedCrewId);
     } catch (err) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'GroundCrewsManager.addMember' } });
@@ -276,7 +279,7 @@ export default function GroundCrewsManager({ open, onClose, crews, onChanged }: 
                             <input
                               type="text"
                               value={newMemberName}
-                              onChange={(ev) => setNewMemberName(ev.target.value)}
+                              onChange={(ev) => { memberEdit.current++; setNewMemberName(ev.target.value); }}
                               onKeyDown={(ev) => ev.key === 'Enter' && addMember()}
                               placeholder="Member name"
                               aria-label="New member name"

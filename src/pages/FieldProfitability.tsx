@@ -142,7 +142,8 @@ export default function FieldProfitability() {
   );
 
   const totalMarginPerAcreCents = totals.acres > 0
-    ? Math.trunc(totals.assignedMarginCents / totals.acres)
+    // || 0 turns -0 (a sub-cent loss truncated toward zero) into 0 so it shows $0.00, not -$0.00.
+    ? Math.trunc(totals.assignedMarginCents / totals.acres) || 0
     : 0;
 
   function changeSort(key: SortKey) {

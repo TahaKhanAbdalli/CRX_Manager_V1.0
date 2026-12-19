@@ -51,6 +51,9 @@ DECLARE
   v_suffix text := substr(md5(random()::text), 1, 8);
   v_refusals int := 0;
 BEGIN
+  -- v0.5.0 apply review 5: this smoke moves its jobs to in_progress with a plain write, which only an at-completion job
+  -- may take (a batch job starts from field work), so this rolled-back run pins the batch switch off.
+  UPDATE public.app_settings SET setting_value = 'false' WHERE setting_key = 'field_batch_stock_enabled';
   SELECT id INTO v_admin FROM profiles WHERE role = 'admin' AND is_active = true ORDER BY created_at LIMIT 1;
   IF v_admin IS NULL THEN
     RAISE EXCEPTION 'SMOKE_SETUP: no active admin profile found';
@@ -453,7 +456,9 @@ BEGIN
   END;
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
-  IF v_err IS NULL OR v_err NOT LIKE 'JOB_NEEDS_BOOKING: spray job SMK-J10-' || v_suffix || ' must start as scheduled to be linked to a booking.%' THEN
+  -- From 20270429130000 every new job must start scheduled, so that guard may refuse first.
+  IF v_err IS NULL OR (v_err NOT LIKE 'JOB_NEEDS_BOOKING: spray job SMK-J10-' || v_suffix || ' must start as scheduled to be linked to a booking.%'
+                       AND v_err NOT LIKE 'JOB_MUST_START_SCHEDULED:%') THEN
     RAISE EXCEPTION 'SMOKE_FAIL: (J10) a rep planted an invoiced job on a booking: %', v_err;
   END IF;
   v_refusals := v_refusals + 1;
@@ -471,8 +476,12 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: (J11) a live job was linked to a deleted booking: %', v_err;
   END IF;
   v_refusals := v_refusals + 1;
+  -- A cancelled job already on closed booking B, written without triggers: since 20270429130000 a new job must start
+  -- scheduled, and a closed booking refuses a scheduled job, so no app path can create this row any more.
+  SET LOCAL session_replication_role = replica;
   INSERT INTO jobs (job_number, customer_id, job_date, quote_id, status)
   VALUES ('SMK-J5-' || v_suffix, v_customer_id, CURRENT_DATE + 7, v_q2, 'cancelled');
+  SET LOCAL session_replication_role = origin;
   UPDATE jobs SET status = 'in_progress' WHERE job_number = 'SMK-LJ2-' || v_suffix;
   IF (SELECT status FROM jobs WHERE job_number = 'SMK-LJ2-' || v_suffix) <> 'in_progress' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: (J) a live job on an open booking could not start';

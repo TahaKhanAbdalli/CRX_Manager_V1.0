@@ -453,7 +453,7 @@ export default function Compliance() {
         const status = getExpiryStatus(r.expiry_date);
         return (
           <span
-            className={`font-medium ${
+            className={`inline-flex items-center gap-1 font-medium ${
               status === 'expired'
                 ? 'text-red-600'
                 : status === 'expiring'
@@ -462,8 +462,8 @@ export default function Compliance() {
             }`}
           >
             {parseLocalDate(r.expiry_date).toLocaleDateString()}
-            {status === 'expired' && ' ⚠ EXPIRED'}
-            {status === 'expiring' && ' ⚠ Expiring Soon'}
+            {status === 'expired' && <><AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />EXPIRED</>}
+            {status === 'expiring' && <><AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />Expiring Soon</>}
           </span>
         );
       },

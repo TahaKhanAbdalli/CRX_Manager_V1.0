@@ -110,18 +110,25 @@ export function passRecordFacts(pass: FieldWorkPass, crew: string[] | undefined,
   };
 }
 
-/**
- * For a look-alike pass (same field and spray day as another live pass, the database's duplicate rule), what differs from
- * the others: the office keeps one, and close files the kept pass's details. Empty when every detail shown matches; null
- * when no other live pass on screen shares its field and day.
- */
-export function lookAlikeDifferences(pass: FieldWorkPass, passes: FieldWorkPass[], facts: (p: FieldWorkPass) => Record<string, string>): string[] | null {
-  // Only sprayed passes count, as in the database's duplicate rule: a zero-acre note on the same field is not a look-alike.
-  const others = passes.filter((p) => p.record_id !== pass.record_id && p.review_decision !== 'removed' && Number(p.applied_acres) > 0
+/** Numbers refer to the visible list, even when a note or removed pass sits between two matches. */
+export function lookAlikeDifferences(pass: FieldWorkPass, passes: FieldWorkPass[], facts: (p: FieldWorkPass) => Record<string, string> | 'missing' | 'tooLong') {
+  const peers = passes.filter((p) => p.review_decision !== 'removed' && Number(p.applied_acres) > 0
     && p.field.field_id !== null && p.field.field_id === pass.field.field_id && p.spray_date === pass.spray_date);
-  if (others.length === 0) return null;
   const mine = facts(pass);
-  return Object.keys(mine).filter((key) => others.some((other) => facts(other)[key] !== mine[key]));
+  if (mine === 'missing') return null;
+  if (mine === 'tooLong' || peers.some((peer) => facts(peer) === 'tooLong')) return 'tooLong';
+  const lines: string[] = [];
+  for (const peer of peers) {
+    if (peer === pass) continue;
+    const other = facts(peer);
+    if (typeof other === 'string') return null;
+    const differences = Object.keys(mine).filter((key) => mine[key] !== other[key]);
+    const label = peers.length > 2 ? `pass ${passes.indexOf(peer) + 1}` : 'the other pass on this field and day';
+    lines.push(differences.length
+      ? `Differs from ${label} in${peers.length > 2 ? '' : ':'} ${differences.join(', ')}.`
+      : `Matches ${label} in every detail shown.`);
+  }
+  return lines;
 }
 
 export type Names = (id: string | null, name: string) => string;

@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
+import { useEffect, useState, useMemo, useCallback, useRef, useSyncExternalStore, useLayoutEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { localToday, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import {
@@ -22,6 +22,7 @@ import BulkDeleteConfirmModal from '../components/ui/BulkDeleteConfirmModal';
 import HelpTip from '../components/ui/HelpTip';
 import PageHeader from '../components/ui/PageHeader';
 import { useToast } from '../components/ui/Toast';
+import { PURCHASE_ORDERS_CHANGED, usePurchaseOrderFeedback } from '../hooks/usePurchaseOrderFeedback';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, assertRpcResult } from '../lib/db';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
@@ -34,6 +35,7 @@ import { sanitizeError } from '../lib/errorSanitizer';
 import { Sentry } from '../lib/sentry';
 import { toSentryError } from '../lib/sentryError';
 import { receiptUnitWarning, receivingUnit, sumReceiptQuantities } from '../lib/usableReceiving';
+import { normalizeIdentityText } from '../lib/bulkPOImportRetry';
 import BulkPOImport from '../components/purchase-orders/BulkPOImport';
 import { SkeletonTable, SkeletonCard } from '../components/ui/Skeleton';
 import type { PurchaseOrder } from '../types';
@@ -42,7 +44,21 @@ import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { applyTableSearchSort } from '../lib/tableSearchSort';
 
 const CANCELLABLE = ['draft', 'submitted'];
-const PO_SEARCH_KEYS = ['po_number', 'vendor'];
+const PO_SEARCH_KEYS = ['po_number', 'vendor', 'vendorReference'];
+
+// Keep the warning across in-app navigation in this tab, without writing invoice references to storage.
+let pendingReview: { userId: string; orders: { vendor: string; reference: string }[] } | null = null;
+
+function importReference({ notes }: PurchaseOrder) {
+  if (!notes?.startsWith('Imported from PDF: ')) return '';
+  const [header, reference] = notes.split(/\r?\n/, 2);
+  // Older imports separated fields and appended notes with periods.
+  const marker = '. Vendor ref: ';
+  const fields = header.split(marker);
+  if (fields.length === 1 && reference?.startsWith('Vendor ref: ')) return reference.slice('Vendor ref: '.length).trim();
+  return fields.length === 2 ? fields[1].split('. Vendor date: ', 1)[0].trim() : '';
+}
+
 const OUTSTANDING_SEARCH_KEYS = ['product_name', 'vendor', 'po_number'];
 const isCancellable = (po: PurchaseOrder) => CANCELLABLE.includes(po.status);
 const isOverdue = (date: string | null, today: string) => !!date && date < today;
@@ -73,14 +89,47 @@ interface OutstandingItem {
   outstanding_value_cents: number;
 }
 
+// A confirmed batch belongs to this account in this tab, even across page changes.
+const CANCELLATION_WARNING = 'Moving to another page in the app won’t stop the batch. Keep this tab open. Closing or refreshing it can interrupt the batch, and requests already sent may still complete. Check order statuses before retrying.';
+const activeCancellations = new Map<string, string>();
+const cancellationKeys = new Map<string, Map<string, string>>();
+const cancellationNotices = new Map<string, string>();
+const cancellationListeners = new Set<() => void>();
+function subscribeToCancellation(listener: () => void) {
+  cancellationListeners.add(listener);
+  return () => { cancellationListeners.delete(listener); };
+}
+function showCancellation(userId: string, progress: string) {
+  if (progress) activeCancellations.set(userId, progress);
+  else activeCancellations.delete(userId);
+  if (activeCancellations.size > 0) window.addEventListener('beforeunload', preventBatchUnload);
+  else window.removeEventListener('beforeunload', preventBatchUnload);
+  for (const listener of cancellationListeners) listener();
+}
+function preventBatchUnload(event: BeforeUnloadEvent) { event.preventDefault(); }
+async function isSameCancellationAccount(userId: string) {
+  try {
+    const { data: { session }, error } = await supabase.auth.getSession();
+    if (error) throw error;
+    return session?.user.id === userId;
+  } catch (err) {
+    Sentry.captureException(toSentryError(err), { tags: { action: 'cancel_purchase_order_session_check' } });
+    return null;
+  }
+}
+
 export default function PurchaseOrders() {
   const { role, profile } = useAuth();
+  const authUserIdRef = useRef(profile?.id);
+  useEffect(() => { authUserIdRef.current = profile?.id; }, [profile?.id]);
   const navigate = useNavigate();
   const { toast } = useToast();
+  usePurchaseOrderFeedback(profile?.id);
   const cancelIdem = useIdempotencyKey('cancel_purchase_order', profile?.id || '');
   // Purchase cost is admin-only (Mason, 2026-10-18).
   const isAdmin = role === 'admin';
   const [pos, setPos] = useState<PurchaseOrder[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
   const [loading, setLoading] = useState(true);
   // A failed read shows "could not be loaded", never "No purchase orders" and zero counts.
   const [loadFailed, setLoadFailed] = useState(false);
@@ -92,8 +141,14 @@ export default function PurchaseOrders() {
   // False when the flag read failed: the filter is then off and disabled, never an empty queue that hides every PO.
   const [costReviewFlagsLoaded, setCostReviewFlagsLoaded] = useState(true);
   const [importOpen, setImportOpen] = useState(false);
+  const [review, setReview] = useState(() => pendingReview);
+  const unconfirmed = review && review.userId === profile?.id ? review.orders : [];
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
+  const cancelProgress = useSyncExternalStore(subscribeToCancellation,
+    () => activeCancellations.get(profile?.id || '') ?? '');
+  const cancellationNotice = useSyncExternalStore(subscribeToCancellation,
+    () => cancellationNotices.get(profile?.id || '') ?? '');
+  const cancelling = !!cancelProgress;
   const [exporting, setExporting] = useState(false);
   const [activeTab, setActiveTab] = useState<'all' | 'outstanding'>('all');
 
@@ -104,9 +159,28 @@ export default function PurchaseOrders() {
   const [outstandingFailed, setOutstandingFailed] = useState(false);
   const [vendorFilter, setVendorFilter] = useState('');
   const [outstandingSearch, setOutstandingSearch] = useState('');
+  const wasCancelling = useRef(cancelling);
 
   const canManagePO = role === 'admin' || role === 'sales_rep';
-  const canBulkAction = canManagePO;
+  useEffect(() => {
+    if (!profile?.id || !cancellationNotice) return;
+    const userId = profile.id;
+    const pendingNotice = cancellationNotice;
+    const revealNotice = (message: string) => {
+      if (cancellationNotices.get(userId) !== pendingNotice) return;
+      cancellationNotices.delete(userId);
+      toast('warning', message);
+      for (const listener of cancellationListeners) listener();
+    };
+    void isSameCancellationAccount(userId).then((same) => {
+      if (same && authUserIdRef.current === userId) revealNotice(pendingNotice);
+      else if (same === null && authUserIdRef.current === userId) {
+        // Retain the counts for the next verified visit.
+        toast('warning', 'We could not confirm your account during cancellation. Review order statuses before retrying.');
+      }
+    });
+  }, [cancellationNotice, profile?.id, toast]);
+  const canBulkAction = canManagePO && !cancelling && !refreshing;
 
   // A refresh after a receive/cancel/delete is a multi-page read; an older,
   // slower load must not overwrite the newer list, so only the latest may set state.
@@ -153,6 +227,7 @@ export default function PurchaseOrders() {
         reviewIds = new Set(((flagged || []) as Array<{ purchase_order_id: string }>).map((r) => r.purchase_order_id));
       }
     }
+    setRefreshing(false);
     if (loadError) {
       Sentry.captureException(loadError, { tags: { source: 'fetch', action: 'load_purchase_orders' } });
       toast('error', 'Failed to load purchase orders. Please try again.');
@@ -252,7 +327,7 @@ export default function PurchaseOrders() {
   }, [toast, isAdmin]);
 
   useEffect(() => {
-    fetchPOs();
+    void fetchPOs();
   }, [fetchPOs]);
 
   // Load each time the tab is opened, so it is current and a failure can be
@@ -261,6 +336,27 @@ export default function PurchaseOrders() {
   useEffect(() => {
     if (activeTab === 'outstanding') fetchOutstandingItems();
   }, [activeTab, fetchOutstandingItems]);
+
+  const refreshAfterWrite = useCallback(() => {
+    setRefreshing(true);
+    void fetchPOs();
+    if (activeTab === 'outstanding') void fetchOutstandingItems();
+    else {
+      fetchOutstandingSeq.current++;
+      setOutstandingItems([]);
+    }
+  }, [activeTab, fetchPOs, fetchOutstandingItems]);
+
+  useLayoutEffect(() => {
+    window.addEventListener(PURCHASE_ORDERS_CHANGED, refreshAfterWrite);
+    return () => window.removeEventListener(PURCHASE_ORDERS_CHANGED, refreshAfterWrite);
+  }, [refreshAfterWrite]);
+
+  useLayoutEffect(() => {
+    const batchJustFinished = wasCancelling.current && !cancelling;
+    wasCancelling.current = cancelling;
+    if (batchJustFinished) refreshAfterWrite();
+  }, [cancelling, refreshAfterWrite]);
 
   /* ─── Summary stats ─── */
   const counts = useMemo(() => {
@@ -271,14 +367,21 @@ export default function PurchaseOrders() {
     return { draft, submitted, partial, full };
   }, [pos]);
 
+  const recovering = canManagePO && unconfirmed.length > 0;
   const filtered = pos.filter((p) => {
+    if (recovering) {
+      const vendor = normalizeIdentityText(p.vendor);
+      const reference = normalizeIdentityText(importReference(p));
+      return unconfirmed.some(row => normalizeIdentityText(row.vendor) === vendor && normalizeIdentityText(row.reference) === reference);
+    }
     if (statusFilter && p.status !== statusFilter) return false;
     // Admin-only: a role change mid-session hides the button, so the filter must stop applying too.
     if (isAdmin && costReviewOnly && costReviewFlagsLoaded && !costReviewPoIds.has(p.id)) return false;
     return true;
   });
 
-  const visiblePOs = applyTableSearchSort(filtered, PO_SEARCH_KEYS, poSearch.trim(), null, 'asc');
+  const searchablePOs = filtered.map(po => ({ ...po, vendorReference: importReference(po) }));
+  const visiblePOs = applyTableSearchSort(searchablePOs, PO_SEARCH_KEYS, recovering ? '' : poSearch.trim(), null, 'asc');
   const selectablePOs = visiblePOs.filter(isCancellable);
 
   /* ─── Outstanding items stats & filtering ─── */
@@ -330,7 +433,15 @@ export default function PurchaseOrders() {
       key: 'po_number',
       header: 'PO #',
       sortable: true,
-      render: (row) => <span className="font-medium text-nav-dark">{row.po_number}</span>,
+      render: (row) => {
+        const reference = importReference(row);
+        return (
+          <>
+            <span className="font-medium text-nav-dark">{row.po_number}</span>
+            {reference && <span className="block break-all text-xs text-secondary">Vendor ref: {reference}</span>}
+          </>
+        );
+      },
     },
     { key: 'vendor', header: 'Vendor', sortable: true },
     {
@@ -542,38 +653,62 @@ export default function PurchaseOrders() {
   };
 
   const handleCancel = async () => {
-    setCancelling(true);
+    if (!profile || activeCancellations.has(profile.id)) return;
+    setCancelModalOpen(false);
+    const batch = selectedRows.filter(isCancellable);
     let cancelledCount = 0;
-    for (const po of selectedRows) {
-      // A closed-short PO is final; the server refuses to cancel it.
-      if (po.status !== 'cancelled' && po.status !== 'closed') {
-        // KI-182: one random key per PO, kept while this page is open (a cancel is final), so any retry of
-        // the batch replays it; a key built from the user and PO could be guessed and used first elsewhere.
+    let attempted = 0;
+    const confirmOwner = async () => {
+      // Retry a transient read once. Only a confirmed owner can continue or see results.
+      const same = await isSameCancellationAccount(profile.id) ?? await isSameCancellationAccount(profile.id);
+      if (same && authUserIdRef.current === profile.id) return true;
+      const reason = same === null
+        ? 'We could not confirm your account during cancellation.'
+        : 'Your account changed while purchase orders were being cancelled.';
+      const counts = `${cancelledCount} confirmed, ${attempted - cancelledCount} unconfirmed, ${batch.length - attempted} not attempted.`;
+      cancellationNotices.set(profile.id, `${reason} ${counts} Review order statuses before retrying.`);
+      return false;
+    };
+    try {
+      for (const [index, po] of batch.entries()) {
+        showCancellation(profile.id, `Preparing cancellation ${po.po_number} (${index + 1} of ${batch.length})`);
+        if (!await confirmOwner()) return;
+        showCancellation(profile.id, `Cancelling ${po.po_number} (${index + 1} of ${batch.length})`);
+        // KI-182: retain one random key per user and PO across route changes, so an uncertain result replays
+        // the same intent; a key built from the user and PO could be guessed and used first elsewhere.
+        const userKeys = cancellationKeys.get(profile.id) ?? new Map<string, string>();
+        cancellationKeys.set(profile.id, userKeys);
+        const idempotencyKey = userKeys.get(po.id) ?? cancelIdem.getKeyFor(po.id);
+        userKeys.set(po.id, idempotencyKey);
         try {
+          attempted++;
           const { data, error } = await supabase.rpc('cancel_purchase_order', {
             p_po_id: po.id,
-            p_performed_by: profile?.id,
-            p_idempotency_key: cancelIdem.getKeyFor(po.id),
+            p_performed_by: profile.id,
+            p_idempotency_key: idempotencyKey,
           });
           if (error) throw error;
           const reply = assertRpcResult<{ po_id: string; status: string }>(data, 'cancel_purchase_order');
           if (reply.po_id !== po.id || !['cancelled', 'already_cancelled'].includes(reply.status)) {
             throw new Error('Cancellation was not confirmed. Check the order status before retrying.');
           }
+          cancelIdem.resetKeyFor(po.id);
+          userKeys.delete(po.id);
           cancelledCount++;
+          if (!userKeys.size) cancellationKeys.delete(profile.id);
         } catch (err) {
           Sentry.captureException(toSentryError(err), { tags: { action: 'cancel_purchase_order' } });
+          if (!await confirmOwner()) return;
           toast('error', `Failed to cancel PO ${po.po_number}: ${sanitizeError(err)}`);
         }
       }
+      if (cancelledCount > 0 && await confirmOwner()) {
+        toast('success', `Cancelled ${cancelledCount} purchase order(s)`);
+      }
+    } finally {
+      if (authUserIdRef.current === profile.id) clearSelection();
+      showCancellation(profile.id, '');
     }
-    if (cancelledCount > 0) {
-      toast('success', `Cancelled ${cancelledCount} purchase order(s)`);
-    }
-    clearSelection();
-    fetchPOs();
-    setCancelling(false);
-    setCancelModalOpen(false);
   };
 
   const bulkActions = [
@@ -585,6 +720,12 @@ export default function PurchaseOrders() {
   if (loading) {
     return (
       <div className="p-6 space-y-6">
+        {cancelProgress && (
+          <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+            <strong>{cancelProgress}</strong>
+            <p>{CANCELLATION_WARNING}</p>
+          </div>
+        )}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
           <SkeletonCard />
           <SkeletonCard />
@@ -633,7 +774,7 @@ export default function PurchaseOrders() {
               icon={<Download className="w-4 h-4" />}
               showChevron={false}
               onClick={handleExportOutstandingCSV}
-              disabled={outstandingLoading || filteredOutstanding.length === 0}
+              disabled={outstandingLoading || cancelling || filteredOutstanding.length === 0}
             >
               Export CSV
             </Button>
@@ -642,7 +783,7 @@ export default function PurchaseOrders() {
               icon={<FileText className="w-4 h-4" />}
               showChevron={false}
               onClick={handleExportOutstandingPDF}
-              disabled={outstandingLoading || filteredOutstanding.length === 0 || exporting}
+              disabled={outstandingLoading || cancelling || filteredOutstanding.length === 0 || exporting}
             >
               {exporting ? 'Generating...' : 'Download PDF'}
             </Button>
@@ -651,6 +792,13 @@ export default function PurchaseOrders() {
           </>
         )}
       />
+
+      {cancelProgress && (
+        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          <strong>{cancelProgress}</strong>
+          <p>{CANCELLATION_WARNING}</p>
+        </div>
+      )}
 
       {/* Tab Toggle */}
       <div className="flex border-b border-gray-200">
@@ -674,7 +822,7 @@ export default function PurchaseOrders() {
         >
           <Package className="w-4 h-4" />
           Outstanding Items
-          {outstandingItems.length > 0 && (
+          {!cancelling && !outstandingLoading && outstandingItems.length > 0 && (
             <span className={`text-xs px-1.5 py-0.5 rounded-full ${
               activeTab === 'outstanding' ? 'bg-crx-green/10 text-crx-green' : 'bg-gray-100 text-secondary'
             }`}>
@@ -687,10 +835,10 @@ export default function PurchaseOrders() {
       {/* ─── All POs Tab ─── */}
       {activeTab === 'all' && (
         <>
-          {/* Summary Cards: hidden after a failed read, where every count would read 0 */}
-          {!loadFailed && (
+          {/* Hide previous counts until the latest read succeeds. */}
+          {!cancelling && !loadFailed && !refreshing && (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            <button onClick={() => setStatusFilter(statusFilter === 'draft' ? '' : 'draft')} className="text-left">
+            <button disabled={recovering} onClick={() => setStatusFilter(statusFilter === 'draft' ? '' : 'draft')} className="text-left">
               <Card>
                 <div className="flex items-center gap-3 mb-2">
                   <div className="w-10 h-10 rounded-lg bg-gray-100 flex items-center justify-center">
@@ -701,7 +849,7 @@ export default function PurchaseOrders() {
                 <p className="text-2xl font-semibold font-heading text-gray-500">{counts.draft}</p>
               </Card>
             </button>
-            <button onClick={() => setStatusFilter(statusFilter === 'submitted' ? '' : 'submitted')} className="text-left">
+            <button disabled={recovering} onClick={() => setStatusFilter(statusFilter === 'submitted' ? '' : 'submitted')} className="text-left">
               <Card>
                 <div className="flex items-center gap-3 mb-2">
                   <div className="w-10 h-10 rounded-lg bg-blue-50 flex items-center justify-center">
@@ -712,7 +860,7 @@ export default function PurchaseOrders() {
                 <p className="text-2xl font-semibold font-heading text-blue-600">{counts.submitted}</p>
               </Card>
             </button>
-            <button onClick={() => setStatusFilter(statusFilter === 'partially_received' ? '' : 'partially_received')} className="text-left">
+            <button disabled={recovering} onClick={() => setStatusFilter(statusFilter === 'partially_received' ? '' : 'partially_received')} className="text-left">
               <Card>
                 <div className="flex items-center gap-3 mb-2">
                   <div className="w-10 h-10 rounded-lg bg-amber-50 flex items-center justify-center">
@@ -723,7 +871,7 @@ export default function PurchaseOrders() {
                 <p className="text-2xl font-semibold font-heading text-amber-600">{counts.partial}</p>
               </Card>
             </button>
-            <button onClick={() => setStatusFilter(statusFilter === 'fully_received' ? '' : 'fully_received')} className="text-left">
+            <button disabled={recovering} onClick={() => setStatusFilter(statusFilter === 'fully_received' ? '' : 'fully_received')} className="text-left">
               <Card>
                 <div className="flex items-center gap-3 mb-2">
                   <div className="w-10 h-10 rounded-lg bg-crx-green-light flex items-center justify-center">
@@ -737,30 +885,49 @@ export default function PurchaseOrders() {
           </div>
           )}
 
+          {recovering && (
+            <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+              <p>Unconfirmed imports. Only matching vendors and references are shown. Check each order against the original.
+                These are possible matches from notes. Older or edited notes may be incomplete. Reloading clears this warning. If a match is missing or unclear, ask an admin to check before importing again.</p>
+              <ul>{unconfirmed.map(({ vendor, reference }, index) => (
+                <li key={index} className="break-words">{vendor} · {reference}</li>
+              ))}</ul>
+              <Button variant="secondary" onClick={() => {
+                clearSelection();
+                pendingReview = null;
+                setReview(null);
+                setStatusFilter('');
+                setCostReviewOnly(false);
+                setPoSearch('');
+              }}>Show all orders</Button>
+            </div>
+          )}
           {/* Data Table */}
           <Card padding={false}>
             <div className="p-5">
               <DataTable<PurchaseOrder>
                 data={visiblePOs}
                 columns={columns}
-                searchable
+                searchable={!recovering}
                 searchPlaceholder="Search purchase orders..."
                 searchValue={poSearch}
                 onSearchChange={setPoSearch}
-                onRowClick={(row) => navigate(`/purchase-orders/${row.id}`)}
-                emptyTitle="No purchase orders"
-                emptyDescription="Create a PO to order products from vendors"
+onRowClick={!cancelling && !refreshing ? (row) => navigate(`/purchase-orders/${row.id}`) : undefined}
+                emptyTitle={recovering || poSearch.trim() ? 'No matching purchase orders' : 'No purchase orders'}
+                emptyDescription={recovering || poSearch.trim()
+                  ? 'Try the vendor or PO number. If an import was unconfirmed, ask an admin to check before importing again.'
+                  : 'Create a PO to order products from vendors'}
                 emptyAction={
-                  canManagePO ? (
+                  canManagePO && !recovering && !poSearch.trim() ? (
                     <Button icon={<Plus className="w-4 h-4" />} onClick={() => navigate('/purchase-orders/new')}>
                       New PO
                     </Button>
                   ) : undefined
                 }
-                loading={loading}
+                loading={loading || refreshing}
                 loadError={loadFailed}
                 onRetry={() => { setLoading(true); fetchPOs(); }}
-                filters={
+                filters={!recovering && (
                   <div className="flex gap-2 items-center flex-wrap">
                     <select
                       value={statusFilter}
@@ -806,7 +973,7 @@ export default function PurchaseOrders() {
                       </button>
                     )}
                   </div>
-                }
+                )}
               />
             </div>
           </Card>
@@ -814,7 +981,10 @@ export default function PurchaseOrders() {
       )}
 
       {/* ─── Outstanding Items Tab ─── */}
-      {activeTab === 'outstanding' && (
+      {activeTab === 'outstanding' && cancelling && (
+        <p role="status">Outstanding items will refresh when cancellations finish.</p>
+      )}
+      {activeTab === 'outstanding' && !cancelling && (
         <>
           {/* Summary Cards: hidden after a failed read, where the totals would read 0 and $0 */}
           {!outstandingLoading && !outstandingFailed && (
@@ -883,7 +1053,7 @@ export default function PurchaseOrders() {
                 searchPlaceholder="Search by product, vendor, or PO#..."
                 searchValue={outstandingSearch}
                 onSearchChange={setOutstandingSearch}
-                onRowClick={(row) => navigate(`/purchase-orders/${row.purchase_order_id}`)}
+                onRowClick={!cancelling ? (row) => navigate(`/purchase-orders/${row.purchase_order_id}`) : undefined}
                 emptyTitle="No outstanding items"
                 emptyDescription="No submitted or partially received lines with stock left to receive match this view."
                 loading={outstandingLoading}
@@ -921,7 +1091,21 @@ export default function PurchaseOrders() {
       <BulkPOImport
         open={importOpen}
         onClose={() => setImportOpen(false)}
-        onSuccess={() => { setImportOpen(false); fetchPOs(); }}
+        onSuccess={(orders = []) => {
+          setImportOpen(false);
+          if (orders.length && profile) {
+            const combined = [...unconfirmed, ...orders];
+            pendingReview = { userId: profile.id, orders: combined.filter((item, i) =>
+              combined.findIndex(row => row.vendor === item.vendor && row.reference === item.reference) === i) };
+            setReview(pendingReview);
+            setLoading(true);
+            clearSelection();
+            setStatusFilter('');
+            setCostReviewOnly(false);
+            setPoSearch('');
+          }
+          fetchPOs();
+        }}
       />
 
       <BulkDeleteConfirmModal
@@ -931,7 +1115,6 @@ export default function PurchaseOrders() {
         entityName="purchase order"
         actionWord="cancel"
         onConfirm={handleCancel}
-        loading={cancelling}
       />
     </div>
   );

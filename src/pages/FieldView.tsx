@@ -290,7 +290,8 @@ export default function FieldView() {
   completeFormCardRef.current = completeFormCard;
   const [completeForm, setCompleteForm] = useState<CompleteForm>(emptyCompleteForm());
   const [completeConfirmFor, setCompleteConfirmFor] = useState<CompletionCard | null>(null);
-  const [completing, setCompleting] = useState(false);
+  const [completingCard, setCompletingCard] = useState<CompletionCard | null>(null);
+  const completing = completingCard !== null;
   const completionInFlight = useRef(false);
   // Jobs whose completion is saved on this phone and still waiting to send: no second
   // Complete for them until it sends, needs attention, or is discarded.
@@ -807,7 +808,7 @@ export default function FieldView() {
     };
 
     completionInFlight.current = true;
-    setCompleting(true);
+    setCompletingCard(card);
     let replyStatus: number | undefined;
     try {
       if (!isOnline) {
@@ -858,7 +859,7 @@ export default function FieldView() {
         : msg);
     } finally {
       completionInFlight.current = false;
-      setCompleting(false);
+      setCompletingCard((c) => (c === card ? null : c));
     }
   };
 
@@ -1046,6 +1047,7 @@ export default function FieldView() {
                         <WifiOff className="w-4 h-4" aria-hidden="true" /> You're offline &mdash; this will save now and sync when you reconnect.
                       </p>
                     )}
+                    <fieldset disabled={completingCard === openCard} className="min-w-0 m-0 p-0 border-0">
                     <CompletionWeatherFields
                       value={completeForm}
                       onChange={(patch) => setCompleteForm((p) => ({ ...p, ...patch }))}
@@ -1083,6 +1085,7 @@ export default function FieldView() {
                         className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2 text-base text-nav-dark"
                       />
                     </div>
+                    </fieldset>
                     <div className="flex gap-2">
                       <button
                         type="button"

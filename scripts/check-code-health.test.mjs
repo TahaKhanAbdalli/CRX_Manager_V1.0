@@ -218,3 +218,29 @@ assert.deepEqual(native(`<><input type="datetime-local" /><input type='time' /><
 assert.deepEqual(native('const example = "<select />"; // <input type="date" />'), {}, 'source text is not JSX');
 assert.throws(() => native('<select'), /./, 'native measurement fails on invalid syntax');
 console.log('PASS - native-control ratchet counts JSX, excludes kit/tests and reports improvements.');
+
+// DESIGN.md › Looks generated: avoid — emoji/symbol icons and gradients in screen code.
+const looks = (source, file = 'src/pages/Looks.tsx') => summarizeNativeControls(ROOT, [file], parse(source));
+assert.deepEqual(looks('<span>⚠ over</span>'), { 'src/pages/Looks.tsx': { selects: 0, dateTimeInputs: 0, emojiIcons: 1 } },
+  'an emoji in JSX text counts once');
+assert.deepEqual(looks('<><b>{"✓ done"}</b><i title={`🚀 ${x}`} /></>'), { 'src/pages/Looks.tsx': { selects: 0, dateTimeInputs: 0, emojiIcons: 2 } },
+  'emoji in string and template literals count');
+assert.deepEqual(looks('<span>☀ ✖ ⭐ ℹ ❗ Field A → Field B</span>'), { 'src/pages/Looks.tsx': { selects: 0, dateTimeInputs: 0, emojiIcons: 5 } },
+  'every symbol or dingbat counts; a text arrow does not');
+assert.deepEqual(looks('<div className="bg-gradient-to-r from-a to-b" style={{ background: "linear-gradient(red, blue)" }} />'),
+  { 'src/pages/Looks.tsx': { selects: 0, dateTimeInputs: 0, gradients: 2 } }, 'gradient classes and CSS gradients count');
+assert.deepEqual(looks('<div className="bg-clip-text text-transparent" />'),
+  { 'src/pages/Looks.tsx': { selects: 0, dateTimeInputs: 0, gradients: 1 } }, 'gradient text counts');
+assert.deepEqual(looks('// ⚠ note about bg-gradient-to-r\nconst a = 1; /* 🚀 */ <div className="bg-white">Total</div>'), {},
+  'comments and plain classes do not count');
+assert.deepEqual(looks('const mark = "✓";', 'src/lib/pdf.ts'), {}, 'non-screen .ts files (PDFs, helpers) are out of scope');
+assert.deepEqual(looks('<span>⚠</span>', 'src/components/ui/Badge.tsx'), {}, 'the kit is excluded');
+const failures = findRegressions(snapshot({}), snapshot(looks('<span>✕</span>')));
+assert.equal(failures.length, 1, 'a new emoji icon fails');
+assert.match(failures[0], /emoji or symbol icons .*Lucide icon.*Looks generated: avoid/);
+assert.match(findRegressions(snapshot({}), snapshot(looks('<div className="bg-gradient-to-b" />')))[0], /gradients .*flat brand colour.*Looks generated/);
+const grandfatheredLooks = snapshot(looks('<><span>⚠</span><div className="bg-gradient-to-r" /></>'));
+assert.deepEqual(findRegressions(grandfatheredLooks, grandfatheredLooks), [], 'existing emoji and gradients pass');
+assert.deepEqual(findImprovements(grandfatheredLooks, snapshot(looks('<div className="bg-gradient-to-r" />'))),
+  ['src/pages/Looks.tsx: emojiIcons 1 -> 0'], 'removing an emoji is an improvement');
+console.log('PASS - looks-generated ratchet blocks new emoji icons and gradients in screen code.');

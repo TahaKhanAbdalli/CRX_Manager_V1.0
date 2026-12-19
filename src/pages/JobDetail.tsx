@@ -97,6 +97,7 @@ import {
   loadActiveJobSourceVendors,
   loadJobChemicalSources,
   loadJobVendorDisplayData,
+  loadCrewJobStockPath,
   loadJobStockPath,
   loadNewJobStockPath,
   sourceReadBlocksJobSave,
@@ -2101,6 +2102,8 @@ export default function JobDetail() {
   const [sourceVendorsLoadFailed, setSourceVendorsLoadFailed] = useState(false);
   const [chemicalSourceRead, setChemicalSourceRead] = useState<{ jobKey: string; available: boolean }>({ jobKey: '', available: false });
   const [jobStockPathRead, setJobStockPathRead] = useState<{ jobKey: string; read: JobStockPathRead } | null>(null);
+  // A crew member's read of the stock path (they cannot read the jobs row), for Start and Complete only.
+  const [crewStockPathRead, setCrewStockPathRead] = useState<{ jobKey: string; read: JobStockPathRead } | null>(null);
 
   useEffect(() => {
     if (!FIELD_SOURCED_FROM_DB_READY || isCrew) {
@@ -2143,6 +2146,20 @@ export default function JobDetail() {
     setJobStockPathRead({ jobKey: id, read: { available: false, path: null } });
     void loadJobStockPath(id).then((read) => {
       if (!cancelled && stillOnThisJob()) setJobStockPathRead({ jobKey: id, read });
+    });
+    return () => { cancelled = true; };
+  }, [id, isNew, isCrew, captureRouteEpoch]);
+
+  useEffect(() => {
+    if (!isCrew || isNew || !id) {
+      setCrewStockPathRead(null);
+      return;
+    }
+    let cancelled = false;
+    const stillOnThisJob = captureRouteEpoch();
+    setCrewStockPathRead({ jobKey: id, read: { available: false, path: null } });
+    void loadCrewJobStockPath(id).then((read) => {
+      if (!cancelled && stillOnThisJob()) setCrewStockPathRead({ jobKey: id, read });
     });
     return () => { cancelled = true; };
   }, [id, isNew, isCrew, captureRouteEpoch]);
@@ -4178,7 +4195,8 @@ export default function JobDetail() {
       }
     } catch (err: unknown) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'start_job' } });
-      toast('error', sanitizeError(err));
+      // A refusal that lands after the user opened another job names the job it belongs to (jobNumber is the clicked job's).
+      toast('error', stillOnThisJob() ? sanitizeError(err) : `Job ${jobNumber}: ${sanitizeError(err)}`);
     }
     setStarting(false);
   };
@@ -4892,9 +4910,11 @@ export default function JobDetail() {
   const isDeleted = !isNew && deletedAt !== null;
   // #2188: a deleted job offers nothing that changes it (edit, start, complete, cancel, transfer, print stamps, notices, logs).
   const officeCanChange = isEditable && !isDeleted;
-  const canEdit = officeCanChange && (isNew || status === 'scheduled' || status === 'in_progress') && lookupLoadFailures.length === 0 && !lookupsLoading
+  const canEditUnlessStarting = officeCanChange && (isNew || status === 'scheduled' || status === 'in_progress') && lookupLoadFailures.length === 0 && !lookupsLoading
     // Locked while a new job saves: an edit typed then would be neither saved nor warned about.
     && !(isNew && saving);
+  // #3804: locked while Start saves and reloads the job: that reload would wipe an edit typed meanwhile.
+  const canEdit = canEditUnlessStarting && !starting;
   // U12: the assigned applicator (job-level applicator_id match — mirrors the
   // existing AppliedRecordsManager canEdit gate a few hundred lines down) can
   // see Start/Complete on THEIR OWN job even though isEditable is office-only.
@@ -4907,7 +4927,6 @@ export default function JobDetail() {
   // (hasActiveDispatch) can also start/complete — mirrors the assignment-
   // unification migration's server-side authorization. Cancel/Transfer stay
   // office-only (isEditable) — deliberately NOT widened.
-  const canStart = !isNew && !isDeleted && status === 'scheduled' && (isEditable || isAssignedApplicator || hasActiveDispatch);
   // #68: also allow completing a still-'scheduled' job (sprayed earlier, keyed in
   // now). handleComplete chains start_job → complete_job so the office skips the
   // fake Start-then-Complete click. Start Job also stays available for the
@@ -4915,9 +4934,19 @@ export default function JobDetail() {
   // A batch job closes only through Field work review (complete_job refuses it). The office sees Complete Job only once
   // the job is read as an at-completion job: on a batch job Complete would start the job and then be refused.
   const isBatchJob = jobStockPath.available && jobStockPath.path === 'batch';
-  const legacyCompleteUnconfirmed = !isCrew && FIELD_SOURCED_FROM_DB_READY
-    && !(jobStockPath.available && jobStockPath.path === 'at_completion');
-  const canComplete = !isNew && !isDeleted && !legacyCompleteUnconfirmed && (status === 'in_progress' || status === 'scheduled') && (isEditable || isAssignedApplicator || hasActiveDispatch);
+  // v0.5.0 apply review 4 (H3): Start never moves a batch job (BATCH_JOB_START_FORBIDDEN for every role); field work does
+  // (its first confirmed load, a saved work pass or Job done). Start and Complete show only once the job is read as an
+  // at-completion job (the office from the jobs row, crew through get_field_job_work): while that read loads or fails,
+  // neither shows, so no one fills the Complete form for a batch job only to have it refused. A scheduled batch job
+  // shows where it starts instead.
+  const startStockPath: JobStockPathRead = !isCrew ? jobStockPath
+    : (crewStockPathRead && crewStockPathRead.jobKey === id ? crewStockPathRead.read : { available: false, path: null });
+  // Before field sourcing every job took stock at completion.
+  const startsAtCompletion = !FIELD_SOURCED_FROM_DB_READY || (startStockPath.available && startStockPath.path === 'at_completion');
+  const fieldActionAllowedHere = !isNew && !isDeleted && (isEditable || isAssignedApplicator || hasActiveDispatch);
+  const canStart = fieldActionAllowedHere && status === 'scheduled' && startsAtCompletion;
+  const batchStartHint = fieldActionAllowedHere && status === 'scheduled' && startStockPath.available && startStockPath.path === 'batch';
+  const canComplete = !isNew && !isDeleted && startsAtCompletion && (status === 'in_progress' || status === 'scheduled') && (isEditable || isAssignedApplicator || hasActiveDispatch);
   // Cancel/Transfer are OFFICE decisions (cancelling work or converting it to a
   // billable invoice) — not verified-safe to hand an applicator: Cancel had NO
   // role gate at all before U12 (any of admin/sales_rep/applicator viewing this
@@ -4998,6 +5027,9 @@ export default function JobDetail() {
               Cancel Job
             </Button>
           )}
+          {batchStartHint && (
+            <p className="text-sm text-secondary self-center">Batch job: it starts from field work (its first confirmed load, a saved work pass or Job done).</p>
+          )}
           {canStart && (
             <Button icon={<Check className="w-4 h-4" />}
               variant="secondary"
@@ -5032,8 +5064,10 @@ export default function JobDetail() {
                 setCompleteDraftKept(Object.values(appliedInfo).some((value) => String(value).trim() !== ''));
                 setShowCompleteModal(true);
               }}
+              // #3804: Start's reload would replace weather and notes typed into the Complete dialog meanwhile.
+              disabled={starting}
             >
-              
+
               Complete Job
             </Button>
           )}
@@ -5974,7 +6008,8 @@ export default function JobDetail() {
                   canEdit={canEdit}
                 />
               }
-              canEdit={canEdit}
+              // The worksheet editor keeps its own draft and saves it separately; a Start lock would close it and drop that draft.
+              canEdit={canEditUnlessStarting}
               displayMode={loaderDisplayMode}
               onDisplayModeChange={setLoaderDisplayMode}
             />

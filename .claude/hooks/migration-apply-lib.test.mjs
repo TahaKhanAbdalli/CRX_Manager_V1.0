@@ -1988,7 +1988,6 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
     writeFileSync(proofFile, JSON.stringify({ ...goodProof, review_ref: "origin/main", release_rules: true }));
     try {
       refused(gate(), "no fresh gpt-6.2-sol/high proof", "a release-rules proof does not prove a hotfix");
-      ok(gate({ pr: { headRefName: "release/next" } }).ok === true, "a release-rules proof still proves the release PR");
       writeFileSync(proofFile, JSON.stringify({ ...goodProof, review_ref: "origin/main", release_rules: false }));
       ok(gate().ok === true, "a hotfix's own main review still proves it");
       // Nor a proof that records no review kind, or a staging review (Sol r1 HIGH 3 and LOW on the follow-up).
@@ -1996,8 +1995,14 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
       for (const [proof, why] of [[unkinded, "a proof with no review kind"], [{ ...goodProof, review_ref: "origin/staging" }, "a staging review"]]) {
         writeFileSync(proofFile, JSON.stringify(proof));
         refused(gate(), "no fresh gpt-6.2-sol/high proof", `${why} does not prove a hotfix`);
-        refused(gate({ pr: { headRefName: "release/next" } }), "no fresh gpt-6.2-sol/high proof", `${why} does not prove the release`);
       }
+      // Mason, 2026-12-17: the release head needs no Sol of its own; a hotfix still does, and every other release check stays.
+      rmSync(proofFile, { force: true });
+      ok(gate({ pr: { headRefName: "release/next" } }).ok === true, "the release PR applies with no Sol proof on its head");
+      refused(gate(), "no fresh gpt-6.2-sol/high proof", "a hotfix with no Sol proof is refused");
+      refused(gate({ pr: { headRefName: "release/next", comments: [] } }), "Taha hasn't given the go-ahead", "a release with no Sol proof still waits for Taha");
+      refused(gate({ pr: { headRefName: "release/next" }, stagingBehind: "1\n" }), "does not contain staging's tip", "and must hold staging's tip");
+      refused(gate({ pr: { headRefName: "release/next", statusCheckRollup: [] } }), "not merge-ready", "and needs its green checks");
     } finally {
       writeFileSync(proofFile, JSON.stringify(goodProof));
     }
@@ -2348,6 +2353,186 @@ denies(evaluate(fixture({ codexProof: null }), { landingGate: () => ({ ok: false
   // A routine migration needs no approval and is unaffected by the door.
   allows(evaluate(fixture(), { ownerApprovalDoor: true, ownerTrustCheck: () => { throw new Error("must not be run"); } }),
     "a routine migration through the apply script's door never runs the owner-approval check");
+}
+
+// ── SUPERSEDED BATCH (ship.md › Release-day applies) ───────────────────────
+// O (MIG) failed its own live review; M sits between; F fixes O. The run O..F is
+// reviewed as one sequence and applied in one transaction. Each case breaks one thing.
+{
+  const { supersededBatchHash, supersededBatchProofFile, SUPERSEDED_BATCH_FORMAT } = await import("./migration-apply-lib.mjs");
+  const sha = (s) => createHash("sha256").update(s).digest("hex");
+  const M = "20260816130000_middle_change";
+  const F = "20260816140000_fix_widgets";
+  const M_SQL = "CREATE TABLE public.gadgets (id bigint primary key);\nALTER TABLE public.gadgets ENABLE ROW LEVEL SECURITY;\n";
+  const F_SQL = "CREATE TABLE public.gizmos (id bigint primary key);\nALTER TABLE public.gizmos ENABLE ROW LEVEL SECURITY;\n";
+  const queue = () => [MIG, M, F].map((n) => `supabase/migrations/${n}.sql\n`).join("");
+  const manifest = [[MIG, SQL], [M, M_SQL], [F, F_SQL]].map(([name, s]) => ({ name, sha256: sha(s) }));
+  const goodBatchProof = (over = {}) => {
+    const p = {
+      format: SUPERSEDED_BATCH_FORMAT,
+      manifest,
+      originals: [MIG],
+      reviewers: ["rls-security-reviewer", "migration-drift-reviewer"],
+      findings: "clean",
+      sol: { verdict: "clean", model: "gpt-6.2-sol", reasoning_effort: "high" },
+      timestamp: iso(0),
+      ...over,
+    };
+    return { manifestHash: supersededBatchHash({ manifest: p.manifest, originals: p.originals }), ...p };
+  };
+  const ordinary = (dir, name, s) => {
+    const safe = name.replace(/[^A-Za-z0-9_.-]/g, "_");
+    writeFileSync(path.join(dir, `migration-review-${safe}.json`), JSON.stringify({ migration: name, timestamp: iso(0), reviewers: ["rls-security-reviewer", "migration-drift-reviewer"], findings: "clean", queryHash: sha(s) }));
+    writeFileSync(path.join(dir, `codex-review-mig-${safe}.json`), JSON.stringify({ ...goodCodex, queryHash: sha(s) }));
+  };
+  const batchFixture = ({ proof = goodBatchProof(), proofFile = supersededBatchProofFile(MIG, F) } = {}) => {
+    // The original has NO ordinary proof: its own review failed.
+    const root = fixture({ proof: null, codexProof: null });
+    const state = path.join(root, ".claude", "session-state");
+    writeFileSync(path.join(root, "supabase", "migrations", `${M}.sql`), M_SQL);
+    writeFileSync(path.join(root, "supabase", "migrations", `${F}.sql`), F_SQL);
+    ordinary(state, M, M_SQL);
+    ordinary(state, F, F_SQL);
+    if (proof) writeFileSync(path.join(state, proofFile), JSON.stringify(proof));
+    return root;
+  };
+  const members = (fSql = F_SQL) => [{ name: MIG, query: SQL }, { name: M, query: M_SQL }, { name: F, query: fSql }];
+  const inBatch = (root, index, over = {}) => {
+    const all = over.members || members();
+    return evaluate(root, { gitTrackedMigrations: queue, name: all[index].name, query: all[index].query, batch: { members: all, index }, ...over.args });
+  };
+
+  allows(inBatch(batchFixture(), 0), "the failed original passes inside the batch its superseded-run review covers");
+  allows(inBatch(batchFixture(), 1), "a middle member passes: the original before it counts as applied in the same transaction");
+  allows(inBatch(batchFixture(), 2), "the fix-forward passes on its own ordinary proof");
+  const v = inBatch(batchFixture(), 0);
+  ok("landingHead" in v && "landingPullRequest" in v, "a batch verdict reports the pull request and head it passed on");
+  ok(!("landingHead" in evaluate(fixture())), "a one-file verdict is unchanged");
+
+  // The batch proof is invisible to every other door.
+  denies(evaluate(batchFixture(), { gitTrackedMigrations: queue }), "without subagent review proof",
+    "the original alone (one-file door / MCP hook) never reads a superseded-batch proof");
+  denies(evaluate(batchFixture(), { gitTrackedMigrations: queue, name: M, query: M_SQL }), "MIGRATION PENDING-SET GUARD",
+    "the middle member alone is still refused while the original waits");
+
+  // Binding to the exact run.
+  denies(inBatch(batchFixture(), 0, { members: members(`${F_SQL}-- edited\n`) }), "does not contain the reviewed run",
+    "a fix-forward whose bytes differ from the reviewed ones refuses the original");
+  {
+    const short = [{ name: MIG, query: SQL }, { name: F, query: F_SQL }];
+    denies(inBatch(batchFixture(), 0, { members: short }), "does not contain the reviewed run",
+      "a batch that leaves out a reviewed middle member refuses");
+  }
+  denies(inBatch(batchFixture({ proof: { ...goodBatchProof(), originals: [MIG, M] } }), 0), "manifestHash does not match",
+    "an edited proof (originals widened after review) refuses");
+  denies(inBatch(batchFixture({ proof: goodBatchProof({ timestamp: iso(-25 * 3600 * 1000) }) }), 0), "older than 24 hours",
+    "a stale batch proof refuses");
+  denies(inBatch(batchFixture({ proof: goodBatchProof({ sol: { verdict: "clean", model: "gpt-5", reasoning_effort: "high" } }) }), 0), "is not a clean",
+    "a batch proof from the wrong model refuses");
+  denies(inBatch(batchFixture({ proof: goodBatchProof({ findings: "blockers" }) }), 0), "not a clean review by both reviewers",
+    "a batch proof that is not clean refuses");
+  denies(inBatch(batchFixture({ proof: goodBatchProof({ originals: [MIG, F] }) }), 0), "originals are not members before its last",
+    "the fix-forward can never be listed as an original");
+  denies(inBatch(batchFixture({ proofFile: "superseded-batch-proof-other--name.json" }), 0), "without subagent review proof",
+    "a batch proof under a file name that does not match its run is ignored");
+  // A middle member never borrows the batch proof: it needs its own ordinary proof.
+  {
+    const root = batchFixture({ proof: goodBatchProof() });
+    rmSync(path.join(root, ".claude", "session-state", `migration-review-${M}.json`));
+    denies(inBatch(root, 1), "without subagent review proof", "a non-original member with no ordinary proof refuses");
+  }
+
+  // Malformed batch context.
+  denies(inBatch(batchFixture(), 0, { args: { batch: { members: members(), index: 1 } } }), "MIGRATION BATCH GUARD",
+    "a batch whose index does not point at this migration refuses");
+  denies(inBatch(batchFixture(), 0, { args: { batch: { members: [members()[1], members()[0], members()[2]], index: 1 } } }), "MIGRATION BATCH GUARD",
+    "a batch out of stamp order refuses");
+  denies(inBatch(batchFixture(), 0, { args: { batch: { members: [members()[0]], index: 0 } } }), "MIGRATION BATCH GUARD",
+    "a one-member batch refuses");
+
+  // The one transaction (rehearsed against Postgres 17 on 2026-12-14: commits all,
+  // refuses a retry or a moved ledger, rolls back a failing member).
+  {
+    const { batchTransactionSql } = await import("./migration-apply-lib.mjs");
+    const tx = batchTransactionSql({ members: members().map((m) => ({ name: m.name, sql: m.query })), createdBy: "c", nowMs: Date.UTC(2026, 11, 15, 1, 2, 3) });
+    ok(tx.startsWith("BEGIN;\nLOCK TABLE supabase_migrations.schema_migrations IN SHARE ROW EXCLUSIVE MODE;\nDO "), "the batch locks the ledger and checks it before any member runs");
+    ok(tx.endsWith("COMMIT;"), "the batch is one transaction");
+    ok(tx.indexOf(SQL) < tx.indexOf(M_SQL) && tx.indexOf(M_SQL) < tx.indexOf(F_SQL), "members run oldest first");
+    ok(["20261215010203", "20261215010204", "20261215010205"].every((v) => tx.includes(v)), "each ledger row gets its own version");
+    ok(tx.includes(`>= $crx_batch_`) && tx.includes("20260816120000$"), "the in-transaction check compares against the first member's stamp");
+    const tag = /\$(crx_batch_[0-9a-f]{12})\$/.exec(tx)[1];
+    let collided = false;
+    try { batchTransactionSql({ members: [{ name: MIG, sql: SQL }, { name: M, sql: M_SQL }, { name: F, sql: F_SQL }], createdBy: `$${tag}$`, nowMs: 0 }); } catch (e) { collided = /collides/.test(e.message); }
+    ok(collided, "a payload containing the dollar-quote tag is refused");
+  }
+
+  // Sol HIGH (PR #3976): the whole gate runs again after the live ledger reads and
+  // before the batch SQL is built, so an expired Taha window or a moved head stops it.
+  {
+    const src = readFileSync(path.resolve(__scriptsDir, "apply-migration-file.mjs"), "utf8");
+    const batchFn = src.slice(src.indexOf("async function applyBatch("), src.indexOf("// ── THE GATE"));
+    const liveAt = batchFn.indexOf("await checkLiveMigrationOrdering(");
+    const finalAt = batchFn.indexOf("const finalLanding = gateAll()");
+    ok(liveAt > 0 && finalAt > liveAt, "the final gate re-check follows the live ordering reads");
+    ok(finalAt < batchFn.indexOf("batchTransactionSql(") && finalAt < batchFn.indexOf("await fetch("), "and precedes building and sending the batch");
+    ok(/if \(finalLanding !== landing\)\s*\{\s*die\(2,/.test(batchFn), "a moved release head refuses");
+  }
+
+  // The script door: argument rules, and every member through the real gate
+  // (which the fixture's missing pull request stops at the landing gate) with
+  // nothing transmitted.
+  {
+    const root = batchFixture();
+    makeOriginMain(root);
+    const file = (n) => path.join(root, "supabase", "migrations", `${n}.sql`);
+    const run = (args) => spawnSync(process.execPath, [path.resolve(__scriptsDir, "apply-migration-file.mjs"), ...args],
+      { encoding: "utf8", env: cleanEnv({ CLAUDE_PROJECT_DIR: root, SUPABASE_ACCESS_TOKEN: "" }) });
+    const two = run([file(MIG), file(F)]);
+    ok(two.status === 1 && two.stderr.includes("only with --batch"), `two files without --batch are refused (${two.status}: ${two.stderr.slice(0, 120)})`);
+    const one = run(["--batch", file(MIG), "--confirm"]);
+    ok(one.status === 1 && one.stderr.includes("two or more"), "a one-file --batch is refused");
+    const omitsLater = run(["--batch", file(MIG), file(M), "--confirm"]);
+    ok(omitsLater.status === 2 && omitsLater.stderr.includes("newer than the batch's last member") && omitsLater.stderr.includes(F),
+      `a batch that leaves out a later pending migration is refused (${omitsLater.status}: ${omitsLater.stderr.slice(0, 160)})`);
+    ok(!omitsLater.stdout.includes("Transmitting"), "and nothing is transmitted");
+    {
+      // A later file the ledger holds under another stamp (renumbered, same slug) is applied, not pending.
+      const renumbered = batchFixture();
+      makeOriginMain(renumbered);
+      writeFileSync(path.join(renumbered, ".claude", "session-state", "applied-migrations.json"), JSON.stringify({ captured_at: iso(0), applied: [
+        { version: "20260101000000", name: "20260101000000_baseline" },
+        { version: "20260817000000", name: "20260815000000_fix_widgets" },
+      ] }));
+      const r = spawnSync(process.execPath, [path.resolve(__scriptsDir, "apply-migration-file.mjs"), "--batch",
+        path.join(renumbered, "supabase", "migrations", `${MIG}.sql`), path.join(renumbered, "supabase", "migrations", `${M}.sql`)],
+      { encoding: "utf8", env: cleanEnv({ CLAUDE_PROJECT_DIR: renumbered, SUPABASE_ACCESS_TOKEN: "" }) });
+      ok(!r.stderr.includes("newer than the batch's last member"), `a renumbered later migration (same slug in the ledger) does not count as pending (${r.stderr.slice(0, 160)})`);
+    }
+    {
+      // An OLDER applied twin sharing the later file's slug spends its own ledger row,
+      // so it cannot hide the later pending file (one-to-one attribution; Codex P2, PR #3976).
+      const twin = batchFixture();
+      makeOriginMain(twin);
+      writeFileSync(path.join(twin, "supabase", "migrations", "20260801000000_fix_widgets.sql"), "select 1;\n");
+      writeFileSync(path.join(twin, ".claude", "session-state", "applied-migrations.json"), JSON.stringify({ captured_at: iso(0), applied: [
+        { version: "20260101000000", name: "20260101000000_baseline" },
+        { version: "20260801000000", name: "20260801000000_fix_widgets" },
+      ] }));
+      const r = spawnSync(process.execPath, [path.resolve(__scriptsDir, "apply-migration-file.mjs"), "--batch",
+        path.join(twin, "supabase", "migrations", `${MIG}.sql`), path.join(twin, "supabase", "migrations", `${M}.sql`)],
+      { encoding: "utf8", env: cleanEnv({ CLAUDE_PROJECT_DIR: twin, SUPABASE_ACCESS_TOKEN: "" }) });
+      ok(r.status === 2 && r.stderr.includes("newer than the batch's last member") && r.stderr.includes(F),
+        `an applied older twin does not hide a later pending file with the same slug (${r.status}: ${r.stderr.slice(0, 200)})`);
+    }
+    const backwards = run(["--batch", file(F), file(MIG), "--confirm"]);
+    ok(backwards.status === 1 && backwards.stderr.includes("strictly ascending"), "a --batch out of stamp order is refused");
+    for (const args of [["--batch", file(MIG), file(M), file(F)], ["--batch", file(MIG), file(M), file(F), "--confirm"]]) {
+      const r = run(args);
+      ok(r.status === 2 && r.stderr.includes("batch member 1 of 3") && r.stderr.includes("MIGRATION LANDING GATE"),
+        `${args.at(-1) === "--confirm" ? "--confirm" : "a dry run"}: member 1 passes every local check and stops at the real landing gate (${r.status}: ${r.stderr.slice(0, 200)})`);
+      ok(!r.stdout.includes("Transmitting"), "and nothing is transmitted");
+    }
+  }
 }
 
 console.log(`migration-apply-lib: ${pass} assertions passed`);

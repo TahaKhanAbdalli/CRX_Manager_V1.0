@@ -36,15 +36,23 @@ interface ActionMenuProps {
 const focusRing = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crx-green focus-visible:ring-offset-2';
 
 function Item({ item }: { item: ActionMenuItem }) {
+  // A disabled item stays focusable (aria-disabled, not isDisabled) so keyboard and screen-reader users reach its reason.
+  // MenuItem does not put a direct aria-disabled prop on the DOM, so render adds it after RAC's props.
+  // The href check narrows RAC's link/div props so each element gets a matching ref; ActionMenu never passes href.
   return (
     <MenuItem
       id={item.id}
       textValue={item.label}
-      isDisabled={item.disabled}
-      onAction={item.onAction}
-      className={`flex items-center gap-2.5 px-2.5 py-3 md:py-2.5 rounded-md text-sm cursor-pointer outline-none data-[hovered]:bg-crx-green-tint data-[focused]:bg-crx-green-tint data-[disabled]:opacity-50 data-[disabled]:cursor-not-allowed ${
-        item.danger ? 'text-red-700 font-medium' : 'text-nav-dark'
-      }`}
+      onAction={item.disabled ? undefined : item.onAction}
+      shouldCloseOnSelect={!item.disabled}
+      render={
+        item.disabled
+          ? (props) => ('href' in props ? <a {...props} aria-disabled="true">{props.children}</a> : <div {...props} aria-disabled="true" />)
+          : undefined
+      }
+      className={`flex items-center gap-2.5 px-2.5 py-3 md:py-2.5 rounded-md text-sm outline-none data-[hovered]:bg-crx-green-tint data-[focused]:bg-crx-green-tint ${
+        item.disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+      } ${item.danger ? 'text-red-700 font-medium' : 'text-nav-dark'}`}
     >
       {item.icon && <span className="h-4 w-4 shrink-0 flex items-center justify-center" aria-hidden="true">{item.icon}</span>}
       <span className="flex flex-col min-w-0">

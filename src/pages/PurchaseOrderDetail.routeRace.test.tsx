@@ -988,4 +988,88 @@ describe('PurchaseOrderDetail route-currency race', () => {
     await expectShowsPo('PO-B-2002');
     expectAbsent('PO-A-1001');
   });
+
+  /**
+   * #3634: a receipt still finishing its post-save PDF step must not close a
+   * Receive Items form the operator opened after it. The same form cannot be
+   * dismissed mid-receipt (checked below), but a route change closes it, so
+   * the operator can open a NEW form -- on another PO, or back on this one.
+   */
+  async function receiveWithParkedPdf() {
+    const pdf = await import('../lib/receivingPdf');
+    let finishPdf: (() => void) | undefined;
+    vi.mocked(pdf.downloadReceivingPdf).mockImplementationOnce(
+      () => new Promise<void>((resolve) => { finishPdf = resolve; }),
+    );
+    renderAtPoA();
+    await loadPo('po-a');
+    await expectShowsPo('PO-A-1001');
+    expect(await submitReceive('3')).toBeDefined();
+    await waitFor(() => expect(finishPdf).toBeDefined());
+
+    // Every dismiss path of the in-flight form stays blocked (existing protection).
+    const dialog = screen.getByRole('dialog');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    // The real backdrop (Modal's aria-hidden overlay) must not close it either.
+    const backdrop = dialog.firstElementChild as HTMLElement;
+    expect(backdrop).toHaveAttribute('aria-hidden', 'true');
+    expect(backdrop).toHaveClass('bg-black/50');
+    fireEvent.click(backdrop);
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    for (const button of within(dialog).getAllByRole('button', { name: /cancel|close/i })) {
+      expect(button).toBeDisabled();
+    }
+    return () => finishPdf!();
+  }
+
+  async function openFormAndType(quantity: string) {
+    fireEvent.click(screen.getByRole('button', { name: /receive items/i }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getAllByRole('spinbutton')[0], { target: { value: quantity } });
+    return dialog;
+  }
+
+  async function finishLateReceipt(finishPdf: () => void) {
+    await act(async () => {
+      finishPdf();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await awaitReceiveSettled();
+  }
+
+  it("keeps PO B's newly opened Receive Items form open when PO A's receipt finishes late", async () => {
+    const finishPdf = await receiveWithParkedPdf();
+    await navigateToPoB();
+    await loadPo('po-b');
+    await expectShowsPo('PO-B-2002');
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    const dialog = await openFormAndType('5');
+    await finishLateReceipt(finishPdf);
+
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    expect(within(dialog).getAllByRole('spinbutton')[0]).toHaveValue(5);
+    expect(within(dialog).getByText('Roundup PowerMax')).toBeInTheDocument();
+    // Still usable afterwards: Cancel is enabled again and closes it.
+    fireEvent.click(within(dialog).getByRole('button', { name: /^cancel$/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('keeps a form reopened on the SAME PO (A -> B -> A) open when the earlier receipt finishes late', async () => {
+    const finishPdf = await receiveWithParkedPdf();
+    await navigateToPoB();
+    await loadPo('po-b');
+    await navigateToPoA();
+    await loadPo('po-a');
+    await expectShowsPo('PO-A-1001');
+
+    const dialog = await openFormAndType('2');
+    await finishLateReceipt(finishPdf);
+    // Let the late refetch it triggered answer too.
+    if (await isWaiting('header:po-a')) await loadPo('po-a');
+
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    expect(within(dialog).getAllByRole('spinbutton')[0]).toHaveValue(2);
+  });
 });

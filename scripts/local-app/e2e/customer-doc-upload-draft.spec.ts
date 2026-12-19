@@ -11,7 +11,7 @@ async function openDocuments(page: Page) {
 
 test('customer document upload completion leaves the next file and its fields intact', async ({ page }) => {
   test.skip(!IS_SCREEN_WALK, 'Requires the checkout-owned walkthrough lane.');
-  test.setTimeout(75_000);
+  test.setTimeout(180_000);
   const customer = randomUUID();
   const name = `Invented Documents Farm ${customer.slice(0, 8)}`;
   const first = { filename: 'first-invented.pdf', document_type: 'license', effective_date: '2026-01-01', expiration_date: '2027-01-01', notes: 'First invented note' };
@@ -30,6 +30,19 @@ test('customer document upload completion leaves the next file and its fields in
 
   try {
     await page.routeWebSocket(/\/realtime\/v1\/websocket/, () => {});
+    let lostReply = false;
+    let missedInsert = false;
+    await page.route('**/rest/v1/customer_documents?*', async (route) => {
+      if (route.request().method() !== 'POST' || missedInsert) return route.continue();
+      if (lostReply) {
+        missedInsert = true;
+        return route.abort('failed');
+      }
+      const saved = await route.fetch();
+      expect(saved.ok()).toBe(true);
+      lostReply = true;
+      await route.abort('failed');
+    });
     // The normal walkthrough lane does not run this Edge Function. Simulate the byte transfer only.
     await page.route('**/functions/v1/customer-document-files', async (route) => {
       if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
@@ -80,12 +93,18 @@ test('customer document upload completion leaves the next file and its fields in
     await upload.click();
     await firstStarted.promise;
     await expect(upload).toBeDisabled();
+    await page.getByRole('heading', { name: 'Documents', exact: true }).getByRole('button').click();
+    await openDocuments(page);
+    await expect(page.getByText(`Selected: ${first.filename}`, { exact: false })).toBeVisible();
     await selectFile(second);
+    await expect(upload).toBeDisabled();
     await type.selectOption(second.document_type);
     await effective.fill(second.effective_date);
     await notes.fill(second.notes);
     releaseFirst.resolve();
     await expect(page.getByRole('button', { name: `Download ${first.filename}` })).toBeVisible();
+    expect(lostReply).toBe(true);
+    await expect(page.getByText('Document uploaded', { exact: true })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath('first-saved-next-selection.png') });
     await expect(page.getByText(`Selected: ${second.filename}`, { exact: false })).toBeVisible();
     await expect(type).toHaveValue(second.document_type);
@@ -98,11 +117,21 @@ test('customer document upload completion leaves the next file and its fields in
     await secondStarted.promise;
     await notes.fill('Notes for a later file');
     releaseSecond.resolve();
+    const retry = page.getByRole('button', { name: `Retry save for ${second.filename}` });
+    await expect(retry).toBeEnabled();
+    await expires.fill('2028-03-01');
+    await upload.click();
+    const another = page.getByRole('alertdialog', { name: 'Upload another copy?' });
+    await expect(another).toContainText(second.filename);
+    await another.getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('heading', { name: 'Documents', exact: true }).getByRole('button').click();
+    await openDocuments(page);
+    await retry.click();
     await expect(page.getByRole('button', { name: `Download ${second.filename}` })).toBeVisible();
     await expect(file).toHaveValue('');
     await expect(type).toHaveValue('other');
     await expect(effective).toHaveValue('');
-    await expect(expires).toHaveValue('');
+    await expect(expires).toHaveValue('2028-03-01');
     await expect(notes).toHaveValue('Notes for a later file');
     expect(transfers).toEqual([first.filename, second.filename]);
     const saved = localSql(`SELECT json_agg(row_to_json(d) ORDER BY d.filename) FROM (
@@ -114,6 +143,28 @@ test('customer document upload completion leaves the next file and its fields in
     await openDocuments(page);
     await expect(page.getByRole('button', { name: `Download ${first.filename}` })).toBeVisible();
     await expect(page.getByRole('button', { name: `Download ${second.filename}` })).toBeVisible();
+    await selectFile(first);
+    await upload.click();
+    const duplicate = page.getByRole('alertdialog', { name: 'Upload another copy?' });
+    await expect(duplicate).toContainText(first.filename);
+    await duplicate.getByRole('button', { name: 'Cancel' }).click();
+    expect(transfers).toEqual([first.filename, second.filename]);
+    expect(localSql(`SELECT count(*) FROM public.customer_documents WHERE customer_id = '${customer}';`)).toBe('2');
+    const signOut = async (tab: Page) => {
+      await tab.getByRole('button', { name: /^sign out$/i }).filter({ visible: true }).click();
+      return tab.getByRole('alertdialog', { name: 'Sign out of CRX?' });
+    };
+    await notes.fill('Unsaved draft');
+    await (await signOut(page)).getByRole('button', { name: 'Keep working' }).click();
+    await expect(notes).toHaveValue('Unsaved draft');
+    const other = await page.context().newPage();
+    await other.goto(`/customers/${customer}`);
+    await (await signOut(other)).getByRole('button', { name: 'Keep working' }).click();
+    await expect(notes).toHaveValue('Unsaved draft');
+    await (await signOut(other)).getByRole('button', { name: /^sign out$/i }).click();
+    await expect(page).toHaveURL(/login/, { timeout: 30_000 });
+    await expect(other).toHaveURL(/login/, { timeout: 30_000 });
+    await other.close();
   } finally {
     releaseFirst.resolve();
     releaseSecond.resolve();

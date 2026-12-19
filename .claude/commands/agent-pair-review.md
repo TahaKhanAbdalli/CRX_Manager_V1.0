@@ -26,7 +26,7 @@ Note stale schema registry/doc warnings if they could affect the review.
 Choose exactly one:
 
 - Current uncommitted work.
-- Current branch vs `main`.
+- Feature branch vs `origin/staging` or hotfix/release vs `origin/main`. Follow **Same review scope** in `docs/workflows/AGENT_COLLABORATION.md`, including for mixed work.
 - One commit.
 - One audit or finding.
 
@@ -41,17 +41,19 @@ When running from Codex, run the Claude side with the `--scope` that matches you
 ```powershell
 # Current uncommitted work:
 node scripts/run-claude-review.mjs --scope uncommitted --reason "Pair review: independently review the current work and cite findings."
-# Current branch vs main (use this for a clean pre-push branch):
+# For a clean feature use claude-review.md Step 2, including trusted checkout checks,
+# --scope base-staging and its mandatory fallback where applicable.
+# Clean hotfix or release targeting main only:
 node scripts/run-claude-review.mjs --scope base-main --reason "Pair review: review this branch vs main and cite findings."
 # One commit:
 node scripts/run-claude-review.mjs --scope commit --commit <sha> --reason "Pair review: review this commit and cite findings."
 ```
 
-Use the scope picked in Step 1 — on a clean branch with no uncommitted changes, `--scope uncommitted` reviews nothing and produces a false-clean pair review.
+For an audit or finding give each reviewer the identical neutral packet, objective and sources via the read-only review path. Use the offline packet if the wrapper cannot isolate that evidence. An empty diff or a review of unrelated edits cannot satisfy a pair review.
 
 When running from Claude, use `/codex-review` for code review or `/codex-cross-review` only if the Codex CLI is unavailable.
 
-For DB, money, RLS, migration, Edge Function, inventory, invoice, payment, or workflow-state changes, run the applicable live evidence gates before asking the other model to bless anything:
+For DB, money, RLS, migration, Edge Function, inventory, invoice, payment, or workflow-state changes, follow **Scoped database evidence** in `docs/workflows/AGENT_COLLABORATION.md`. Never substitute production. Only where the live target and the checks themselves are authorized outside review-only work:
 
 ```powershell
 npm run db-sweeps:live
@@ -87,10 +89,10 @@ Use this structure:
 ## Step 4 - Act Only On Verified Findings
 
 - Confirm BLOCKER/HIGH findings before fixing.
-- If both agents agree on a BLOCKER/HIGH, route the fix through `/ship`, which follows the gates in `AGENTS.md` (Safety and Protected Delivery).
+- If both agents agree on a BLOCKER/HIGH, recommend the fix. Only with implementation authority follow `/ship`.
 - If the agents disagree on a BLOCKER/HIGH, stop and show Mason both positions with evidence.
 - Every BLOCKER/HIGH row MUST carry a file:line or command-output citation in the Evidence column; an unsupported BLOCKER/HIGH is downgraded until evidence is attached.
-- MED/LOW/NIT findings can be fixed if cheap or deferred with a clear note.
+- For review only report every finding without changes. With implementation authority follow ship for fixes and deferrals.
 
 ## Step 5 - Report
 

@@ -212,6 +212,8 @@ export const RpcErrorCodes = {
   PRODUCT_BRANDS_BELONG_TO_PARENT: 'PRODUCT_BRANDS_BELONG_TO_PARENT',
   // Raised by the screen, not SQL: the size joined, left or moved parents since its brand list loaded.
   PRODUCT_BRANDS_PARENT_CHANGED: 'PRODUCT_BRANDS_PARENT_CHANGED',
+  CMP_STALE: 'CMP_STALE',
+  CMP_IMPACT_CHANGED: 'CMP_IMPACT_CHANGED',
   // Delivery brands (20270104120000): someone else saved this delivery's brands since the screen loaded,
   // and a correction that would change a posted invoice.
   BRAND_PICKS_CHANGED: 'BRAND_PICKS_CHANGED',
@@ -473,6 +475,9 @@ export const RpcErrorCodes = {
   // balances (nothing saved), or the list sent is malformed.
   STALE_INVOICE_LIST: 'STALE_INVOICE_LIST',
   STALE_INVOICE_LIST_INVALID: 'STALE_INVOICE_LIST_INVALID',
+  // allocate_payment / create_prepay_check_splits (20270427170000): the same customer already has a receipt with this
+  // check number and total. Nothing saved; the DETAIL (JSON) carries the matches and the Record Anyway token.
+  DUPLICATE_CHECK_RECEIPT: 'DUPLICATE_CHECK_RECEIPT',
   // check_idempotency (20260714230000_gauntlet_core_guards.sql) — raised when a
   // key already on file was minted for a DIFFERENT operation string. RPCs whose
   // operation scope includes the payload (the EDIT path of

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
 import { AlertTriangle, Archive, Download, FileText, RefreshCw, RotateCcw, Trash2, Upload } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { assertRpcResult, checkMutationResult, hasRpcCode, RpcErrorCodes, supabase } from '../../lib/db';
@@ -6,6 +6,7 @@ import { logActivity } from '../../lib/activityLogger';
 import { downloadCustomerDocumentFile, uploadCustomerDocumentFile } from '../../lib/customerDocumentFiles';
 import { isDefinitiveRpcRejection } from '../../lib/idempotency';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import { Sentry } from '../../lib/sentry';
 import { useToast } from '../ui/Toast';
 import Badge from '../ui/Badge';
@@ -41,6 +42,61 @@ interface CustomerDocumentRow {
 interface CustomerDocumentsProps {
   customerId: string;
   userId: string;
+  open?: boolean;
+}
+
+interface UploadAttempt {
+  retryRefused?: boolean;
+  file: Pick<File, 'name' | 'type' | 'size'>;
+  selection: number;
+  path: string;
+  edits: { documentType: number; effectiveDate: number; expirationDate: number; notes: number };
+  fields: { document_type: DocumentType; effective_date: string | null; expiration_date: string | null; notes: string | null };
+}
+
+async function findUpload(customerId: string, userId: string, path: string) {
+  const { data, error } = await supabase.from('customer_documents')
+    .select('id, document_type')
+    .eq('customer_id', customerId).eq('uploaded_by', userId).eq('storage_path', path)
+    .is('deleted_at', null).limit(1);
+  if (error) throw error;
+  return data?.[0];
+}
+
+class UploadRefused extends Error {}
+
+async function saveUpload(customerId: string, userId: string, attempt: UploadAttempt) {
+  const { file, path, fields } = attempt;
+  try {
+    const result = await supabase.from('customer_documents').insert({
+      customer_id: customerId, storage_path: path, filename: file.name, mime_type: file.type,
+      size_bytes: file.size, uploaded_by: userId, source: 'rep', ...fields,
+    }).select().single();
+    checkMutationResult(result, 'Save customer document');
+    return result.data;
+  } catch (error) {
+    // Only a refused insert settles the write. A refused receipt read can follow a committed save.
+    const code = (error as { code?: string } | null)?.code;
+    if (code !== '23505' && isDefinitiveRpcRejection(error)) {
+      throw new UploadRefused(code === '42501'
+        ? 'You do not have permission to save this document. Check with an admin.'
+        : 'The server refused this document save. Check the details or contact an admin.');
+    }
+    const saved = await findUpload(customerId, userId, path);
+    if (saved) return saved;
+    if (code === '23505') {
+      throw new UploadRefused('This upload already exists but is no longer visible. Refresh and check with an admin.');
+    }
+    throw error;
+  }
+}
+
+async function possibleDuplicate(customerId: string, file: File) {
+  const { data, error } = await supabase.from('customer_documents').select('id')
+    .eq('customer_id', customerId).eq('filename', file.name).eq('size_bytes', file.size)
+    .is('deleted_at', null).limit(1);
+  if (error || !data) throw new Error('Could not check for a previous upload. Try again.');
+  return data.length > 0;
 }
 
 const errorMessage = (error: unknown, fallback: string) => (
@@ -74,7 +130,14 @@ function isAllowedMimeType(value: string): value is AllowedMimeType {
   return (ALLOWED_MIME_TYPES as readonly string[]).includes(value);
 }
 
-export default function CustomerDocuments({ customerId, userId }: CustomerDocumentsProps) {
+function uploadProblem(file: File | null, effective: string, expiration: string) {
+  if (!file || !isAllowedMimeType(file.type) || file.size <= 0 || file.size > MAX_FILE_SIZE_BYTES) {
+    return 'Choose a non-empty PDF, JPEG, PNG, or WebP file up to 20 MB.';
+  }
+  return effective && expiration && expiration < effective ? 'Expiration date cannot be before the effective date.' : null;
+}
+
+export default function CustomerDocuments({ customerId, userId, open = true }: CustomerDocumentsProps) {
   const { profile } = useAuth();
   const { toast } = useToast();
   const [documents, setDocuments] = useState<CustomerDocumentRow[]>([]);
@@ -85,6 +148,16 @@ export default function CustomerDocuments({ customerId, userId }: CustomerDocume
   const [effectiveDate, setEffectiveDate] = useState('');
   const [expirationDate, setExpirationDate] = useState('');
   const [notes, setNotes] = useState('');
+  const submitting = useRef(false);
+  const [uncertain, setUncertain] = useState<UploadAttempt[]>([]);
+  const visible = useLatestRef(open);
+  // CustomerDetail keys this form by customer and actor. Retire pending checks on sign-out or navigation.
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, [customerId, userId]);
+  const [duplicate, setDuplicate] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -136,11 +209,13 @@ export default function CustomerDocuments({ customerId, userId }: CustomerDocume
       if (seq === requestSeq.current) setLoading(false);
     }
   }, [customerId, showRemoved, toast]);
+  const currentList = useLatestRef(loadDocuments);
 
   useEffect(() => {
+    if (!open) return;
     setDocuments([]);
     void loadDocuments();
-  }, [loadDocuments]);
+  }, [loadDocuments, open]);
 
   // Admins and sales reps remove documents of ANY customer (Mason, 2026-10-13;
   // soft_delete_customer_document enforces the same rule since 20261013220000).
@@ -175,69 +250,78 @@ export default function CustomerDocuments({ customerId, userId }: CustomerDocume
     setSelectedFile(file);
   };
 
-  const handleUpload = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!selectedFile) {
-      toast('error', 'Choose a document before uploading.');
+  const prepare = async (file: File, confirmed: boolean) => {
+    const selection = fileSelectionSeq.current;
+    const draft = {
+      selection, edits: { ...draftEdits.current },
+      file: { name: file.name, size: file.size, type: file.type },
+      fields: {
+        document_type: documentType, effective_date: effectiveDate || null,
+        expiration_date: expirationDate || null, notes: notes.trim() || null,
+      },
+    };
+    const pending = uncertain.some((item) => item.file.name === file.name && item.file.size === file.size);
+    if (!confirmed && (await possibleDuplicate(customerId, file) || pending)) {
+      if (fileSelectionSeq.current === selection) setDuplicate(file);
       return;
     }
-    if (!isAllowedMimeType(selectedFile.type) || selectedFile.size > MAX_FILE_SIZE_BYTES || selectedFile.size <= 0) {
-      toast('error', 'Choose a non-empty PDF, JPEG, PNG, or WebP file up to 20 MB.');
-      return;
+    if (!active.current) return;
+    return { ...draft, path: await uploadCustomerDocumentFile(customerId, file) };
+  };
+
+  const upload = async (attempt: UploadAttempt, retry: boolean) => {
+    // Keep the exact submission. The unique path also covers a first insert that is still running.
+    let saved;
+    try {
+      const existing = retry ? await findUpload(customerId, userId, attempt.path) : undefined;
+      if (!active.current && !existing) {
+        toast('warning', retry
+          ? 'Document retry stopped when the customer page closed. Check Documents before uploading again.'
+          : 'Upload stopped when the customer page closed. The document was not saved.');
+        return;
+      }
+      saved = existing ?? await saveUpload(customerId, userId, attempt);
+      if (!saved) throw new Error('Could not confirm this upload. Try again.');
+    } catch (error) {
+      if (retry && error instanceof UploadRefused) {
+        // Retire the action, but still check for a copy: the first write may have committed.
+        setUncertain((prior) => prior.map((item) => item === attempt ? { ...item, retryRefused: true } : item));
+        throw new UploadRefused(`${error.message} Check Documents for the first save before uploading again.`);
+      }
+      if (!retry && !(error instanceof UploadRefused)) setUncertain((prior) => [...prior, attempt]);
+      throw error;
     }
-    if (effectiveDate && expirationDate && expirationDate < effectiveDate) {
-      toast('error', 'Expiration date cannot be before the effective date.');
+    setUncertain((prior) => prior.filter((item) => item !== attempt));
+    await logActivity({
+      event: 'document_uploaded',
+      description: `Uploaded ${saved.document_type.replace(/_/g, ' ')} document: ${attempt.file.name}`,
+      performedBy: userId,
+      entityType: 'customer_document',
+      entityId: saved.id,
+      customerId,
+    });
+  };
+
+  const handleUpload = async (retry?: UploadAttempt, confirmed?: File) => {
+    if (submitting.current || !open || documentToDelete || (confirmed && confirmed !== selectedFile)) return;
+    const problem = retry ? null : uploadProblem(selectedFile, effectiveDate, expirationDate);
+    if (problem) {
+      toast('error', problem);
       return;
     }
 
-    const submittedSelection = fileSelectionSeq.current;
-    const submittedDraft = { ...draftEdits.current };
+    submitting.current = true;
     setSaving(true);
     try {
-      const storagePath = await uploadCustomerDocumentFile(customerId, selectedFile);
-
-      // If this save fails, the uploaded bytes stay behind with no document row.
-      // Nothing can read them (browsers have no Storage access and the Edge
-      // Function serves only saved, live documents), so they are left in place.
-      const insertResult = await supabase
-        .from('customer_documents')
-        .insert({
-          customer_id: customerId,
-          document_type: documentType,
-          storage_path: storagePath,
-          filename: selectedFile.name,
-          mime_type: selectedFile.type,
-          size_bytes: selectedFile.size,
-          uploaded_by: userId,
-          source: 'rep',
-          effective_date: effectiveDate || null,
-          expiration_date: expirationDate || null,
-          notes: notes.trim() || null,
-        })
-        .select()
-        .single();
-      checkMutationResult(insertResult, 'Save customer document');
-      await logActivity({
-        event: 'document_uploaded',
-        description: `Uploaded ${documentType.replace(/_/g, ' ')} document: ${selectedFile.name}`,
-        performedBy: userId,
-        entityType: 'customer_document',
-        entityId: insertResult.data?.id,
-        customerId,
-      });
+      const attempt = retry ?? (selectedFile && await prepare(selectedFile, Boolean(confirmed)));
+      if (!attempt) return;
+      await upload(attempt, Boolean(retry));
+      if (!active.current) return;
+      clearSubmittedFields(attempt);
       toast('success', 'Document uploaded');
-      if (fileSelectionSeq.current === submittedSelection) {
-        setSelectedFile(null);
-        if (fileInputRef.current) fileInputRef.current.value = '';
-      }
-      // Keep edits made for the next document and clear fields still from this upload.
-      if (draftEdits.current.documentType === submittedDraft.documentType) setDocumentType('other');
-      if (draftEdits.current.effectiveDate === submittedDraft.effectiveDate) setEffectiveDate('');
-      if (draftEdits.current.expirationDate === submittedDraft.expirationDate) setExpirationDate('');
-      if (draftEdits.current.notes === submittedDraft.notes) setNotes('');
       // The new file is a current document: leave the removed view so the admin sees it.
-      if (showRemoved) setShowRemoved(false);
-      else await loadDocuments();
+      setShowRemoved(false);
+      if (visible.current && !showRemoved) await loadDocuments();
     } catch (error: unknown) {
       Sentry.captureException(toSentryError(error), {
         extra: { context: 'CustomerDocuments.upload' },
@@ -245,10 +329,23 @@ export default function CustomerDocuments({ customerId, userId }: CustomerDocume
       toast('error', errorMessage(error, 'Failed to upload document'));
       // A save can fail in the browser after the row committed; refresh so the
       // list shows what the server holds before anyone uploads a duplicate.
-      void loadDocuments();
+      if (active.current && visible.current) void currentList.current();
     } finally {
+      submitting.current = false;
       setSaving(false);
     }
+  };
+
+  const clearSubmittedFields = ({ selection, edits }: UploadAttempt) => {
+    if (fileSelectionSeq.current === selection) {
+      setSelectedFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+    // Keep edits made for the next document and clear fields still from this upload.
+    if (draftEdits.current.documentType === edits.documentType) setDocumentType('other');
+    if (draftEdits.current.effectiveDate === edits.effectiveDate) setEffectiveDate('');
+    if (draftEdits.current.expirationDate === edits.expirationDate) setExpirationDate('');
+    if (draftEdits.current.notes === edits.notes) setNotes('');
   };
 
   const handleDownload = async (document: CustomerDocumentRow) => {
@@ -261,7 +358,7 @@ export default function CustomerDocuments({ customerId, userId }: CustomerDocume
       });
       toast('error', errorMessage(error, 'Failed to download document'));
       // The document may have been removed elsewhere; drop stale rows from the list.
-      void loadDocuments();
+      if (active.current && visible.current) void currentList.current();
     } finally {
       setDownloadingId(null);
     }
@@ -362,10 +459,18 @@ export default function CustomerDocuments({ customerId, userId }: CustomerDocume
   };
 
   return (
-    <div className="space-y-4">
+    <div hidden={!open} className="space-y-4">
       <Card>
         <CardHeader title="Add" accent="Document" />
-        <form className="space-y-4" onSubmit={(event) => void handleUpload(event)}>
+        {uncertain.filter((attempt) => !attempt.retryRefused).map((attempt) => (
+          <div key={attempt.path} className="mb-3 text-sm text-secondary">
+            <p role="status">Save unconfirmed for {attempt.file.name}. Retry uses the original file and details. Stay on this customer until the save is confirmed.</p>
+            <Button variant="secondary" className="min-h-11" disabled={saving} onClick={() => void handleUpload(attempt)}>
+              Retry save for {attempt.file.name}
+            </Button>
+          </div>
+        ))}
+        <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void handleUpload(); }}>
           <div>
             <label htmlFor="customer-document-file" className="mb-1 block text-sm font-medium text-secondary">File</label>
             <input
@@ -414,7 +519,7 @@ export default function CustomerDocuments({ customerId, userId }: CustomerDocume
       <Card padding={false}>
         <div className="flex items-center justify-end gap-3 p-4 sm:p-5">
           {isAdmin && (
-            <Button type="button" variant="ghost" size="sm" icon={<Archive className="h-4 w-4" />} showChevron={false} disabled={restoringId !== null} onClick={() => { setDocuments([]); setShowRemoved((current) => !current); }} className="min-h-11">
+            <Button type="button" variant="ghost" size="sm" icon={<Archive className="h-4 w-4" />} showChevron={false} disabled={saving || restoringId !== null} onClick={() => { setDocuments([]); setShowRemoved((current) => !current); }} className="min-h-11">
               {showRemoved ? 'Show current documents' : 'Show removed documents'}
             </Button>
           )}
@@ -454,7 +559,7 @@ export default function CustomerDocuments({ customerId, userId }: CustomerDocume
                       <Button type="button" variant="secondary" size="sm" aria-label={`Download ${document.filename}`} loading={downloadingId === document.id} icon={<Download className="h-4 w-4" />} showChevron={false} onClick={() => void handleDownload(document)} className="min-h-11">Download</Button>
                       {document.deleted_at ? (
                         isAdmin && <Button type="button" variant="secondary" size="sm" aria-label={`Restore ${document.filename}`} loading={restoringId === document.id} disabled={restoringId !== null} icon={<RotateCcw className="h-4 w-4" />} showChevron={false} onClick={() => void handleRestore(document)} className="min-h-11">Restore</Button>
-                      ) : canDelete && <Button type="button" variant="ghost" size="sm" icon={<Trash2 className="h-4 w-4" />} showChevron={false} onClick={() => setDocumentToDelete(document)} aria-label={`Remove ${document.filename}`} className="min-h-11 text-red-600 hover:text-red-700">Remove</Button>}
+                      ) : canDelete && <Button type="button" variant="ghost" size="sm" icon={<Trash2 className="h-4 w-4" />} showChevron={false} disabled={saving || Boolean(duplicate)} onClick={() => setDocumentToDelete(document)} aria-label={`Remove ${document.filename}`} className="min-h-11 text-red-600 hover:text-red-700">Remove</Button>}
                     </div>
                   </div>
                   <div className="mt-3 grid grid-cols-2 gap-3 text-xs text-secondary sm:grid-cols-4">
@@ -472,7 +577,16 @@ export default function CustomerDocuments({ customerId, userId }: CustomerDocume
       </Card>
 
       <ConfirmModal
-        open={Boolean(documentToDelete)}
+        open={open && Boolean(duplicate)}
+        onClose={() => setDuplicate(null)}
+        onConfirm={() => { setDuplicate(null); if (duplicate) void handleUpload(undefined, duplicate); }}
+        title="Upload another copy?"
+        message={`A document named ${duplicate?.name} with the same size may already be saved. Check it before adding another copy.`}
+        confirmLabel="Upload another copy"
+        variant="warning"
+      />
+      <ConfirmModal
+        open={open && Boolean(documentToDelete)}
         onClose={() => { if (!deletingId) setDocumentToDelete(null); }}
         onConfirm={() => void handleDelete()}
         title="Remove document"

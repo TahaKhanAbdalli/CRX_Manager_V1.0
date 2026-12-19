@@ -15,6 +15,8 @@ export function postToolModulesFor(payload, surface = process.env.CRX_AGENT_SURF
   if (/^(Write|Edit)$/i.test(toolName)) {
     modules.push("./posttooluse-migration.mjs", "./dollar-quote-warn.mjs", "./eslint-autofix.mjs");
   }
+  // First screen-file edit of a session: remind the agent of the UI rules (Claude edits and Codex apply_patch).
+  if (/^(Write|Edit|MultiEdit|apply_patch)$/.test(toolName)) modules.push("./ui-guidance-reminder.mjs");
   if (/apply_migration/i.test(toolName)) {
     modules.push("./registry-freshness.mjs", "./applied-snapshot-invalidate.mjs");
   }

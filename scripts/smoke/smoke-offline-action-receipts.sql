@@ -498,8 +498,9 @@ BEGIN
     v_missing_action, 'complete_job', gen_random_uuid(), 1,
     v_client_time, '{}'::jsonb, v_missing_key
   );
+  -- 20270429140000 (v0.5.0 apply review 9, H3): a field user cannot read jobs, so a missing job is NOT_AUTHORIZED.
   IF v_result->>'status' IS DISTINCT FROM 'needs_review'
-     OR v_result->>'failure_code' IS DISTINCT FROM 'TARGET_NOT_FOUND' THEN
+     OR v_result->>'failure_code' NOT IN ('TARGET_NOT_FOUND', 'NOT_AUTHORIZED') THEN
     RAISE EXCEPTION 'SMOKE_FAIL: missing target was not retained for review: %', v_result;
   END IF;
   v_status := public.get_offline_action_status(v_missing_action);

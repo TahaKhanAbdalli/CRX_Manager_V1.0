@@ -31,10 +31,12 @@ import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, assertRpcResult, sanitizeError, hasRpcCode, rpcAuthErrorMessage, RpcErrorCodes } from '../lib/db';
 import {
-  DUPLICATE_CHECK_FAILED_MESSAGE,
   PAYMENT_RETRY_REFUSED_MESSAGE,
-  duplicatePaymentMessage,
-  findDuplicatePayment,
+  duplicateCheckMessage,
+  readDuplicateOutcome,
+  showDuplicateRefusal,
+  useTwoTapRecordAnyway,
+  type DuplicateOutcome,
 } from '../lib/paymentDuplicate';
 import {
   closedPeriodMessage,
@@ -53,7 +55,7 @@ import { hasPageAccess } from '../lib/pagePermissions';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
 import { formatCents as fmt } from '../lib/money';
-import type { DuplicatePayment, PaymentAllocationEntry, PaymentAllocationResult, InvoiceType } from '../types';
+import type { PaymentAllocationEntry, PaymentAllocationResult, InvoiceType } from '../types';
 import { toSentryError } from '../lib/sentryError';
 import EarlyPayLine from '../components/invoices/EarlyPayLine';
 import { earlyPayLine, earlyPayMatch, earlyPayMissedText, earlyPayTotal, formatEarlyPayDate, type EarlyPayRowInput } from '../lib/earlyPay';
@@ -117,11 +119,10 @@ interface PaymentEntry {
   openInvoices: { invoice_id: string; balance_cents: number }[];
 }
 
-/** A validated payment waiting on one warning that names every question it raises (a duplicate, an old date,
+/** A validated payment waiting on one warning that names every question it raises (an old date,
  * invoices dated after the payment, all prepay). */
 interface PaymentToConfirm {
   payment: PaymentEntry;
-  match: DuplicatePayment | null;
   oldDays: number | null;
   laterInvoices: string[];
 }
@@ -136,23 +137,28 @@ const laterInvoiceMessage = (numbers: string[], day: string): string =>
   `${numbers.join(', ')} ${numbers.length === 1 ? 'is' : 'are'} dated after this payment `
   + `(${parseLocalDate(day).toLocaleDateString('en-US')}). Check the payment date before saving.`;
 
-function confirmTitle({ match, oldDays, laterInvoices }: PaymentToConfirm): string {
-  if (match) return 'Possible Duplicate Payment';
+/** The database refused a check it already holds a receipt for. Record Anyway resends this exact attempt. */
+interface DuplicateToConfirm {
+  payment: PaymentEntry;
+  outcome: DuplicateOutcome;
+  // The first attempt's day, sent explicitly so the override cannot land on a different date after midnight.
+  paymentDate: string;
+}
+
+function confirmTitle({ oldDays, laterInvoices }: PaymentToConfirm): string {
   if (oldDays !== null) return `Record a payment dated ${oldDays} days ago?`;
   return laterInvoices.length > 0 ? 'Pay an invoice dated after this payment?' : 'Full Prepay Credit';
 }
 
-function confirmMessage({ payment, match, oldDays, laterInvoices }: PaymentToConfirm): string {
+function confirmMessage({ payment, oldDays, laterInvoices }: PaymentToConfirm): string {
   return [
-    ...(match ? [duplicatePaymentMessage(match, payment.cents)] : []),
     ...(oldDays !== null ? [oldPaymentDateMessage(payment.paymentDate, oldDays)] : []),
     ...(laterInvoices.length > 0 ? [laterInvoiceMessage(laterInvoices, payment.paymentDate)] : []),
     ...(payment.allocations.length === 0 ? [prepayMessage(payment.cents)] : []),
   ].join(' ');
 }
 
-function confirmLabel({ match, oldDays, laterInvoices }: PaymentToConfirm): string {
-  if (match) return 'Record Anyway';
+function confirmLabel({ oldDays, laterInvoices }: PaymentToConfirm): string {
   return oldDays !== null || laterInvoices.length > 0 ? 'Record payment' : 'Continue';
 }
 
@@ -234,6 +240,14 @@ export default function PaymentAllocation() {
 
   // A payment waiting on the user's answer. Each holds what was validated, so the answer saves exactly that.
   const [paymentToConfirm, setPaymentToConfirm] = useState<PaymentToConfirm | null>(null);
+  const [duplicateToConfirm, setDuplicateToConfirm] = useState<DuplicateToConfirm | null>(null);
+  const recordAnyway = useTwoTapRecordAnyway(duplicateToConfirm?.outcome);
+  // Bumped by every Apply Payment click and by every way out of a warning: a late reply for an earlier attempt
+  // may not open a warning (or reuse a token) for the attempt now on screen.
+  const submitAttemptRef = useRef(0);
+  // The day Record Anyway sent under each retry key: a plain retry after its lost reply must resend it, or the database
+  // sees a different request (IDEMPOTENCY_ARGUMENT_MISMATCH) instead of returning the saved receipt.
+  const overrideDayByKeyRef = useRef(new Map<string, string>());
 
   // Leaving the page during the duplicate check drops the save.
   const mountedRef = useRef(true);
@@ -358,6 +372,10 @@ export default function PaymentAllocation() {
       setPaymentDateInput(startingPaymentDate);
       setPaymentDateRefused(null);
     }
+    // A warning or question about the earlier farm's check must not stay open for this one.
+    submitAttemptRef.current += 1;
+    setPaymentToConfirm(null);
+    setDuplicateToConfirm(null);
     selectedCustomerIdRef.current = c.id;
     setSelectedCustomer(c);
     prepayReadSeq.current += 1;
@@ -372,6 +390,9 @@ export default function PaymentAllocation() {
     invoiceLoadSeq.current += 1;
     setLoadingInvoices(false);
     setInvoicesFailed(false);
+    submitAttemptRef.current += 1;
+    setPaymentToConfirm(null);
+    setDuplicateToConfirm(null);
     selectedCustomerIdRef.current = null;
     setSelectedCustomer(null);
     setCustomerBoxText(null);
@@ -593,39 +614,29 @@ export default function PaymentAllocation() {
     };
     setRetryRefused(false);
     setPaymentDateRefused(null);
+    const attempt = ++submitAttemptRef.current;
     setSubmitting(true);
-    let match: DuplicatePayment | null;
-    let closedPeriod: Awaited<ReturnType<typeof findClosedPeriod>>;
-    try {
-      [match, closedPeriod] = await Promise.all([
-        findDuplicatePayment(payment.customerId, payment.cents, payment.checkNumber || payment.reference),
-        findClosedPeriod(payment.paymentDate),
-      ]);
-    } catch (err: unknown) {
-      Sentry.captureException(toSentryError(err), { tags: { source: 'critical_action', action: 'duplicate_payment_check' } });
-      if (mountedRef.current) toast('error', DUPLICATE_CHECK_FAILED_MESSAGE);
-      setSubmitting(false);
-      return;
-    }
+    const closedPeriod = await findClosedPeriod(payment.paymentDate);
     if (!mountedRef.current) return;
     setSubmitting(false);
+    if (submitAttemptRef.current !== attempt) return;
     // A closed month: say so plainly instead of letting allocate_payment refuse it.
     if (closedPeriod && !saveUnresolvedRef.current) {
       refuseDate(closedPeriodMessage(payment.paymentDate, closedPeriod));
       return;
     }
-    // Ask first for a likely duplicate, an old date, an invoice dated after the payment, or a check going
+    // Ask first for an old date, an invoice dated after the payment, or a check going
     // 100% to prepay (no invoice allocations).
     const oldDays = oldPaymentDateDays(payment.paymentDate);
     const laterInvoices = invoices
       .filter((inv) => inv.allocated_cents > 0 && inv.invoice_date > payment.paymentDate)
       .map((inv) => inv.invoice_number);
-    if (match || oldDays !== null || laterInvoices.length > 0 || payment.allocations.length === 0) {
-      setPaymentToConfirm({ payment, match, oldDays, laterInvoices });
+    if (oldDays !== null || laterInvoices.length > 0 || payment.allocations.length === 0) {
+      setPaymentToConfirm({ payment, oldDays, laterInvoices });
       return;
     }
 
-    void executeSubmit(payment);
+    void executeSubmit(payment, attempt);
   };
 
   // Under the date field and as a toast: the field can be scrolled away above a long invoice list.
@@ -634,16 +645,68 @@ export default function PaymentAllocation() {
     toast('error', message);
   };
 
-  const executeSubmit = async (payment: PaymentEntry) => {
-    if (!profile) return;
-    setPaymentToConfirm(null);
+  // Everything a refused or failed Apply Payment does: the warning, the retry-key bookkeeping, the message.
+  const handleSaveFailure = (
+    err: unknown,
+    payment: PaymentEntry,
+    attempt: number,
+    override: { token: string; paymentDate: string } | undefined,
+    earlierAttemptUnresolved: boolean,
+  ) => {
+    const duplicate = readDuplicateOutcome(err, payment.method);
+    // The Record Anyway dialog (kept open, loading, while it was sent) is done; a new warning replaces it below.
+    setDuplicateToConfirm(null);
+    const staleList = hasRpcCode(err, RpcErrorCodes.STALE_INVOICE_LIST);
+    // An expected refusal, not a failure: kept out of Sentry.
+    if (!staleList && !duplicate) Sentry.captureException(toSentryError(err), { tags: { source: 'critical_action', action: 'allocate_payment' } });
+    const retryRefused = hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_ARGUMENT_MISMATCH);
+    // A definite refusal of a first attempt means it rolled back: nothing was saved. Any other failure (a lost
+    // reply, a connection ended mid-statement) may have saved, and so may an earlier attempt still unanswered.
+    // The mismatch refusal arrives as P0001 but says an earlier attempt may have saved, so it is kept out.
+    if (!earlierAttemptUnresolved && !retryRefused && isDefinitiveRpcRejection(err)) {
+      saveUnresolvedRef.current = false;
+      // Rolled back: the day Record Anyway sent no longer binds the next try.
+      overrideDayByKeyRef.current.delete(allocatePaymentIdem.getKey());
+    }
+    const dateRefusal = paymentDateRefusal(err, payment.paymentDate);
+    if (duplicate) {
+      // Nothing was saved. Ask only while this is still the attempt on screen and the page is open.
+      showDuplicateRefusal(
+        duplicate,
+        mountedRef.current && submitAttemptRef.current === attempt,
+        (outcome) => setDuplicateToConfirm({ payment, outcome, paymentDate: outcome.refusal?.effectivePaymentDate ?? override?.paymentDate ?? payment.paymentDate }),
+        toast,
+      );
+    } else if (staleList) {
+      // Nothing was saved. The amounts clear and the list reloads; the check's details stay to allocate again.
+      // Only the farm still on screen is cleared and reloaded, so only then does the warning say so.
+      if (selectedCustomerIdRef.current === payment.customerId) {
+        toast('warning', STALE_LIST_MESSAGE);
+        fetchInvoices(payment.customerId);
+      } else toast('warning', "Nothing was saved: that customer's open invoices changed since the check was allocated.");
+    } else if (retryRefused) setRetryRefused(true);
+    else if (dateRefusal) refuseDate(dateRefusal);
+    else toast('error', rpcAuthErrorMessage(err) ?? sanitizeError(err));
+  };
+
+  // `override` is Record Anyway: the same attempt again with the database's token and the first attempt's day.
+  const executeSubmit = async (
+    payment: PaymentEntry,
+    attempt: number,
+    override?: { token: string; paymentDate: string },
+  ) => {
+    if (!profile || submitAttemptRef.current !== attempt) return;
+    // Not ready: the open warning stays, with its frozen request, so the next click sends it again.
     if (invoicesNotReady) {
       toast('error', 'Wait for the open invoices to load before applying the check.');
       return;
     }
+    setPaymentToConfirm(null);
     setSubmitting(true);
     const earlierAttemptUnresolved = saveUnresolvedRef.current;
     try {
+      const idemKey = allocatePaymentIdem.getKey();
+      if (override) overrideDayByKeyRef.current.set(idemKey, override.paymentDate);
       const args = {
         p_customer_id: payment.customerId,
         p_total_cents: payment.cents,
@@ -651,7 +714,8 @@ export default function PaymentAllocation() {
         p_payment_method: payment.method,
         p_reference_number: payment.reference || undefined,
         p_check_number: payment.checkNumber || undefined,
-        p_payment_date: payment.dateChosen ? payment.paymentDate : undefined,
+        // A date the user chose wins; otherwise the day Record Anyway sent under this key (until it is known not saved).
+        p_payment_date: override?.paymentDate ?? (payment.dateChosen ? payment.paymentDate : overrideDayByKeyRef.current.get(idemKey)),
         p_notes: payment.notes || undefined,
         p_expected_open_invoices: payment.openInvoices,
       };
@@ -661,14 +725,17 @@ export default function PaymentAllocation() {
       saveUnresolvedRef.current = true;
       const { data, error } = await supabase.rpc('allocate_payment', {
         ...args,
+        p_confirm_duplicate_token: override?.token,
         p_performed_by: profile.id,
-        p_idempotency_key: allocatePaymentIdem.getKey(),
+        p_idempotency_key: idemKey,
       });
 
       if (error) throw error;
       const result = assertRpcResult<PaymentAllocationResult>(data, 'allocate_payment');
       allocatePaymentIdem.resetKey();
+      overrideDayByKeyRef.current.delete(idemKey);
       saveUnresolvedRef.current = false;
+      setDuplicateToConfirm(null);
       setLastResult(result);
       void readDiscountsTaken(payment.allocations.map((a) => a.invoice_id), new Map(earlyPayRows.flatMap((r) => {
         const line = earlyPayLines.get(r.id);
@@ -681,27 +748,7 @@ export default function PaymentAllocation() {
       }
       toast('success', parts.join('. '));
     } catch (err: unknown) {
-      const staleList = hasRpcCode(err, RpcErrorCodes.STALE_INVOICE_LIST);
-      // An expected refusal, not a failure: kept out of Sentry.
-      if (!staleList) Sentry.captureException(toSentryError(err), { tags: { source: 'critical_action', action: 'allocate_payment' } });
-      const retryRefused = hasRpcCode(err, RpcErrorCodes.IDEMPOTENCY_ARGUMENT_MISMATCH);
-      // A definite refusal of a first attempt means it rolled back: nothing was saved. Any other failure (a lost
-      // reply, a connection ended mid-statement) may have saved, and so may an earlier attempt still unanswered.
-      // The mismatch refusal arrives as P0001 but says an earlier attempt may have saved, so it is kept out.
-      if (!earlierAttemptUnresolved && !retryRefused && isDefinitiveRpcRejection(err)) {
-        saveUnresolvedRef.current = false;
-      }
-      const dateRefusal = paymentDateRefusal(err, payment.paymentDate);
-      if (staleList) {
-        // Nothing was saved. The amounts clear and the list reloads; the check's details stay to allocate again.
-        // Only the farm still on screen is cleared and reloaded, so only then does the warning say so.
-        if (selectedCustomerIdRef.current === payment.customerId) {
-          toast('warning', STALE_LIST_MESSAGE);
-          fetchInvoices(payment.customerId);
-        } else toast('warning', "Nothing was saved: that customer's open invoices changed since the check was allocated.");
-      } else if (retryRefused) setRetryRefused(true);
-      else if (dateRefusal) refuseDate(dateRefusal);
-      else toast('error', rpcAuthErrorMessage(err) ?? sanitizeError(err));
+      handleSaveFailure(err, payment, attempt, override, earlierAttemptUnresolved);
     }
     setSubmitting(false);
   };
@@ -1240,12 +1287,32 @@ export default function PaymentAllocation() {
       {/* One warning covers every question: a second modal in the same spot would catch a double tap. */}
       <ConfirmModal
         open={paymentToConfirm !== null}
-        onClose={() => setPaymentToConfirm(null)}
-        onConfirm={() => { if (paymentToConfirm) void executeSubmit(paymentToConfirm.payment); }}
+        onClose={() => { submitAttemptRef.current += 1; setPaymentToConfirm(null); }}
+        onConfirm={() => { if (paymentToConfirm) void executeSubmit(paymentToConfirm.payment, submitAttemptRef.current); }}
         title={paymentToConfirm ? confirmTitle(paymentToConfirm) : ''}
         message={paymentToConfirm ? confirmMessage(paymentToConfirm) : ''}
         confirmLabel={paymentToConfirm ? confirmLabel(paymentToConfirm) : 'Continue'}
         variant="warning"
+      />
+
+      {/* The database found this check already recorded for this customer. Hidden without a token: nothing to confirm. */}
+      <ConfirmModal
+        open={duplicateToConfirm !== null}
+        onClose={() => { submitAttemptRef.current += 1; setDuplicateToConfirm(null); }}
+        onConfirm={() => recordAnyway.confirm(() => {
+          const refusal = duplicateToConfirm?.outcome.refusal;
+          if (duplicateToConfirm && refusal) {
+            void executeSubmit(duplicateToConfirm.payment, submitAttemptRef.current,
+              { token: refusal.token, paymentDate: duplicateToConfirm.paymentDate });
+          }
+        })}
+        title="Possible Duplicate Payment"
+        message={duplicateToConfirm
+          ? duplicateCheckMessage(duplicateToConfirm.outcome, duplicateToConfirm.payment.checkNumber || duplicateToConfirm.payment.reference)
+          : ''}
+        confirmLabel={recordAnyway.label}
+        variant="warning"
+        loading={submitting}
       />
     </div>
   );

@@ -30,6 +30,9 @@ DECLARE
   v_n         int;
   v_rowid     uuid;
 BEGIN
+  -- v0.5.0 apply review 5: this smoke moves its jobs to in_progress with a plain write, which only an at-completion job
+  -- may take (a batch job starts from field work), so this rolled-back run pins the batch switch off.
+  UPDATE public.app_settings SET setting_value = 'false' WHERE setting_key = 'field_batch_stock_enabled';
   SELECT id INTO v_sales FROM profiles WHERE role='sales_rep' AND is_active=true ORDER BY created_at LIMIT 1;
   IF v_sales IS NULL THEN RAISE EXCEPTION 'SMOKE_SETUP: no sales_rep'; END IF;
 
@@ -39,7 +42,9 @@ BEGIN
   INSERT INTO fields (field_name, customer_id) VALUES ('[SMOKE] Foreign '||v_sfx, v_cust) RETURNING id INTO v_field_out;
 
   INSERT INTO jobs (job_number, customer_id, job_date, status)
-    VALUES ('[SMOKE] JARF-'||v_sfx, v_cust, CURRENT_DATE, 'in_progress') RETURNING id INTO v_job;
+    VALUES ('[SMOKE] JARF-'||v_sfx, v_cust, CURRENT_DATE, 'scheduled') RETURNING id INTO v_job;
+  -- Jobs start scheduled (20270429130000); the fixture moves it on through the allowed transitions.
+  UPDATE jobs SET status = 'in_progress' WHERE id = v_job;
   -- Only v_field_in is a field on the job; v_field_out deliberately is NOT.
   INSERT INTO job_fields (job_id, field_id) VALUES (v_job, v_field_in);
 

@@ -29,7 +29,7 @@ vi.mock('../lib/db', () => ({
       }
       const paged = {
         order: () => paged,
-        range: () => Promise.resolve({ data: [], error: null, count: 0 }),
+        range: () => ({ abortSignal: () => Promise.resolve({ data: [], error: null, count: 0 }) }),
       };
       return paged;
     },

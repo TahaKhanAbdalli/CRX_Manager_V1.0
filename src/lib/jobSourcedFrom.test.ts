@@ -28,6 +28,7 @@ import {
   loadFieldVendorNames,
   loadNewJobStockPath,
   loadJobChemicalSources,
+  loadCrewJobStockPath,
   loadJobStockPath,
   sourceReadBlocksJobSave,
 } from './jobSourcedFrom';
@@ -196,6 +197,21 @@ describe('job sourced-from readiness', () => {
   it('reports an unavailable stock path when the column read fails', async () => {
     mockFrom.mockReturnValue(resultChain({ data: null, error: { message: 'column stock_path does not exist' } }));
     await expect(loadJobStockPath('job-1')).resolves.toEqual({ available: false, path: null });
+  });
+
+  // 20270429110000 (Sol on 7d327107f): crew cannot read jobs.stock_path; get_field_job_work's access check tells the paths apart.
+  it('reads a crew member\'s stock path from get_field_job_work and leaves any other answer unknown', async () => {
+    mockRpc.mockResolvedValueOnce({ data: { job_id: 'job-1' }, error: null });
+    await expect(loadCrewJobStockPath('job-1')).resolves.toEqual({ available: true, path: 'batch' });
+    expect(mockRpc).toHaveBeenLastCalledWith('get_field_job_work', { p_job_id: 'job-1' });
+    mockRpc.mockResolvedValueOnce({ data: null, error: { message: 'FIELD_WORK_BATCH_ONLY: Work entries are only available for batch jobs.' } });
+    await expect(loadCrewJobStockPath('job-1')).resolves.toEqual({ available: true, path: 'at_completion' });
+    mockRpc.mockResolvedValueOnce({ data: null, error: { message: 'FIELD_WORK_SCOPE: You do not have access to this job.' } });
+    await expect(loadCrewJobStockPath('job-1')).resolves.toEqual({ available: true, path: 'batch' });
+    mockRpc.mockResolvedValueOnce({ data: null, error: { message: 'FIELD_WORK_JOB_NOT_FOUND: This job is unavailable.' } });
+    await expect(loadCrewJobStockPath('job-1')).resolves.toEqual({ available: false, path: null });
+    mockRpc.mockRejectedValueOnce(new Error('network'));
+    await expect(loadCrewJobStockPath('job-1')).resolves.toEqual({ available: false, path: null });
   });
 
   it('loads a new job stock path through the no-argument reader and rejects unknown results', async () => {

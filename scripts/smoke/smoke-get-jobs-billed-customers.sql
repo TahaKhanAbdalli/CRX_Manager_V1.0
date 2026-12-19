@@ -40,6 +40,9 @@ DECLARE
   v_anon    boolean;
   v_auth    boolean;
 BEGIN
+  -- v0.5.0 apply review 5: this smoke moves its jobs to in_progress with a plain write, which only an at-completion job
+  -- may take (a batch job starts from field work), so this rolled-back run pins the batch switch off.
+  UPDATE public.app_settings SET setting_value = 'false' WHERE setting_key = 'field_batch_stock_enabled';
   SELECT id INTO v_admin FROM profiles WHERE role='admin' AND is_active=true ORDER BY created_at LIMIT 1;
   SELECT id INTO v_appl  FROM profiles WHERE role='applicator' AND is_active=true ORDER BY created_at LIMIT 1;
   SELECT id INTO v_appl2 FROM profiles WHERE role='applicator' AND is_active=true AND id <> v_appl ORDER BY created_at LIMIT 1;
@@ -52,7 +55,9 @@ BEGIN
 
   -- Job for that field, assigned to the applicator, billed primary = A.
   INSERT INTO jobs (job_number, customer_id, job_date, status, applicator_id)
-    VALUES ('[SMOKE] JBC-'||v_sfx, v_cust_a, CURRENT_DATE, 'in_progress', v_appl) RETURNING id INTO v_job;
+    VALUES ('[SMOKE] JBC-'||v_sfx, v_cust_a, CURRENT_DATE, 'scheduled', v_appl) RETURNING id INTO v_job;
+  -- Jobs start scheduled (20270429130000); the fixture moves it on through the allowed transitions.
+  UPDATE jobs SET status = 'in_progress' WHERE id = v_job;
   INSERT INTO job_fields (job_id, field_id) VALUES (v_job, v_field) RETURNING id INTO v_jobfield;
 
   -- Per-field SPLIT: A 40% (primary), B 60% (co-billed). This is what the RLS embed hides.

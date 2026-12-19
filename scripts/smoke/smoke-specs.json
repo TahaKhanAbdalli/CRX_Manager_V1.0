@@ -7,11 +7,79 @@
     "area_tags": "Every spec carries an \"area\" array (business-area tags: billing, inventory, lifecycle, pricing, security, idempotency, regression). run-smoke.mjs --area <area> selects by tag; scripts/run-area.mjs bundles these with the matching vitest slice and DB invariant sweeps."
   },
   "specs": {
+    "_check_duplicate_receipt_20261213": {
+      "chain": "smoke-check-receipt-scope.sql",
+      "area": ["billing", "idempotency", "regression"],
+      "description": "Matching referenced payments require confirmation of the request, key and day. Checks match separately. Edited splits need a fresh token. Exact replay leaves one override in each log.",
+      "covers": ["_check_duplicate_receipt_20261213", "allocate_payment", "create_prepay_check_splits"]
+    },
+    "payment_method_required": {
+      "chain": "smoke-payment-method-required.sql",
+      "area": ["billing", "regression"],
+      "description": "Migration 20270429020000 (Mason 2026-12-14): a payment with no, a blank or an unknown method is refused PAYMENT_METHOD_REQUIRED with no receipt or retry key, even when it matches an earlier payment; every listed method and a prepay check split still save. Terminal rollback.",
+      "covers": ["_check_duplicate_receipt_20261213", "allocate_payment", "create_prepay_check_splits"]
+    },
+    "release_apply_review_2": {
+      "chain": "smoke-release-apply-review-2.sql",
+      "area": ["billing", "security", "regression"],
+      "description": "Migration 20270429090000: the Record Anyway token is keyed by a server-only secret no API role can read (a token from another key is refused, the current one saves), the receipt lock triggers are in place, and non-finite or negative conversion factors are refused. Terminal rollback.",
+      "covers": ["_check_duplicate_receipt_20261213", "allocate_payment", "_lock_receipt_customer_20261215", "unit_conversions"]
+    },
+    "quote_finite_and_prepay_insert": {
+      "chain": "smoke-quote-finite-and-prepay-insert.sql",
+      "container_prover": "prove-quote-finite-and-prepay-insert-real-schema.mjs",
+      "area": ["pricing", "billing", "security", "regression"],
+      "description": "Migration 20270429100200: a rate x acres quote line cannot store a NaN or Infinity oz/acre or $/acre (zero-factor stock unit case refused, finite rate still saves), and prepay credits take no direct inserts (no INSERT policy, a signed-in admin is refused, the check split writer still saves). Terminal rollback.",
+      "covers": ["save_quote", "quote_items", "prepay_credits", "create_prepay_check_splits"]
+    },
+    "release_apply_review_8": {
+      "chain": "smoke-release-apply-review-8.sql",
+      "psql_only": true,
+      "container_prover": "prove-release-apply-review-fixes-8-real-schema.mjs",
+      "area": ["security", "billing", "lifecycle", "regression"],
+      "description": "Migration 20270429140000 (v0.5.0 apply review 8 to 13b; psql only: H1 opens its own REPEATABLE READ and SERIALIZABLE transactions, each rolled back): a REPEATABLE READ or SERIALIZABLE transaction cannot save a payment or Prepay Credits check (RECEIPT_NEEDS_READ_COMMITTED) while READ COMMITTED saves still work; two identical duplicate warnings (admin, and a redacted sales rep) carry different Record Anyway tokens, a stale token is refused and a fresh one saves; a returned check still warns a sales rep while admin re-records it; no signed-in user can insert any billing activity entry, and the database writes exactly one entry (as the actor, with the screens' text) for a manual write-off, a prepay apply by admin and by Office, a Prepay Credits check and a return credit, none for an early-pay discount, and an admin cannot insert a write-off directly; the Prepay Credits edit's duplicate count is the same whatever the caller's role and an edit into another check's number is refused; offline processing tells an applicator who lost the job NOT_AUTHORIZED, not whether it changed; Start, Complete and offline staging give Office and applicators (the assigned one too) one refusal for missing, hidden and batch jobs while admin keeps the batch messages, and admin and Office start at-completion jobs. Terminal rollback. Round 12: a Prepay Credits check with no number saves with one entry and nullable check-record values commit; the lookup re-reads each writer's roles after its locks (a deactivated Office user refused RECEIPT_NOT_AUTHORIZED); offline staging and processing give applicators, Office and a rep who does not own the job NOT_AUTHORIZED for missing, batch and other jobs; offline processing returns an exact unexpired saved completion before any check, not another payload's or an expired one. Round 13: Complete gives Office and the assigned applicator the common refusal for a scheduled or completed job (admin keeps the status); the lost-reply path with fields out of order and decimal strings (stage, complete online, process) returns the saved completion, an earlier-form receipt still replays, and Office completes a live at-completion job in progress. Round 13b: offline staging gives an applicator and an unassigned driver NOT_AUTHORIZED for a missing delivery and one not theirs (admin keeps TARGET_NOT_FOUND); offline processing gives a driver who lost the delivery NOT_AUTHORIZED whether or not it changed; the assigned driver, end to end, reaches complete_delivery and Office review (offline deliveries carry no proof; no replay lookup, see the record). Round 15 (18 Dec) H4: a return closed at $0 reads 'closed at $0: no credit issued', a credit-memo return 'Credit issued'. Round 16 (18 Dec) H3: an explicit null field_acres never inherits a completion saved with omitted acres under the same key (online retry refused, offline staging and processing not succeeded). Round 17 (18 Dec) H1/H2: '-0' acres never replay a 0-acre completion online or at staging while '0.00', '.0' and 0 do; negative, NaN and Infinity volume are refused online and at staging; omitted, 0 and positive volume complete online and offline. Round 18 (18 Dec): H1 (proof, at apply) a pending legacy completion receipt without field_acres goes to Office review; H3 (R18T) infinite or unreadable start/end times are refused online and at staging, a real start dates the record; H5 (R18A) quote line, job field and job acres refuse -1, NaN and Infinity and accept blank, 0 and 13.33. Round 19 (18 Dec): H1/H2 (proof, at apply) every pending legacy completion receipt goes to Office review; H2 (R19P) a stored receipt with -5 gallons never takes a saved result and goes to review; H3 (R19A) master field, record field and record total and planned acres refuse -1, NaN and Infinity, and Complete refuses a job field at NaN, a master field at NaN and a job total of -3. Round 20 (18 Dec): H1 (R20L) a completion receipt stored after the apply without staged_version (the earlier stager) goes to Office review at processing and the job stays in progress; the new stager marks every receipt; round 7 (R20S) a completion with no start time is dated by the stored start, and a stored infinite start is refused. Round 21 (18 Dec, R21P): the job's applicator's direct job_applied_info writes refuse -5, NaN and Infinity gallons and infinite start or end and accept 12.5, blank and real times; the legal record refuses -1, NaN and Infinity volume and an infinite date and accepts 0, 12.5 and a real date. Round 22 (18 Dec, R22): on a booking-backed 0-acre plan with an 8 Gal line, typed 0 and acres not sent are refused with nothing written (offline: Office review); 5 acres completes, draws 8 Gal and records sprayed_revision 1 and 5 acres; with no product, 0 acres completes as before. Round 23 (18 Dec, R23): an unrelated sales rep cannot add or change job_applied_info and the selling rep's saved start dates the record; only the owner writes offline receipts and stage then process still succeeds; non-finite rates are refused on quote and job lines, by the scheduler and by Complete online and offline, and a direct-quantity booking completes with its quantity. Round 24 (18 Dec, R24): a rep cannot write job_applied_info on their own batch job; a start-time correction after staging sends the offline completion to review, a print does not; another actor's receipt key or id gets one generic OFFLINE_STAGE_CONFLICT and an own retry returns the receipt. Round 25 (18 Dec, R25): on completed, invoiced and cancelled jobs the selling rep, the crew applicator and an admin change no job_applied_info and cannot add a row.",
+      "covers": ["_check_duplicate_receipt_20261213", "allocate_payment", "create_prepay_check_splits", "_activity_is_billing", "_activity_row_hidden_from_caller", "_activity_feed_from_billing_record", "activity_feed", "apply_write_off", "apply_prepay_to_invoice", "write_offs", "prepay_applications", "record_returned_check", "start_job", "complete_job", "stage_offline_action", "process_offline_action", "edit_prepay_credit", "_job_visible_to_caller", "_job_action_authorized_now", "_complete_job_work_canonical", "_delivery_action_authorized_now", "complete_delivery"]
+    },
+    "release_apply_review_7": {
+      "chain": "smoke-release-apply-review-7.sql",
+      "container_prover": "prove-release-apply-review-fixes-7-real-schema.mjs",
+      "area": ["security", "billing", "lifecycle", "regression"],
+      "description": "Migration 20270429130000 (v0.5.0 apply review 7): a sales rep reads no receipt or payment activity entry (returned check, payment allocation and every billing event type a function or screen writes) through the feed policy or the dashboard, while admin and Office read them and the rep still reads ordinary entries; service_role cannot write jobs directly (no start by field_work_done_at, no insert or delete) but still reads them; save_job and every other writer can only create a job as scheduled (JOB_MUST_START_SCHEDULED); save_job with no status, Start and Cancel still work. Terminal rollback.",
+      "covers": ["_activity_row_hidden_from_caller", "activity_feed", "operational_dashboard_summary", "_assign_and_lock_job_stock_path", "save_job", "start_job", "edit_jobs", "jobs"]
+    },
+    "release_apply_review_5": {
+      "chain": "smoke-release-apply-review-5.sql",
+      "container_prover": "prove-release-apply-review-fixes-5-real-schema.mjs",
+      "area": ["lifecycle", "security", "billing", "regression"],
+      "description": "Migration 20270429120000 (v0.5.0 apply review 5): save_job refuses a new batch job sent as in progress (BATCH_JOB_MUST_BE_BORN_OPEN; with no status it saves scheduled); an update that is not field work cannot move a scheduled batch job to in progress (BATCH_JOB_IN_PROGRESS_FROM_FIELD_WORK), while at-completion jobs still move and the first confirmed load, a saved work pass and Job done still start a batch job; an admin's Record Anyway on a check payment and a Prepayment Manager check leaves an activity entry a sales rep reads with no earlier-receipt detail, and the admin-only audit keeps the match. Terminal rollback.",
+      "covers": ["_assign_and_lock_job_stock_path", "save_job", "confirm_field_load", "save_field_work_pass", "set_field_job_done", "allocate_payment", "create_prepay_check_splits", "activity_feed"]
+    },
+    "release_apply_review_4": {
+      "chain": "smoke-release-apply-review-4.sql",
+      "container_prover": "prove-release-apply-review-fixes-4-real-schema.mjs",
+      "area": ["billing", "security", "lifecycle", "regression"],
+      "description": "Migration 20270429110000 (v0.5.0 apply review 4): an ACH payment with a check number is refused PAYMENT_CHECK_NUMBER_NOT_CHECK and saves nothing, even when an active check receipt has that number and amount (ACH with a reference only still saves); a Record Anyway token is refused when only an earlier receipt's set of matching numbers changes, and when only the warning's redaction changes, while each fresh one saves, and a signed-in admin or rep cannot insert, change or delete the override activity entry; Start refuses a batch job for admin, Office, the booking's rep and the assigned applicator with no effects, while at-completion jobs still start. The zero-to-positive job line case is proved in Docker. Terminal rollback.",
+      "covers": ["_check_duplicate_receipt_20261213", "allocate_payment", "start_job", "_start_job_replay_impl_20261015", "_job_chemical_unit_convertible"]
+    },
+    "release_apply_review_3": {
+      "chain": "smoke-release-apply-review-3.sql",
+      "container_prover": "prove-release-apply-review-fixes-3-real-schema.mjs",
+      "area": ["billing", "security", "regression"],
+      "description": "Migration 20270429100000: a prepay check's reference cannot be edited to match another receipt; a sales rep's duplicate warning names no other receipt and no count, only which of the rep's own entries matched, but Record Anyway still works (admin and Office keep the details); the month lock, then the receipt lock, come first in returned check, void, outside refund and prepay edit and delete (deadlocks, including one with Month-End Close queued, proved in Docker). Terminal rollback.",
+      "covers": ["_check_duplicate_receipt_20261213", "allocate_payment", "edit_prepay_credit", "void_payment", "record_returned_check"]
+    },
     "check_duplicate_blend_ticket": {
       "chain": "smoke-blend-duplicate-access.sql",
       "area": ["regression", "security"],
       "description": "Blend Ticket duplicate lookup follows active role, page access, and row visibility. Exercises exact matches, deleted tickets, denied callers, and grants; invented fixtures roll back.",
       "covers": ["check_duplicate_blend_ticket"]
+    },
+    "get_brand_vs_generic": {
+      "chain": "smoke-cmp2-comparison.sql",
+      "container_prover": "prove-cmp2-brand-vs-generic-real-schema.mjs",
+      "area": ["pricing", "security", "idempotency"],
+      "description": "Requires 20270429040000. Reviewed generics, clear and restore, activity, replay and rep reads. Full comparison fixtures run in Docker.",
+      "covers": ["get_brand_vs_generic", "list_cmp_options", "list_cmp_reference_generics", "set_cmp_reference_generic", "set_cmp_copy", "set_cmp_generic_parent"]
     },
     "get_driver_customers": {
       "chain": "smoke-driver-farm-lookup-chain.sql",
@@ -2532,12 +2600,24 @@
       "covers": ["get_payments_received", "_payments_received_rows_20270410", "_month_payments_received_20270208"],
       "area": ["billing"]
     },
+    "office_start_job_batch_path": {
+      "chain": "smoke-office-start-job-batch-path.sql",
+      "area": ["security", "lifecycle", "regression"],
+      "description": "Migration 20270429100100 (v0.5.0 apply review H1): Billing Office starts an at-completion job, and is refused BATCH_JOB_START_FORBIDDEN on a scheduled or in-progress batch job with no status, start time, feed or receipt change; an admin and the job's own rep still start batch jobs. Real-schema red/green: scripts/smoke/prove-office-start-job-batch-path-real-schema.mjs. Terminal rollback.",
+      "covers": ["start_job", "_start_job_replay_impl_20261015"]
+    },
+    "field_job_authority": {
+      "chain": "smoke-field-job-authority.sql",
+      "description": "Invented jobs check role and actor rules for Start and Complete, refusal of offline Start, queued completion and reassignment. A successful retry keeps the filed note and exactly one signed-in completion event. Refusals leave no filing or completion event. Terminal rollback.",
+      "covers": ["complete_job", "start_job", "_start_job_replay_impl_20261015", "_complete_job_replay_impl_20261015", "next_application_record_number", "_enforce_job_live_on_open_booking", "_job_staff_can_start_or_complete", "stage_offline_action", "process_offline_action"],
+      "area": ["security", "lifecycle", "inventory", "idempotency"]
+    },
     "online_phone_job_completion_version": {
       "chain": "smoke-online-phone-job-completion-version.sql",
       "container_only": true,
       "container_prover": "prove-online-phone-job-completion-local.mjs",
-      "description": "Local disposable database only. Dispatch version and acres are read together. Assignment changes and removals advance the version. A changed or malformed version is refused without stock, application or invoice writes. An existing caller without a version still completes. A current version completes once, and a matching offline action recognizes the lost online reply. A current queued action processes normally and a stale queued action stays for review. Terminal rollback.",
-      "covers": ["get_dispatched_list", "complete_job", "_complete_job_replay_impl_20261015", "dispatch_location_with_notices", "dispatch_job_locations", "undispatch_job_locations"],
+      "description": "Local disposable database only. The same runner also runs smoke-field-job-authority.sql for rep ownership and Office access at Start and Complete, including actual acres, a current job version and skipped automatic drafts. Filed notes reach field history. Print stamps preserve open and queued forms, while mixed edits and equal-acre field swaps require a reload. Dispatch version and acres are read together. Assignment changes and removals advance the version. A changed or malformed version is refused without stock, application or invoice writes. An existing caller without a version still completes. A current version completes once, and a matching offline action recognizes the lost online reply. A current queued action processes normally and a stale queued action stays for review. Terminal rollback.",
+      "covers": ["get_dispatched_list", "complete_job", "_complete_job_replay_impl_20261015", "stamp_job_printed", "_advance_job_updated_at", "start_job", "_start_job_replay_impl_20261015", "stage_offline_action", "process_offline_action", "_job_staff_can_start_or_complete", "_enforce_job_live_on_open_booking", "next_application_record_number", "dispatch_location_with_notices", "dispatch_job_locations", "undispatch_job_locations"],
       "area": ["inventory", "lifecycle"]
     },
     "get_epa_sales_to_check": {

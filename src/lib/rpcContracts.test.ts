@@ -2999,6 +2999,11 @@ function unappliedLocalCandidateTimestamps(history: string, appliedNames: string
 const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'change_brand_document_links', // 20270306170000. Prune once generated types cover this RPC.
   'correct_parent_chemistry_from_label', // 20270423120000 (CMP2-10). Prune once generated types cover this RPC.
+  // CMP-2 (20270429040000). Retire these once the generated signatures include the keys.
+  '_cmp_choice',
+  'set_cmp_copy',
+  'set_cmp_generic_parent',
+  'set_cmp_reference_generic',
   'reject_liquid_density_draft', // 20270307205900. Prune once generated types cover this RPC.
   // 20270413210000 (field loads candidate): keyed writers are not in generated live types yet.
   // Prune each entry once the generated types cover its current signature.
@@ -3048,6 +3053,15 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
  * as soon as the inventory no longer needs them.
  */
 const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
+  _activity_feed_from_billing_record:
+    'AFTER row trigger (20270429140000) on write_offs, returns, financial_audit_log and prepay_applications; writes the billing feed entry inside the keyed money RPC. All API-role EXECUTE is revoked.',
+  _apply_label_correction:
+    'Private CMP2-10 writer replaced by CMP-2. Only the keyed label correction and its rolled-back preview call it. All API-role EXECUTE grants are revoked.',
+  // B7, re-emitted by 20270427160400: trigger function, never an RPC.
+  _rollover_send_guard_20270417:
+    'BEFORE UPDATE OF status row trigger on quotes, first Send of a rolled-over booking only: after its checks pass it stamps quote_rollover_sources.send_checked_at once (later Sends return early), inside the Send RPC\'s own keyed transaction, so a replay writes nothing; API-role EXECUTE revoked and Postgres refuses direct calls of a trigger function.',
+  _cmp_registration_changed:
+    'AFTER UPDATE trigger on parent and size registration changes. Only changes the verification time on existing memberships. Direct calls are impossible and API-role EXECUTE is revoked.',
   // 20270417120000 field-work helpers: private capture/status triggers execute only within protected work RPCs;
   // each helper's API-role EXECUTE is revoked in the candidate migration.
   _field_work_advance_on_load_link:
@@ -3084,26 +3098,10 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _sync_product_vendor_copy:
     "private product-copy synchronizer called by sync_product_vendor_from_links trigger; live catalog denies EXECUTE to anon, authenticated, and service_role",
 
-  // B7 (local candidate 20270420170000): trigger function, never an RPC.
-  _rollover_send_guard_20270417:
-    'BEFORE UPDATE OF status row trigger on quotes, first Send of a rolled-over booking only: after its checks pass it stamps quote_rollover_sources.send_checked_at once (later Sends return early), inside the Send RPC\'s own keyed transaction, so a replay writes nothing; API-role EXECUTE revoked and Postgres refuses direct calls of a trigger function.',
-  // 20270323130000 (week 4 item 5, local candidate): trigger function, never an RPC.
-  _rollover_store_totals_20270417:
-    'private helper (local candidate 20270420170000): API-role EXECUTE is revoked; stores a booking\'s line money and totals inside the keyed rollover_quote_to_season (the copy it just made) and once in the migration for unsent rolled-over drafts left at $0.00',
-  // Split stock feed line (local candidate 20270423200000): trigger function, never an RPC.
-  trg_product_stock_split_activity_feed:
-    'AFTER INSERT row trigger on product_stock_splits: writes one activity_feed line inside the split RPC\'s own keyed transaction (a replay inserts no split row, so it writes nothing); API-role EXECUTE revoked and Postgres refuses direct calls of a trigger function.',
   // M4a sales tax (local candidate 20270109100200): trigger function, never an RPC.
   _sales_tax_record_rate_20261231:
     'AFTER INSERT / UPDATE OF invoice_type row trigger on invoices: records a taxed sale\'s draft at the Settings rate once (ON CONFLICT DO NOTHING), and re-records only when a draft really switches type, so a replay writes nothing new; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   // M4 commission settles on posting (local candidate 20270308140000): trigger function and its helper, never RPCs.
-  // M5 early-pay discount (local candidate 20270420190000): trigger function and its rule helper, never RPCs.
-  _early_pay_discount_sync_20270410:
-    'helper of the invoices money trigger and set_invoice_early_pay_discount: takes the early-pay discount only while none is active (one active row per invoice, a partial unique index) and gives it back only while one is active, so a replay of the money writer finds nothing to do; every API-role EXECUTE is revoked',
-  _early_pay_offer_cleared_on_unpost_20270410:
-    'BEFORE UPDATE OF status trigger on invoices (a posted or overdue chemical sale with an offer moving to any status but posted, overdue or paid): clears the untaken offer on the row being written and writes one audit row; nothing to repeat on a replay; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
-  _early_pay_discount_on_money_20270410:
-    'DEFERRABLE INITIALLY DEFERRED constraint trigger on invoices (UPDATE OF paid_amount_cents, prepay_applied_cents, credit_applied_cents), chemical sales: calls _early_pay_discount_sync_20270410, a no-op when the discount is already right; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked',
   // M4b standing discount (local candidate 20270109100100): trigger functions and their recompute helper, never RPCs.
   _recompute_standing_discount_20261231:
     'helper of the standing-discount triggers and set_invoice_standing_discount: records a draft\'s rate once (ON CONFLICT DO NOTHING) and rewrites its computed discount line and total, writing nothing when they are already right, so a replay is a no-op; every API-role EXECUTE is revoked',
@@ -3193,10 +3191,6 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   _resolve_active_ingredient: 'internal DM-1 helper (20261209100000): finds or creates one ingredient by CAS or name inside the calling keyed writer; every API-role EXECUTE is revoked',
   preview_active_ingredient_change:
     'admin read-only preview (DM-1, 20261209100000): runs the real edit inside a subtransaction it always rolls back (CRX_PREVIEW_ROLLBACK), so nothing is ever kept and no key is needed',
-  // CMP2-10 label corrections (20270423120000): private writer and rolled-back preview.
-  _apply_label_correction: 'internal CMP2-10 helper (20270423120000): the label-correction row writer, called only by correct_parent_chemistry_from_label after its replay check and by the preview inside a rolled-back subtransaction; every API-role EXECUTE is revoked',
-  preview_parent_label_correction:
-    'admin read-only preview (CMP2-10, 20270423120000): runs the real label correction inside a subtransaction it always rolls back (CRX_PREVIEW_ROLLBACK), so nothing is ever kept and no key is needed',
   preview_parent_chemistry_correction:
     'admin read-only preview (DM-1, 20261209100000): runs the real correction inside a subtransaction it always rolls back (CRX_PREVIEW_ROLLBACK), so nothing is ever kept and no key is needed',
   // DM-1b private helpers and dry-run previews, applied live and present in the refreshed generated names.
@@ -3288,8 +3282,10 @@ const MUTATOR_INVENTORY_EXEMPT: Record<string, string> = {
   save_idempotency: 'idempotency infrastructure helper that stores the parent operation result',
   set_primary_customer_contact: 'convergent primary-contact promotion; replays settle to the same single-primary state; SECURITY INVOKER under customer RLS',
   settle_applied_record_acres: 'trigger-only derived-acre recomputation; direct client EXECUTE is revoked',
-  log_customer_financing_accounts_change:
-    'Trigger-only customer activity writer. PostgreSQL refuses direct calls of trigger functions, and every API role lacks EXECUTE. A duplicate first save fails and a stale conditional update cannot fire the trigger.',
+  _field_acres_advance_jobs:
+    'AFTER UPDATE OF total_acres/override_acres/measured_acres trigger on fields (20270429140000 round 29) that only touches the open jobs on that field so their version advances; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked; a repeat touch is convergent',
+  _job_applied_info_advances_job:
+    'AFTER INSERT/UPDATE trigger on job_applied_info (20270429140000 round 24) that only touches its job so the job version advances; Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked; a repeat touch is convergent. Prune once the candidate is in the generated snapshot.',
   notify_mentioned_users_in_comment:
     'AFTER INSERT/UPDATE OF mentions trigger on team_note_comments (20270417055000); Postgres refuses direct calls of a trigger function and every API-role EXECUTE is revoked; an insert retry hits the primary key and an update notifies only ids not already in OLD.mentions. Prune once the candidate is in the generated snapshot.',
   // trg_recalc_order_totals was listed here only for the pre-apply window: the

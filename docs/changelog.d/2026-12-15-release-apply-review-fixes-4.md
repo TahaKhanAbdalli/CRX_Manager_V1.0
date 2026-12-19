@@ -1,0 +1,6 @@
+## 2026-12-15 - Check numbers only on checks, Record Anyway tied to the exact warning, batch jobs never started by hand, no zero-to-stock job lines (v0.5.0 apply review 4)
+
+- A payment can carry a check number only when its method is Check. Any other method with a check number is refused and nothing is saved. Record Payments already sends the number box as a check number only for checks, so the screen is unchanged.
+- Record Anyway now works only with the warning it came from: if anything in that warning changes before you confirm (for example an earlier receipt's second number), you see the new warning and confirm that one.
+- Start is refused on a batch job for everyone (admin, Office, rep and applicator). A batch job starts from field work: its first confirmed load, a saved work pass or Job done. The job page shows Start and Complete Job only once it has read the job as one that takes stock at completion (Office and crew alike); on a scheduled batch job it shows that line instead, and while the read is loading or failed it shows neither. Jobs that take stock at completion start as before.
+- A spray job line saved with no quantity can no longer come back with a quantity in a per-acre unit (such as gal/ac) and count against the booking; it has to use a plain unit like any new line.

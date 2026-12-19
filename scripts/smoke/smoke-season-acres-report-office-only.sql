@@ -46,6 +46,9 @@ DECLARE
   v_label text;
   v_fails text := '';
 BEGIN
+  -- v0.5.0 apply review 5: this smoke moves its jobs to in_progress with a plain write, which only an at-completion job
+  -- may take (a batch job starts from field work), so this rolled-back run pins the batch switch off.
+  UPDATE public.app_settings SET setting_value = 'false' WHERE setting_key = 'field_batch_stock_enabled';
   SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active = true ORDER BY created_at, id LIMIT 1;
   SELECT id INTO v_rep FROM public.profiles
    WHERE role = 'sales_rep' AND is_active = true AND NOT ('jobs' = ANY (COALESCE(denied_pages, ARRAY[]::text[])))
@@ -70,7 +73,9 @@ BEGIN
   INSERT INTO public.fields (customer_id, field_name, total_acres)
     VALUES (v_a, '[SMOKE] SAP solo ' || v_suffix, 10) RETURNING id INTO v_f_solo;
   INSERT INTO public.jobs (job_number, customer_id, job_date, status, season)
-    VALUES ('[SMOKE] SAP-' || v_suffix, v_a, (now() AT TIME ZONE 'America/Chicago')::date, 'in_progress', v_season) RETURNING id INTO v_job;
+    VALUES ('[SMOKE] SAP-' || v_suffix, v_a, (now() AT TIME ZONE 'America/Chicago')::date, 'scheduled', v_season) RETURNING id INTO v_job;
+  -- Jobs start scheduled (20270429130000); the fixture moves it on through the allowed transitions.
+  UPDATE public.jobs SET status = 'in_progress' WHERE id = v_job;
   INSERT INTO public.job_fields (job_id, field_id, acres_to_treat) VALUES (v_job, v_f_shared, 40), (v_job, v_f_solo, 10);
   -- The split saved on the job: A pays 60% of the shared field, B 40%. The solo field has no split, so A (the job's customer) pays.
   INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct, is_primary)

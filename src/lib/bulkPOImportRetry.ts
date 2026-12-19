@@ -47,7 +47,7 @@ export function hasBulkPOIdentityText(value: string): boolean {
   return trimBulkPOIdentityBoundary(value).length > 0;
 }
 
-function normalizeIdentityText(value: string): string {
+export function normalizeIdentityText(value: string): string {
   // Normalize compatibility-equivalent Unicode for browser retry hints. The
   // PostgreSQL writer independently derives the authoritative durable claim,
   // so cross-runtime Unicode differences cannot reject or duplicate an import.
@@ -150,10 +150,10 @@ export function bulkPOImportFailureGuidance(error: unknown): string | null {
         : '';
 
   if (message.includes('BULK_PO_DOCUMENT_CONTENT_CONFLICT')) {
-    return 'This vendor invoice was already imported with different reviewed details. In Supplier POs, search this vendor and invoice number, then edit it instead.';
+    return 'This vendor invoice was already imported with different reviewed details. In Supplier POs, search by invoice reference or vendor, then edit it instead.';
   }
   // A fraction on an Ea/Unit line fails the same way on every retry, so name the product and figure.
-  if (message.includes('WHOLE_ITEMS_ONLY')) return sanitizeError(error);
+  if (/^(WHOLE_ITEMS_ONLY|LINE_UNIT_NOT_STOCK_UNIT):/.test(message)) return sanitizeError(error);
   return null;
 }
 

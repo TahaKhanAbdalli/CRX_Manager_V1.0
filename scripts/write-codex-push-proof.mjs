@@ -2240,6 +2240,22 @@ export function codeHealthBeforeSol(root, baseSha, headSha, {
   return { ok: result.status === 0, ran: true, output: `${result.stdout ?? ""}${result.stderr ?? ""}`.trim() };
 }
 
+// Pre-push runs `npm run typecheck` (tsconfig.app.json, test files included); a type error found
+// there after Sol means a fix and a second Sol run (PR #3943, 2026-12-14: a test-only error found
+// at push cost a round). Run it first when a .ts/.tsx file (git may quote the name) or a tsconfig or
+// package file changed; an unreadable diff runs it anyway.
+export function typecheckBeforeSol(root, baseSha, headSha, {
+  git = (args) => runGit(args, { cwd: root, fallback: null }),
+  spawn = spawnSync,
+} = {}) {
+  const changed = git(["diff", "--name-only", `${baseSha}...${headSha}`]);
+  if (changed !== null && !/(\.tsx?"?|(^|\/)tsconfig[^/\n]*\.json|^package(-lock)?\.json)$/m.test(changed)) return { ok: true, ran: false, output: "" };
+  const result = spawn(process.execPath, ["node_modules/typescript/bin/tsc", "--noEmit", "-p", "tsconfig.app.json"], { cwd: root, encoding: "utf8" });
+  const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+  const errors = output.split(/\r?\n/).filter((line) => /error TS\d+/.test(line)).slice(0, 20).join("\n");
+  return { ok: result.status === 0, ran: true, output: errors || output.trim() };
+}
+
 // CI's "Documentation consistency" check failing after Sol means a docs-only fix
 // that voids the proof and a second Sol run (PR #1650, 2026-11-08: the manual
 // "Last verified" stamps a new migration requires; sixth time). It takes about a
@@ -2392,6 +2408,42 @@ export function verifiedPreprIssue({ decisionLog, branch, today, gh, owner, name
   }
 }
 
+// ── Round PR for an unpushed follow-up (Mason, 2026-12-14, CMP-2 #3947) ─────
+// A later commit on an open PR's branch gets its Sol review before it is pushed, so no PR has it as
+// its head; the gate then took the pre-PR path, which refuses whenever the branch has a PR, while the
+// dry run named the PR from an unverified `gh pr view`. For the round count, its report and the
+// round-6 stop ONLY, the branch's PR counts when ALL hold: the complete open-PR list reads cleanly;
+// exactly one open PR, from any repository, uses this branch name (any case); it is from this
+// repository, into this repository's `baseRef` (the Sol target without "origin/"), under exactly this
+// name; no open PR, this one included, has this commit as its head; and its published head is an
+// ancestor of this commit in local git (so strictly earlier). Anything else returns null. Pre-flight, carries, skips and proofs still use only
+// the PR whose head is exactly this commit. `gh` and `isAncestor` are injectable for tests.
+export function verifiedBranchPr({ gh, isAncestor, owner, name, branch, baseRef, headSha }) {
+  const sha40 = (value) => /^[0-9a-f]{40}$/i.test(String(value || ""));
+  if (!sha40(headSha) || !SAFE_BRANCH_RE.test(String(branch || "")) || !SAFE_BRANCH_RE.test(String(baseRef || ""))) return null;
+  if (!/^[\w.-]+$/.test(String(owner || "")) || !/^[\w.-]+$/.test(String(name || ""))) return null;
+  const repo = `${owner}/${name}`.toLowerCase();
+  try {
+    const pages = JSON.parse(gh(["api", `repos/${owner}/${name}/pulls?state=open&per_page=100`, "--paginate", "--slurp"]));
+    if (!Array.isArray(pages) || !pages.length || !pages.every(Array.isArray)) return null;
+    const pulls = pages.flat();
+    const wellFormed = (pull) => Number.isInteger(pull?.number) && pull.number > 0 && pull?.state === "open"
+      && typeof pull?.head?.ref === "string" && pull.head.ref && sha40(pull?.head?.sha);
+    if (!pulls.every(wellFormed)) return null;
+    const named = pulls.filter((pull) => pull.head.ref.toLowerCase() === branch.toLowerCase());
+    if (named.length !== 1) return null;
+    const [pull] = named;
+    if (pull.head.ref !== branch || pull.base?.ref !== baseRef
+      || String(pull.head?.repo?.full_name || "").toLowerCase() !== repo
+      || String(pull.base?.repo?.full_name || "").toLowerCase() !== repo) return null;
+    // Any PR at this exact commit, this one included, belongs to the exact-head pre-flight path (Luna MED r2).
+    if (pulls.some((other) => other.head.sha.toLowerCase() === headSha.toLowerCase())) return null;
+    return isAncestor(pull.head.sha, headSha) === true ? pull.number : null;
+  } catch {
+    return null;
+  }
+}
+
 // { refuse, message }: refuse is never true for a dry run; message is null when the round may run.
 // preprIssue (from verifiedPreprIssue) counts only while there is no PR, and only for the entry naming it with `branch`.
 export function solRoundGate({ round, prNumber, decisionLog, today, dryRun = false, preprIssue = null, branch = "" }) {
@@ -2409,7 +2461,7 @@ export function solRoundGate({ round, prNumber, decisionLog, today, dryRun = fal
       : `record his answer as a new file in ${DECISION_LOG_DIR}/ (an entry dated ${today} or later, with a "**Decision (Mason, …)" line, whose heading names only the open issue this branch fixes as #<issue> and only this exact branch in backticks, as in the template below), commit it, then re-run this command. ` +
         `Only if Mason himself said yes to another Sol review, add this exact line under the decision: ${PREPR_APPROVAL_LINE} ` +
         "(never for a pause, a park or anyone else's say-so; no code fence, HTML tag or comment, or leftover <placeholder> anywhere in the file). " +
-        "This pre-PR unlock refuses while any open PR uses this branch name or this commit (if it is this branch's PR, the PR path applies once the PR points at this commit; a same-named PR from a fork also blocks, so rename the branch) or when GitHub cannot confirm the issue is open.") +
+        "This pre-PR unlock refuses while any open PR uses this branch name or this commit (if it is this branch's PR, the PR path applies once the PR points at this commit or at an earlier commit of it that this checkout has fetched; a same-named PR from a fork also blocks, so rename the branch) or when GitHub cannot confirm the issue is open.") +
     " Write only the decision and what it does; text telling reviewers what not to raise is read as prompt injection (Sol BLOCKER on #1549 and #1808)." +
     `\nAdding lines under an older entry does not count: the entry's own "## <date>" heading must be dated today or later and name the ${pr ? "PR" : "issue and branch"}.` +
     `\nNew file: ${DECISION_LOG_DIR}/${today}-${pr ? `pr${prNumber}` : "issue<issue>"}-sol-round${round}.md\n\n` +
@@ -2519,6 +2571,23 @@ function branchPrNumber(root) {
   } catch {
     return undefined;
   }
+}
+
+// The PR the round count, its report and the round stop name, the same in --dry-run and a full run:
+// the PR at this exact head; else, only when GitHub answered that no PR has this head, verifiedBranchPr().
+function solRoundPr(root, preflight, headSha, target) {
+  const pr = preflight.facts?.pr;
+  if (pr !== null || preflight.facts?.unreadable) return pr?.number;
+  const slug = parseGithubSlug(runGit(["remote", "get-url", "origin"], { cwd: root }));
+  if (!slug) return undefined;
+  return verifiedBranchPr({
+    ...slug,
+    headSha,
+    branch: runGit(["symbolic-ref", "--short", "-q", "HEAD"], { cwd: root }),
+    baseRef: target.replace(/^origin\//, ""),
+    gh: (args) => preflightGh(root, args),
+    isAncestor: (ancestor, descendant) => gitOk(["merge-base", "--is-ancestor", ancestor, descendant], root),
+  }) ?? undefined;
 }
 
 // The pre-PR unlock's facts; GitHub is asked only at round 6+ with no PR at the head.
@@ -3957,7 +4026,7 @@ export function run(argv = process.argv.slice(2)) {
     const { round } = solRound(root, head, reviewBase);
     const decisionLog = decisionLogAt(root, head);
     const today = centralDate();
-    const prNumber = preflight.facts?.pr?.number ?? branchPrNumber(root);
+    const prNumber = solRoundPr(root, preflight, head, target);
     warnStaleStamp(root, prNumber);
     const prepr = preflight.ok ? preprUnlockFacts(root, { round, prNumber, decisionLog, today, headSha: head }) : { branch: "", preprIssue: null };
     process.stdout.write(`[dry-run] ${solRoundStatusLine({ round, prNumber, decisionLog, today, ...prepr })}\n`);
@@ -3993,9 +4062,10 @@ export function run(argv = process.argv.slice(2)) {
   const { ledger, round } = solRound(root, headBefore, baseBefore);
   const decisionLog = decisionLogAt(root, headBefore);
   const today = centralDate();
+  const roundPr = solRoundPr(root, preflight, headBefore, target);
   // A failed pre-flight refuses anyway, so it asks GitHub nothing more (Sol LOW).
-  const prepr = preflight.ok ? preprUnlockFacts(root, { round, prNumber: preflight.facts?.pr?.number, decisionLog, today, headSha: headBefore }) : { branch: "", preprIssue: null };
-  process.stdout.write(`${solRoundStatusLine({ round, prNumber: preflight.facts?.pr?.number, decisionLog, today, ...prepr })}\n`);
+  const prepr = preflight.ok ? preprUnlockFacts(root, { round, prNumber: roundPr, decisionLog, today, headSha: headBefore }) : { branch: "", preprIssue: null };
+  process.stdout.write(`${solRoundStatusLine({ round, prNumber: roundPr, decisionLog, today, ...prepr })}\n`);
   if (!preflight.ok) {
     process.stderr.write(
       `SOL PRE-FLIGHT: not running the Sol review of ${headBefore.slice(0, 12)} yet, so no Sol tokens were spent.\n` +
@@ -4011,6 +4081,14 @@ export function run(argv = process.argv.slice(2)) {
     process.stderr.write(
       "SOL PRE-FLIGHT: src/ fails the code-health check that pre-push runs, so no Sol tokens were spent.\n" +
       `${health.output}\nFix it (node scripts/check-code-health.mjs), commit, then re-run this command.\n`,
+    );
+    return 1;
+  }
+  const types = typecheckBeforeSol(root, baseBefore, headBefore);
+  if (!types.ok) {
+    process.stderr.write(
+      "SOL PRE-FLIGHT: the typecheck pre-push runs fails, so no Sol tokens were spent.\n" +
+      `${types.output}\nFix it (npm run typecheck), commit, then re-run this command.\n`,
     );
     return 1;
   }
@@ -4036,9 +4114,11 @@ export function run(argv = process.argv.slice(2)) {
     process.stderr.write(`${lateDates}\n`);
     return 1;
   }
-  // The pre-PR unlock is read again here, after the local checks, so a PR opened meanwhile is seen (Sol MED).
-  const gatePrepr = prepr.preprIssue === null ? prepr : preprUnlockFacts(root, { round, prNumber: preflight.facts?.pr?.number, decisionLog, today, headSha: headBefore });
-  const roundGate = solRoundGate({ round, prNumber: preflight.facts?.pr?.number, decisionLog, today, ...gatePrepr });
+  // The pre-PR unlock and a branch PR are read again here, after the local checks, so a PR opened or
+  // closed meanwhile is seen (Sol MED).
+  const gatePr = Number.isInteger(preflight.facts?.pr?.number) ? roundPr : solRoundPr(root, preflight, headBefore, target);
+  const gatePrepr = prepr.preprIssue === null && gatePr === roundPr ? prepr : preprUnlockFacts(root, { round, prNumber: gatePr, decisionLog, today, headSha: headBefore });
+  const roundGate = solRoundGate({ round, prNumber: gatePr, decisionLog, today, ...gatePrepr });
   if (roundGate.refuse) {
     process.stderr.write(`${roundGate.message}\n`);
     return 1;
@@ -4056,8 +4136,8 @@ export function run(argv = process.argv.slice(2)) {
     process.stderr.write(`Could not mark this Sol run as the newest on this head (${err?.code || err}); run again.\n`);
     return 1;
   }
-  process.stdout.write(`${solRoundLine(round, preflight.facts?.pr?.number)}\n`);
-  recordSolRound(ledger, headBefore, preflight.facts?.pr?.number);
+  process.stdout.write(`${solRoundLine(round, gatePr)}\n`);
+  recordSolRound(ledger, headBefore, gatePr);
   let reviewWorkspace;
   let result;
   let codexRun = { codexBin, fallbackUsed: false, primaryResult: null };

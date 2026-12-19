@@ -16436,6 +16436,19 @@ export type Database = {
         Args: { p_additional_cents?: number; p_customer_id: string }
         Returns: undefined
       }
+      _check_duplicate_receipt_20261213: {
+        Args: {
+          p_actor: string
+          p_customer_id: string
+          p_idempotency_key: string
+          p_kind: string
+          p_refs: string[]
+          p_request: Json
+          p_token: string
+          p_total_cents: number
+        }
+        Returns: Json
+      }
       _check_parent_chemistry: {
         Args: { p_parent_id: string }
         Returns: undefined
@@ -16882,6 +16895,7 @@ export type Database = {
       }
       _create_prepay_check_splits_replay_impl_20261015: {
         Args: {
+          p_confirm_duplicate_token?: string
           p_customer_id: string
           p_expected_total_cents?: number
           p_idempotency_key?: string
@@ -17678,6 +17692,7 @@ export type Database = {
         Returns: undefined
       }
       _next_product_parent_event_id: { Args: never; Returns: number }
+      _normalize_check_ref_20261213: { Args: { p_ref: string }; Returns: string }
       _normalize_epa_registration: { Args: { p: string }; Returns: string }
       _normalized_category_timing: {
         Args: { p_category: string }
@@ -19244,6 +19259,7 @@ export type Database = {
         Args: {
           p_allocations?: Json
           p_check_number?: string
+          p_confirm_duplicate_token?: string
           p_customer_id: string
           p_expected_open_invoices?: Json
           p_idempotency_key?: string
@@ -20107,6 +20123,7 @@ export type Database = {
       }
       create_prepay_check_splits: {
         Args: {
+          p_confirm_duplicate_token?: string
           p_customer_id: string
           p_expected_total_cents?: number
           p_idempotency_key?: string

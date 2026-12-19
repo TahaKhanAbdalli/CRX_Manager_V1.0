@@ -55,8 +55,8 @@ export function GroupsSummary({ groups }: { groups: ParentModeGroups }) {
  * The parent's ingredients and fertilizer. With `groups` (MOA-1), each ingredient shows its live resistance groups and
  * where they come from; without it (not loaded), the groups typed on this product as before.
  */
-export function ChemistryLists({ values, groups, onSetGroups, locked = false }: {
-  values: ParentChemistryValues; groups?: ParentModeGroups | null; locked?: boolean;
+export function ChemistryLists({ values, groups, onSetGroups, locked = false, showPrecision = false }: {
+  values: ParentChemistryValues; groups?: ParentModeGroups | null; locked?: boolean; showPrecision?: boolean;
   /** Admins only: opens the ingredient's group list editor. */
   onSetGroups?: (ingredient: { id: string; name: string }) => void;
 }) {
@@ -78,7 +78,10 @@ export function ChemistryLists({ values, groups, onSetGroups, locked = false }: 
                   )}
                 </div>
                 <div className="text-secondary">
-                  {strengthText(row.strength_value, row.strength_unit, row.strength_basis)} · from {SOURCE_LABEL[row.source]}
+                  {strengthText(row.strength_value, row.strength_unit, row.strength_basis, row.label_decimal_places)} · from {SOURCE_LABEL[row.source]}
+                  {showPrecision && <span> · {row.label_decimal_places == null || row.label_precision_current == null
+                    ? 'Printed precision unverified'
+                    : row.label_precision_current ? 'Printed precision verified' : 'Printed precision requires a current label recheck'}</span>}
                   {row.source_note ? ` (${row.source_note})` : ''}
                 </div>
                 {groups ? <IngredientGroups entry={groups.ingredients.find((entry) => entry.ingredient_id === row.ingredient_id)} /> : modes.length > 0 && (

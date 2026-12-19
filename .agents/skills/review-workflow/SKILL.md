@@ -1,6 +1,6 @@
 ---
 name: review-workflow
-description: "Use when the user asks for the CRX Review Workflow workflow; loads the canonical command from .claude/commands/review-workflow.md."
+description: "Use \"is my foundation solid enough to build on?\" for a broad review of CRX workflows, lifecycles and business rules on the selected environment. Answer questions in chat. Loads the canonical CRX command .claude/commands/review-workflow.md."
 ---
 
 # Review Workflow

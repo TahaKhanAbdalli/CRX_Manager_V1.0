@@ -88,7 +88,7 @@
 import { spawnSync, execSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { buildRunOverrides, DESKTOP_CONTROL_NOTE, NO_LIVE_TOOL_ARGS } from './lib/codex-computer-use.mjs'
-import { codexExecutable } from './write-codex-push-proof.mjs'
+import { localCodexExecutable } from './lib/local-codex.mjs'
 
 function fail(msg, code = 2) {
   console.error(`[codex-build] ${msg}`)
@@ -124,9 +124,9 @@ try {
   repoRoot = process.cwd()
 }
 
-// Same binary the review gates use (Store app copy first); the AppData bin folders hold stale builds.
+// The trusted local Codex (Store app copy first, linked AppData folders skipped); never PATH.
 let codex
-try { codex = codexExecutable() } catch { codex = 'codex' } // no app install: keep the old PATH fallback
+try { codex = localCodexExecutable() } catch (error) { fail(error.message) }
 
 // Prompt on STDIN (codex reads instructions from stdin when no positional prompt is
 // given), so there is no argv length limit however large the file list grows.

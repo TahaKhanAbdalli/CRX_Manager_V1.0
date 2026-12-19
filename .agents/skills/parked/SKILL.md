@@ -1,6 +1,6 @@
 ---
 name: parked
-description: "Use when the user asks for the CRX Parked workflow; loads the canonical command from .claude/commands/parked.md."
+description: "Use \"what's parked\" or \"show pending migrations\" to find written but unapplied CRX database work across checkouts. Report only unless separately authorized. Loads the canonical CRX command .claude/commands/parked.md."
 ---
 
 # Parked

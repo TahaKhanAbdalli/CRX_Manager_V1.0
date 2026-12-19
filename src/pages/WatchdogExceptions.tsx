@@ -13,6 +13,7 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle,
   RefreshCw,
   ChevronDown,
@@ -537,10 +538,12 @@ function FlagRow({ flag, profileId, dismissIdem, beginDismissal }: FlagRowProps)
         {/* Metadata line */}
         <div className="flex flex-wrap gap-x-4 gap-y-0.5 mt-1">
           {flag.is_dismissed && flag.resolution && (
-            <span className={`text-xs font-medium ${
+            <span className={`inline-flex items-center gap-1 text-xs font-medium ${
               flag.resolution === 'looks_fine' ? 'text-green-700' : 'text-red-700'
             }`}>
-              {flag.resolution === 'looks_fine' ? '✓ Looks fine' : '⚠ Needs fix'}
+              {flag.resolution === 'looks_fine'
+                ? <><Check className="w-3.5 h-3.5" aria-hidden="true" />Looks fine</>
+                : <><AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />Needs fix</>}
             </span>
           )}
           <span className="text-xs text-tertiary">

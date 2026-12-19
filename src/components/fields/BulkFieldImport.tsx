@@ -1062,8 +1062,9 @@ export default function BulkFieldImport({ open, onClose, onSuccess }: BulkFieldI
                           {pf.crop_type && ` • ${pf.crop_type}`}
                         </p>
                         {divergent && (
-                          <p className="text-amber-600 mt-0.5">
-                            ⚠ {Math.round(acreDivergencePct(pf.stated_acres, pf.full_acres) ?? 0)}% {(pf.stated_acres ?? 0) > pf.full_acres ? 'over' : 'under'} the map measurement
+                          <p className="text-amber-600 mt-0.5 flex items-center gap-1">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>{Math.round(acreDivergencePct(pf.stated_acres, pf.full_acres) ?? 0)}% {(pf.stated_acres ?? 0) > pf.full_acres ? 'over' : 'under'} the map measurement</span>
                           </p>
                         )}
                       </div>

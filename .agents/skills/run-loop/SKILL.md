@@ -1,6 +1,6 @@
 ---
 name: run-loop
-description: "Use when the user asks for the CRX Run Loop workflow; loads the canonical command from .claude/commands/run-loop.md."
+description: "Use \"run the known-issues loop\" or \"start this mission\" to validate a CRX mission document and execute only the agreed scope. Loads the canonical CRX command .claude/commands/run-loop.md."
 ---
 
 # Run Loop

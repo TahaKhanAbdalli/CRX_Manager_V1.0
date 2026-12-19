@@ -172,6 +172,8 @@ for (const [files, expected] of [
 assert.equal(solProofLine("NO SOL NEEDED: x", null), null);
 assert.equal(solProofLine("SOL NEEDED: x", { head_sha: HEAD }), "  Sol proof: found (Sol reviewed 282ae54fa945)");
 assert.match(solProofLine("SOL NEEDED: x", null), /^  Sol proof: NONE on this computer - NOT READY/);
+assert.match(solProofLine("SOL NEEDED: x", null, { headRefName: "release/next", baseRefName: "main" }), /not needed on the release head/);
+assert.match(solProofLine("SOL NEEDED: x", null, { headRefName: "hotfix/a", baseRefName: "main" }), /NOT READY/);
 // No readable proof folder finds nothing (a real proof is proven by running it on a PR).
 assert.equal(findSolProof({ view: { headRefOid: HEAD, baseRefOid: OLD, baseRefName: "staging" }, dirs: ["C:/no/such/dir"], gh: () => { throw new Error("no gh"); } }), null);
 

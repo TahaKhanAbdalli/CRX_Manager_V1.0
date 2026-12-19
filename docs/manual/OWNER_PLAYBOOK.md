@@ -38,6 +38,8 @@ never have to type it yourself.
 
 ## How to ask for things
 
+“Have Claude look at this” asks for an independent review. “Let Claude finish this” requests a transfer. “I'm starting a new chat” prepares a continuation. “Pick up where we left off” tells the next session to find and verify the matching job. These work in the other direction too. If several jobs fit, the agent asks which one. Until the recipient accepts, the sender reports the handoff as pending. “Are we done?” checks the result without changing it.
+
 You never need technical wording, file names, or a copy of the project rules — `AGENTS.md` and the start-of-session hooks give every agent that context. Describe the business outcome; the agent owns the technical process. Usually one sentence is enough:
 
 `AGENTS.md` holds the shared rules for both agents; `CLAUDE.md` imports it and adds Claude-specific routing. Detailed shipping and review procedures stay in the linked workflows so ordinary tasks load only the guidance they need. Codex uses the supported Claude handoff for a live migration apply; that handoff keeps every approval and proof requirement.

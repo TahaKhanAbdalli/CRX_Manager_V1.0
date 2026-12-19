@@ -10,9 +10,11 @@ import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase, assertRpcResult } from '../lib/db';
 import { fetchAllRows, pageWithList } from '../lib/pagedRead';
-import { parseSalesReportWithTotal, type SalesReportWithTotal } from '../lib/salesReportWithTotal';
+import { checkDetailRows, parseSalesReportWithTotal, salesCents, salesMarginPct, type SalesReportWithTotal } from '../lib/salesReportWithTotal';
+import { Sentry } from '../lib/sentry';
+import { formatExactCents } from '../lib/money';
 import { exportToCSV, fmtCSV, fmtDateCSV } from '../lib/csvExport';
-import { downloadReportPdf, fmtCurrency } from '../lib/reportPdf';
+import { downloadReportPdf, fmtCurrency, type ReportPdfColumn } from '../lib/reportPdf';
 import { computeSeason, seasonStartDate, seasonEndDate, getSeasonDates } from '../utils/season';
 import { formatLocalDate, parseLocalDate, todayInBusinessTz } from '../lib/dateUtils';
 import type { SalesDetailRow, SalesSummaryRow, FarmGroupMember } from '../types';
@@ -49,15 +51,12 @@ function getPresetDates(preset: string): { start: string; end: string } {
 }
 
 // ─── Formatters ──────────────────────────────────────────────
-const fmt = (n: number) =>
-  new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
 const fmtDec = (n: number) =>
   new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 }).format(n);
 const fmtQty = (n: number) =>
   new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(n);
 // Cost, profit and margin arrive NULL for non-admins; never show a missing value as $0.
-const fmtOpt = (n: number | null) => (n == null ? '—' : fmt(n));
-const dollarsToCents = (dollars: number | null) => Math.round((dollars || 0) * 100);
+const fmtOpt = (n: number | null) => (n == null ? '—' : fmtCurrency(n));
 const marginCell = (n: number | null) => (n == null
   ? <span className="text-secondary">—</span>
   : <span className={n < 10 ? 'text-red-600' : 'text-crx-green'}>{fmtDec(n)}%</span>);
@@ -212,9 +211,6 @@ export default function SalesReports() {
   }, [selectedCustomerIds]);
 
   // ── Fetch data ──
-  // Only the latest request may update the report (a role or filter change can leave an
-  // older request in flight that would otherwise land last).
-  const reportRequestId = useRef(0);
   const params = useMemo(() => {
     const p: Record<string, unknown> = {};
     if (startDate) p.p_start_date = startDate;
@@ -227,8 +223,7 @@ export default function SalesReports() {
     return p;
   }, [startDate, endDate, productId, effectiveCustomerIds, salesRepId, category, season]);
   const requestKey = JSON.stringify([tab, isAdmin, params]);
-  const fetchData = useCallback(async () => {
-    const requestId = ++reportRequestId.current;
+  const fetchData = useCallback(async (signal: AbortSignal) => {
     const forAdmin = isAdmin;
     setLoading(true);
 
@@ -262,22 +257,25 @@ export default function SalesReports() {
           .order('sales_rep_name')
           .order('invoice_number')
           .order('season')
-          .range(from, to)));
+          .range(from, to)
+          // Leaving or changing the report cancels the read, so no further pages are fetched.
+          .abortSignal(signal)));
         if (error) failure = error.message;
         else rows = assertRpcResult<SalesDetailRow[]>(data, 'get_sales_detail_report');
       } catch (e) {
         failure = e instanceof Error ? e.message : String(e);
       }
-      if (requestId !== reportRequestId.current) return;
-      if (!rows) {
+      if (signal.aborted) return;
+      const checked = rows ? checkDetailRows(rows, forAdmin) : null;
+      if (!rows || !checked || checked.problem) {
         setDetailData([]);
         setLoadFailed(true);
-        toast('error', `Failed to load: ${failure || 'the report was incomplete'}`);
+        toast('error', `Failed to load: ${failure || checked?.problem || 'the report was incomplete'}`);
         setLoading(false);
         return;
       }
       setDetailData(rows);
-      setDetailForAdmin(forAdmin);
+      setDetailForAdmin(checked.showCost);
     } else {
       const groupByMap: Record<Tab, string> = {
         by_product: 'product', by_customer: 'customer',
@@ -294,12 +292,12 @@ export default function SalesReports() {
         });
         if (error) failure = error.message;
         else report = parseSalesReportWithTotal(
-          assertRpcResult<unknown>(data, 'get_sales_report_with_total'), groupByMap[tab],
+          assertRpcResult<unknown>(data, 'get_sales_report_with_total'), groupByMap[tab], forAdmin,
         );
       } catch (e) {
         failure = e instanceof Error ? e.message : String(e);
       }
-      if (requestId !== reportRequestId.current) return;
+      if (signal.aborted) return;
       if (!report) {
         setSummaryData([]);
         setSummaryOrderTotal(0);
@@ -317,28 +315,32 @@ export default function SalesReports() {
     setLoading(false);
   }, [isAdmin, tab, params, requestKey, toast]);
 
-  useEffect(() => { fetchData(); }, [fetchData]);
+  useEffect(() => {
+    // Ignore late results and error messages after leaving or changing the report.
+    const request = new AbortController();
+    void fetchData(request.signal);
+    return () => request.abort();
+  }, [fetchData]);
 
   // ── Summary totals ──
   // Every row is whole-cent dollars: add them as integer cents, never as floating dollars (#3486).
   const totals = useMemo(() => {
     if (tab === 'detail') {
       return {
-        revenueCents: detailData.reduce((s, r) => s + dollarsToCents(r.total_price), 0),
-        profitCents: detailData.reduce((s, r) => s + dollarsToCents(r.profit), 0),
+        revenueCents: detailData.reduce((s, r) => s + salesCents(r.total_price)!, 0n),
+        profitCents: showCost ? detailData.reduce((s, r) => s + salesCents(r.profit)!, 0n) : null,
         quantity: detailData.reduce((s, r) => s + (r.quantity || 0), 0),
         orders: new Set(detailData.map(r => r.order_number)).size,
       };
     }
     return {
-      revenueCents: summaryData.reduce((s, r) => s + dollarsToCents(r.total_revenue), 0),
-      profitCents: summaryData.reduce((s, r) => s + dollarsToCents(r.total_profit), 0),
+      revenueCents: summaryData.reduce((s, r) => s + salesCents(r.total_revenue)!, 0n),
+      profitCents: showCost ? summaryData.reduce((s, r) => s + salesCents(r.total_profit)!, 0n) : null,
       quantity: summaryData.reduce((s, r) => s + (r.total_quantity || 0), 0),
       orders: summaryOrderTotal,
     };
-  }, [tab, detailData, summaryData, summaryOrderTotal]);
+  }, [tab, detailData, summaryData, summaryOrderTotal, showCost]);
 
-  const marginPct = totals.revenueCents > 0 ? (totals.profitCents / totals.revenueCents) * 100 : 0;
   // The shown report answers the current tab, filters and role (#3484).
   const reportCurrent = !loadFailed && !loading && loadedKey === requestKey;
 
@@ -425,14 +427,19 @@ export default function SalesReports() {
   };
 
   // ── PDF export ──
+  // One PDF at a time (#3818): the spinner disables the button, and the ref also stops a click that lands before that render.
+  const pdfInFlightRef = useRef(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
   const handlePDF = async () => {
+    if (pdfInFlightRef.current) return;
     const pdfTitle = customerView ? 'Purchase History' : 'Sales Report';
     const subtitle = customerView && selectedCustomerIds.length === 1
       ? getCustomerName(selectedCustomerIds[0])
       : undefined;
 
+    let columns: ReportPdfColumn[];
     if (tab === 'detail') {
-      const cols = [
+      columns = [
         { key: 'order_date', header: 'Date', format: (v: unknown) => v ? parseLocalDate(v as string).toLocaleDateString() : '' },
         { key: 'customer_name', header: 'Customer' },
         { key: 'product_name', header: 'Product' },
@@ -445,16 +452,8 @@ export default function SalesReports() {
           { key: 'margin_pct', header: 'Margin', align: 'right' as const, format: (v: unknown) => `${Number(v || 0).toFixed(1)}%` },
         ] : []),
       ];
-      await downloadReportPdf({
-        title: pdfTitle,
-        subtitle,
-        dateRange: startDate ? { start: startDate, end: endDate } : undefined,
-        columns: cols,
-        data: detailData as unknown as Record<string, unknown>[],
-        footerNote: `${detailData.length} line items  •  ${fmt(totals.revenueCents / 100)} total`,
-      });
     } else {
-      const cols = [
+      columns = [
         { key: 'group_key', header: tab === 'by_product' ? 'Product' : tab === 'by_customer' ? 'Customer' : tab === 'by_month' ? 'Month' : 'Sales Rep' },
         { key: 'total_quantity', header: 'Units', align: 'right' as const, format: (v: unknown) => fmtQty(Number(v) || 0) },
         { key: 'total_revenue', header: 'Revenue', align: 'right' as const, format: (v: unknown) => fmtCurrency(Number(v) || 0) },
@@ -464,14 +463,26 @@ export default function SalesReports() {
         ] : []),
         { key: 'order_count', header: 'Orders', align: 'right' as const },
       ];
+    }
+    const data = tab === 'detail' ? detailData : summaryData;
+    pdfInFlightRef.current = true;
+    setPdfBusy(true);
+    try {
       await downloadReportPdf({
         title: pdfTitle,
         subtitle,
-        dateRange: startDate ? { start: startDate, end: endDate } : undefined,
-        columns: cols,
-        data: summaryData as unknown as Record<string, unknown>[],
-        footerNote: `${summaryData.length} groups  •  ${fmt(totals.revenueCents / 100)} total`,
+        dateRange: startDate || endDate ? { start: startDate, end: endDate } : undefined,
+        columns,
+        data: data as unknown as Record<string, unknown>[],
+        footerNote: `${data.length} ${tab === 'detail' ? 'line items' : 'groups'}  •  ${formatExactCents(totals.revenueCents)} total`,
       });
+    } catch (e) {
+      Sentry.captureException(e);
+      toast('error', 'Could not create or download the PDF. Try again; if it keeps failing, export CSV instead.');
+      return;
+    } finally {
+      pdfInFlightRef.current = false;
+      setPdfBusy(false);
     }
     toast('success', 'PDF downloaded');
   };
@@ -498,7 +509,7 @@ export default function SalesReports() {
     { key: 'quantity', header: 'Qty', sortable: true, className: 'text-right', render: (r) => fmtQty(r.quantity) },
     { key: 'unit', header: 'Unit' },
     { key: 'unit_price', header: 'Unit Price', sortable: true, className: 'text-right', render: (r) => fmtCurrency(r.unit_price) },
-    { key: 'total_price', header: 'Total', sortable: true, className: 'text-right font-medium', render: (r) => fmt(r.total_price) },
+    { key: 'total_price', header: 'Total', sortable: true, className: 'text-right font-medium', render: (r) => fmtCurrency(r.total_price) },
     ...(showCost ? [
       { key: 'cost', header: 'Cost', sortable: true, className: 'text-right', render: (r: SalesDetailRow) => fmtOpt(r.cost) },
       { key: 'profit', header: 'Profit', sortable: true, className: 'text-right', render: (r: SalesDetailRow) => fmtOpt(r.profit) },
@@ -516,7 +527,7 @@ export default function SalesReports() {
     return [
       { key: 'group_key', header: groupHeader, sortable: true },
       { key: 'total_quantity', header: 'Units Sold', sortable: true, className: 'text-right', render: (r) => fmtQty(r.total_quantity) },
-      { key: 'total_revenue', header: 'Revenue', sortable: true, className: 'text-right font-medium', render: (r) => fmt(r.total_revenue) },
+      { key: 'total_revenue', header: 'Revenue', sortable: true, className: 'text-right font-medium', render: (r) => fmtCurrency(r.total_revenue) },
       ...(showCost ? [
         { key: 'total_cost', header: 'Cost', sortable: true, className: 'text-right', render: (r: SalesSummaryRow) => fmtOpt(r.total_cost) },
         { key: 'total_profit', header: 'Profit', sortable: true, className: 'text-right', render: (r: SalesSummaryRow) => fmtOpt(r.total_profit) },
@@ -544,7 +555,7 @@ export default function SalesReports() {
           Customer View
         </button>
         <Button variant="secondary" size="sm" icon={<Download className="w-4 h-4" />} showChevron={false} onClick={handleCSV} disabled={!reportCurrent}>CSV</Button>
-        <Button variant="secondary" size="sm" icon={<FileText className="w-4 h-4" />} showChevron={false} onClick={handlePDF} disabled={!reportCurrent}>PDF</Button>
+        <Button variant="secondary" size="sm" icon={<FileText className="w-4 h-4" />} showChevron={false} onClick={handlePDF} disabled={!reportCurrent} loading={pdfBusy}>PDF</Button>
       </SplitHeading>
 
       {/* ── Customer View banner ── */}
@@ -711,13 +722,13 @@ export default function SalesReports() {
       {!loadFailed && <div aria-busy={!reportCurrent} className={`grid gap-4 ${showCost ? 'grid-cols-4' : 'grid-cols-3'}`}>
         <Card>
           <p className="text-xs font-medium text-secondary mb-1">Total Revenue</p>
-          <p className="text-2xl font-bold text-nav-dark">{reportCurrent ? fmt(totals.revenueCents / 100) : '—'}</p>
+          <p className="text-2xl font-bold text-nav-dark">{reportCurrent ? formatExactCents(totals.revenueCents) : '—'}</p>
         </Card>
-        {showCost && (
+        {totals.profitCents !== null && (
           <Card>
             <p className="text-xs font-medium text-secondary mb-1">Total Profit</p>
-            <p className="text-2xl font-bold text-nav-dark">{reportCurrent ? fmt(totals.profitCents / 100) : '—'}</p>
-            {reportCurrent && <p className="text-xs text-secondary mt-0.5">{fmtDec(marginPct)}% margin</p>}
+            <p className="text-2xl font-bold text-nav-dark">{reportCurrent ? formatExactCents(totals.profitCents) : '—'}</p>
+            {reportCurrent && <p className="text-xs text-secondary mt-0.5">{fmtDec(salesMarginPct(totals.profitCents, totals.revenueCents))}% margin</p>}
           </Card>
         )}
         <Card>

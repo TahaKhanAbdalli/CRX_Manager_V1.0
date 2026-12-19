@@ -26,7 +26,7 @@ async function signIn(page: Page, user: string, password: string) {
 }
 
 /** A batch job with two tanks (the second carries 100 gal from the first), two look-alike passes and a note-only pass. */
-function makeBatchJob(actor: string, tag: string) {
+function makeBatchJob(actor: string, tag: string, threePasses = false) {
   const id = { customer: randomUUID(), field: randomUUID(), creekA: randomUUID(), creekB: randomUUID(), product: randomUUID(),
     rig: randomUUID(), job: randomUUID(), line: randomUUID(), tank0: randomUUID(), tank1: randomUUID(), crew: randomUUID(), member: randomUUID() };
   localSql(`BEGIN; SET LOCAL session_replication_role = replica;
@@ -60,7 +60,8 @@ function makeBatchJob(actor: string, tag: string) {
   const rev = localSql(`SELECT current_revision_id FROM public.field_loads WHERE id='${id.tank1}';`);
   const pass = (key: string, extra: Record<string, unknown>, acres = 20) => {
     const body = JSON.stringify({ applicator_id: actor, vehicle_id: id.rig, carrier_rate_gpa: 6.5,
-      start_at: '2026-12-08T15:00:00.000Z', end_at: '2026-12-08T16:00:00.000Z',
+      start_at: threePasses ? '2026-12-14T01:00:00Z' : '2026-12-08T15:00:00.000Z',
+      end_at: threePasses ? '2026-12-14T02:00:00Z' : '2026-12-08T16:00:00.000Z',
       segments: [{ load_id: id.tank1, sprayed_revision_id: rev, observed_revision_id: rev, applied_acres: acres }], ...extra });
     asUser(actor, `SELECT public.save_field_work_pass('${id.job}'::uuid,'${body}'::jsonb,NULL,NULL,NULL,'${key}-${id.job}') \\g /dev/null`);
   };
@@ -68,6 +69,7 @@ function makeBatchJob(actor: string, tag: string) {
   pass('a', { field_id: id.field, crew_member_ids: [id.member],
     start_weather: { time: '09:00', temp_f: '70', wind_direction: 'NW', wind_mph: '5', humidity_pct: '40', source: 'manual' } });
   pass('b', { field_id: id.field, notes: 'Typed from the paper sheet' });
+  if (threePasses) pass('matching', { field_id: id.field, notes: 'Typed from the paper sheet' });
   pass('c', { field_id: null, extra_field_note: 'Corner by the creek', segments: [] });
   setRole(actor, 'admin');
   return { ...id, jobNumber: `FU-${tag}` };
@@ -89,6 +91,126 @@ function makeOfficeJob(actor: string, customer: string, tag: string, status: 'sc
     COMMIT;`);
   return { ...id, jobNumber: `OF-${tag}` };
 }
+
+test('field review compares three passes, holds unknown mix and preserves End unsprayed (#3728)', async ({ page }) => {
+  test.setTimeout(240_000);
+  const actor = localSql(`SELECT id FROM public.profiles WHERE email = '${login}' AND role = 'admin';`);
+  const original = localSql("SELECT setting_value FROM public.app_settings WHERE setting_key='field_batch_stock_enabled';");
+  const tag = randomUUID().slice(0, 6);
+  try {
+    const batch = makeBatchJob(actor, tag, true);
+    await signIn(page, email, process.env.LOCAL_TEST_PASSWORD!);
+    await page.goto(`/jobs/${batch.job}`);
+    const panel = page.getByRole('region', { name: 'Field work review' });
+    await expect(panel.getByText('Possible duplicate')).toHaveCount(3);
+    await expect(panel.getByRole('button', { name: /^Keep pass Followup Field/ })).toHaveCount(3);
+    await expect(panel.getByText(/Matches pass \d/)).toHaveCount(2);
+    await panel.screenshot({ path: test.info().outputPath('three-passes.png') });
+
+    // Only the source tank is missing from the office read.
+    await page.route('**/rest/v1/field_loads?*', async (route) => {
+      const response = await route.fetch();
+      const rows = await response.json();
+      await route.fulfill({ response, json: rows.filter((row: { id: string }) => row.id !== batch.tank0) });
+    });
+    await page.reload();
+    await expect(panel.getByText(/its products could not be read/)).toHaveCount(3);
+    await expect(panel.getByRole('button', { name: /^(Keep|Remove) pass Followup Field/ })).toHaveCount(0);
+    await page.unroute('**/rest/v1/field_loads?*');
+
+    const unsprayed = randomUUID();
+    localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+      INSERT INTO public.jobs(id,job_number,customer_id,job_date,status,created_by,season,stock_path,total_acres)
+        VALUES ('${unsprayed}','EMPTY-${tag}','${batch.customer}',current_date,'in_progress','${actor}',2026,'batch',40);
+      INSERT INTO public.field_load_jobs(load_id,job_id) VALUES ('${batch.tank1}','${unsprayed}');
+      INSERT INTO public.field_load_inputs(load_id,revision_id,product_id,product_name,input_amount,input_unit,stock_amount,stock_unit)
+        SELECT id,current_revision_id,'${batch.product}','Extra line ' || n,1,'gal',1,'Gal'
+        FROM public.field_loads CROSS JOIN generate_series(1,1000) n WHERE id='${batch.tank0}';
+      COMMIT;`);
+    await page.reload();
+    // UUID order is random, so any individual input can be on the first page.
+    await expect.poll(async () => (await panel.innerText()).match(/Extra line \d+ /g)?.length).toBe(3000);
+    await page.goto(`/jobs/${unsprayed}`);
+    await expect(panel.getByRole('button', { name: 'End unsprayed' })).toBeEnabled();
+    await panel.screenshot({ path: test.info().outputPath('unsprayed.png') });
+    await panel.getByRole('button', { name: 'End unsprayed' }).click();
+    await page.locator('#reason-modal-textarea').fill('Rain stopped work before spraying');
+    await page.getByRole('dialog').getByRole('button', { name: 'End unsprayed' }).click();
+    await expect.poll(() => localSql(`SELECT status FROM public.jobs WHERE id='${unsprayed}' AND field_ended_unsprayed_at IS NOT NULL;`)).toBe('completed');
+    expect(localSql(`SELECT count(*) FROM public.application_records WHERE source_id='${unsprayed}';`)).toBe('0');
+    await checkLogbookDate(page, batch.job);
+  } finally {
+    setRole(actor, 'admin');
+    localSql(`UPDATE public.app_settings SET setting_value='${original.replaceAll("'", "''")}' WHERE setting_key='field_batch_stock_enabled';`);
+  }
+});
+
+async function checkLogbookDate(page: Page, job: string) {
+  // Use the date save_field_work_pass stored for the after-midnight UTC start, even if the database day differs.
+  const saved = localSql(`SELECT DISTINCT spray_date FROM public.job_applied_records WHERE job_id='${job}';`);
+  expect(saved).toBe('2026-12-13');
+  const customer = randomUUID();
+  const field = randomUUID();
+  const tag = customer.slice(0, 8);
+  const date = localSql(`BEGIN; SET LOCAL session_replication_role = replica;
+    INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${customer}','Logbook Farm ${tag}',true,1);
+    INSERT INTO public.fields(id,customer_id,field_name,total_acres,is_active,state)
+      VALUES ('${field}','${customer}','Logbook Field ${tag}',40,true,'IA');
+    INSERT INTO public.application_records(record_number,source_type,source_id,customer_id,field_id,application_date,total_volume,total_volume_unit)
+      VALUES ('LB-${tag}','job',gen_random_uuid(),'${customer}','${field}',
+        '${saved}',0,'gal'),
+        ('NEXT-${tag}','job',gen_random_uuid(),'${customer}','${field}','2026-12-14',99,'gal');
+    COMMIT;
+    SELECT application_date FROM public.application_records WHERE record_number='LB-${tag}';`);
+  expect(date).toBe(saved);
+  await page.goto('/reports');
+  await page.getByRole('button', { name: 'Application Logbook' }).click();
+  await page.getByLabel('Select customer').selectOption(customer);
+  await page.getByLabel('Report start date').fill(date);
+  const rows = page.getByRole('row').filter({ hasText: `Logbook Field ${tag}` });
+  await page.getByLabel('Report end date').fill('2026-12-14');
+  await expect(rows).toHaveCount(2);
+  await page.getByLabel('Report end date').fill(date);
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('0 gal');
+}
+
+test('typing the next crew member while the first saves keeps both names (#3729)', async ({ page }) => {
+  const tag = randomUUID().slice(0, 8);
+  const first = `Ann ${tag}`;
+  const next = `Bea ${tag}`;
+  localSql(`INSERT INTO public.ground_crews(name,created_by) SELECT 'Team ${tag}',id FROM public.profiles WHERE email='${login}';`);
+  await signIn(page, email, process.env.LOCAL_TEST_PASSWORD!);
+  await page.goto('/jobs');
+  const openCrew = async () => {
+    await page.getByRole('button', { name: 'Crews', exact: true }).click();
+    await page.getByLabel(`Crew name for Team ${tag}`).locator('..').getByRole('button', { name: 'Members' }).click();
+  };
+  await openCrew();
+  const input = page.getByLabel('New member name');
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await expect(page.getByText('No members yet.')).toBeVisible();
+  await page.route('**/rest/v1/ground_crew_members?*', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  await input.fill(first);
+  await input.press('Enter');
+  await input.fill(next);
+  release();
+  await expect(page.getByText(first, { exact: true })).toBeVisible();
+  await expect(input).toHaveValue(next);
+  await input.press('Enter');
+  await expect(page.getByText(next, { exact: true })).toBeVisible();
+  await expect(input).toHaveValue('');
+  await page.reload();
+  await openCrew();
+  for (const name of [first, next]) await expect(page.getByText(name, { exact: true })).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath('crew-reloaded.png') });
+});
 
 test('office review and Complete Job follow-ups', async ({ page }) => {
   test.setTimeout(240_000);

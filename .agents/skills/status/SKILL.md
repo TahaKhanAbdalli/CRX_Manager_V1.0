@@ -1,6 +1,6 @@
 ---
 name: status
-description: "Use when the user asks for the CRX Status workflow; loads the canonical command from .claude/commands/status.md."
+description: "Use \"does it build?\" or \"what changed here?\" for a read-only summary of this one checkout. For progress across all work use fleet. Loads the canonical CRX command .claude/commands/status.md."
 ---
 
 # Status

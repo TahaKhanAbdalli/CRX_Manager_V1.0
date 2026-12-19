@@ -1,11 +1,11 @@
 ---
 name: deploy-edge-function
-description: Deploy a Supabase Edge Function to live via the Supabase MCP with pre-flight checks, version verification, and a post-deploy smoke test. Use when the user wants to deploy or update one of the Edge Functions in supabase/functions/ (currently create-user, customer-document-files, epa-lookup, process-blend-ticket, process-document, reset-user-password, send-email, setup-blend-tickets-storage — the directory listing is authoritative). Catches the B8 class of bug — guard added to the wrong function, frontend caller routes elsewhere.
+description: Check a requested CRX Edge Function deployment and verify the caller. Codex hands deployment to Claude. Any live deploy requires Mason’s explicit current approval of the exact function.
 ---
 
 # Deploy Edge Function
 
-Wraps the Supabase MCP `deploy_edge_function` workflow with the safety checks Mason wants before every live deploy.
+Codex may inspect and prepare a handoff only. Claude performs the following deployment procedure after the applicable checks and exact current approval. A handoff does not convey approval.
 
 **Tool names:** the Supabase connector's tools are prefixed with a per-install UUID
 (`mcp__<uuid>__deploy_edge_function`). That UUID is not stable across machines or reinstalls, so

@@ -1,3 +1,5 @@
+Use "start the overnight bug hunt" for an authorized Claude-led CRX find and fix cycle with independent Codex verification.
+
 Run ONE cycle of the **CRX Overnight Bug Hunt** — a self-sustaining, Codex-gated, find→fix→re-review loop that hunts the billing engine first, then the whole app, and safely lands fixes on a throwaway branch while Mason sleeps. **Never touches production.**
 
 Mason does not type this command name. Treat plain-English requests like these as a request to run / continue this loop:
@@ -71,7 +73,7 @@ the default since 2026-09-20; record the agent and effort that produced the verd
 invoke Codex through the `node scripts/overnight-codex-gate.mjs` wrapper** — it rides the
 `Bash(node scripts/:*)` permission allow-list, so an UNATTENDED run never pauses for approval (a raw
 `codex exec` is NOT allow-listed and would stall the loop). The wrapper resolves the binary
-version-proof, isolates user configuration, runs an ephemeral `codex exec --sandbox read-only` with
+with the same trusted finder as the review scripts, isolates user configuration, runs an ephemeral `codex exec --sandbox read-only` with
 the tier pinned explicitly, and closes stdin. Pass `--sol --reason "<why>"` to escalate one pass to `gpt-6.2-sol` at
 high effort when Luna is plainly out of its depth. The wrapper **refuses `--sol` without `--reason`**
 and logs that reason to the trace file, so escalated spend in an unattended run is never silent;

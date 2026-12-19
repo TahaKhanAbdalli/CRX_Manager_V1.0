@@ -1,0 +1,3 @@
+**LOCAL CANDIDATE — NOT APPLIED.** `20270428230900_quote_per_acre_finite_rate.sql` (SQL sha256: `685b6486628175cfe3a81520a13177196342290b5740f342826a422412a1e1a4`). Replaces only `_quote_item_per_acre_from_rate_20270428()` after #3943. Hand-entered quantities require a finite positive rate for both per-acre figures. Existing rows, purchased quantities, line totals, access and `save_quote` are unchanged.
+
+Proof chain in `scripts/smoke/smoke-quote-per-acre-finite-rate.sql`. To reverse, check the installed body against the postflight hash and restore only the function definition from `20270428170000_quote_per_acre_from_rate.sql` in one transaction.

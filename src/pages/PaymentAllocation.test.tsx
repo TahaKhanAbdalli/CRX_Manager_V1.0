@@ -2,7 +2,7 @@
  * PaymentAllocation.test.tsx — Tests for the unified payment entry page
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 // One router package for the page and the test, as useUnsavedChanges' useBlocker comes from
 // 'react-router' (the same setup as QuoteBuilder.saveNavigation.test.tsx).
 import { createMemoryRouter, RouterProvider } from 'react-router';
@@ -130,23 +130,32 @@ describe('PaymentAllocation page', () => {
 
 describe('PaymentAllocation duplicate and retry warnings', () => {
   const customer = { id: 'cust-1', farm_name: 'Big Farm', account_number: null, prepay_balance_cents: 0 };
-  const existing = { id: 'p1', reference_number: '1234', check_number: null, payment_date: '2026-10-05' };
+  // What the database sends when this customer already has the check: a refusal whose DETAIL names the earlier receipts.
+  const match = { kind: 'payment', payment_date: '2026-10-05', total_cents: 50000, matched_number: '1234', shown_number: '1234', shown_differs: false };
+  const duplicateRefusal = (details: string = JSON.stringify({ kind: 'payment', payment_date: '2026-10-05', match_count: 1, matches: [match], match_token: 'tok-1' })) => ({
+    data: null,
+    error: { code: 'P0001', message: 'DUPLICATE_CHECK_RECEIPT: this customer already has a receipt with the same check number and amount', details },
+  });
+  const saved = { data: { total_allocated_cents: 0, prepay_created_cents: 50000, invoices_paid: 0 }, error: null };
+  // Refuses the first send; a send carrying the token saves.
+  function refuseUntilToken(refusal = duplicateRefusal()) {
+    mockRpc.mockImplementation((_name: string, args: Record<string, unknown>) => Promise.resolve(args.p_confirm_duplicate_token ? saved : refusal));
+  }
   const rpcCalls = () => mockRpc.mock.calls.filter(([name]) => name === 'allocate_payment');
 
-  function tables(allocationSets: { data: unknown; error: unknown }) {
+  function tables() {
     mockFrom.mockImplementation((table: string) => buildChain(
-      table === 'allocation_sets' ? allocationSets
-        : table === 'customers' ? { data: [customer], error: null }
-          : { data: [], error: null, count: 0 } as { data: unknown; error: unknown },
+      table === 'customers' ? { data: [customer], error: null } : { data: [], error: null, count: 0 } as { data: unknown; error: unknown },
     ));
   }
 
-  async function fillPayment(reference: string) {
+  async function fillPayment(reference: string, method = 'check') {
     renderPayments();
     fireEvent.change(screen.getByPlaceholderText('Search by name or account #...'), { target: { value: 'Big' } });
     fireEvent.click(await screen.findByRole('option', { name: /Big Farm/ }));
     fireEvent.change(await screen.findByPlaceholderText('0.00'), { target: { value: '500.00' } });
-    fireEvent.change(screen.getByLabelText('Check #'), { target: { value: reference } });
+    if (method !== 'check') fireEvent.change(screen.getByLabelText('Method'), { target: { value: method } });
+    fireEvent.change(screen.getByLabelText(method === 'check' ? 'Check #' : 'Reference #'), { target: { value: reference } });
     await screen.findByText('No open invoices for this customer');
     fireEvent.click(await screen.findByRole('button', { name: /Apply Payment/ }));
   }
@@ -156,102 +165,206 @@ describe('PaymentAllocation duplicate and retry warnings', () => {
     mockRpc.mockImplementation(() => Promise.resolve({ data: { total_allocated_cents: 0, prepay_created_cents: 50000, invoices_paid: 0 }, error: null }));
   });
 
-  it('saves nothing on a matching payment until the user chooses Record Anyway', async () => {
-    tables({ data: [existing], error: null });
+  it('confirms an ACH using the payment day bound by the database, separate from the earlier receipt', async () => {
+    tables();
+    refuseUntilToken(duplicateRefusal(JSON.stringify({
+      matches: [match], match_count: 1, match_token: 'ach-token', payment_date: '2026-10-05', effective_payment_date: '2026-10-06',
+    })));
+    await fillPayment('1234', 'ach');
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+
+    await screen.findByText('Possible Duplicate Payment');
+    expect(screen.getByText(/You entered reference number 1234/)).toHaveTextContent(/different payment/);
+    expect(rpcCalls()[0][1].p_payment_date).toBeUndefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Record Anyway' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm Record Anyway' }));
+    await waitFor(() => expect(rpcCalls()).toHaveLength(2));
+    expect(rpcCalls()[1][1]).toEqual({
+      ...rpcCalls()[0][1], p_payment_method: 'ach', p_reference_number: '1234',
+      p_confirm_duplicate_token: 'ach-token', p_payment_date: '2026-10-06',
+    });
+  });
+
+  it('the database refuses a matching check; Record Anyway resends the same key with the token and the first attempt day (P20)', async () => {
+    tables();
+    refuseUntilToken();
+    // A check with no open invoices goes 100% to prepay: that warning comes first, then the database's.
     await fillPayment('#1234');
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
 
     expect(await screen.findByText('Possible Duplicate Payment')).toBeInTheDocument();
-    expect(screen.getByText(/already has a \$500\.00 payment with reference 1234/)).toBeInTheDocument();
-    expect(rpcCalls()).toHaveLength(0);
+    expect(screen.getByText(/already has a receipt with this check number and amount/)).toBeInTheDocument();
+    expect(screen.getByText(/You entered check number #1234\./)).toBeInTheDocument();
+    expect(screen.getByText(/1\. A \$500\.00 payment dated 10\/5\/2026\./)).toBeInTheDocument();
+    expect(rpcCalls()).toHaveLength(1);
+    expect(rpcCalls()[0][1].p_confirm_duplicate_token).toBeUndefined();
+    expect(rpcCalls()[0][1].p_payment_date).toBeUndefined();
+    expect(mockToast).not.toHaveBeenCalled();
 
-    // One warning also says where the money goes, so a double tap cannot land on a second modal.
-    expect(screen.getByText(/\$500\.00 will be added as prepay credit/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Record Anyway/ }));
-    await waitFor(() => expect(rpcCalls()).toHaveLength(1));
-    expect(screen.queryByText('Full Prepay Credit')).not.toBeInTheDocument();
-    // A check's number is saved as its check number; the duplicate check matched it against reference 1234.
-    expect(rpcCalls()[0][1]).toMatchObject({ p_customer_id: 'cust-1', p_total_cents: 50000, p_check_number: '#1234', p_payment_method: 'check' });
-    expect(rpcCalls()[0][1].p_reference_number).toBeUndefined();
-    // A farm with no open invoices still sends its (empty) list, so an invoice posted meanwhile refuses the save.
-    expect(rpcCalls()[0][1].p_expected_open_invoices).toEqual([]);
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
+    await waitFor(() => expect(rpcCalls()).toHaveLength(2));
+    expect(rpcCalls()[1][1]).toMatchObject({ p_customer_id: 'cust-1', p_total_cents: 50000, p_check_number: '#1234', p_payment_method: 'check', p_confirm_duplicate_token: 'tok-1' });
+    expect(rpcCalls()[1][1].p_idempotency_key).toBe(rpcCalls()[0][1].p_idempotency_key);
+    expect(rpcCalls()[1][1].p_payment_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(rpcCalls()[1][1].p_expected_open_invoices).toEqual([]);
+    expect(rpcCalls()[1][1].p_reference_number).toBeUndefined();
   });
 
-  describe('while the duplicate check is running', () => {
-    let finishCheck: (result: { data: unknown; error: unknown }) => void;
-    let held: Promise<{ data: unknown; error: unknown }>;
-
-    beforeEach(() => {
-      held = new Promise((resolve) => { finishCheck = resolve; });
-      mockFrom.mockImplementation((table: string) => {
-        const chain = buildChain(table === 'customers' ? { data: [customer], error: null } : { data: [], error: null });
-        if (table === 'allocation_sets') chain.then = held.then.bind(held);
-        return chain;
-      });
-    });
-
-    it('locks the form, so the warning and the save use what was checked', async () => {
-      await fillPayment('1234');
-      await waitFor(() => expect(screen.getByPlaceholderText('0.00')).toBeDisabled());
-      expect(screen.getByLabelText('Check #')).toBeDisabled();
-      expect(screen.getByPlaceholderText('Search by name or account #...')).toBeDisabled();
-      // The shared customer box hides its clear button while it is locked.
-      expect(screen.queryByRole('button', { name: 'Clear customer' })).not.toBeInTheDocument();
-
-      await act(async () => { finishCheck({ data: [existing], error: null }); await held; });
-      expect(await screen.findByText(/already has a \$500\.00 payment/)).toBeInTheDocument();
-      fireEvent.change(screen.getByPlaceholderText('0.00'), { target: { value: '12.345' } });
-      fireEvent.click(screen.getByRole('button', { name: /Record Anyway/ }));
-      await waitFor(() => expect(rpcCalls()).toHaveLength(1));
-      expect(rpcCalls()[0][1]).toMatchObject({ p_total_cents: 50000, p_check_number: '1234' });
-    });
-
-    it('leaving the page drops the save', async () => {
-      await fillPayment('1234');
-      await waitFor(() => expect(screen.getByPlaceholderText('0.00')).toBeDisabled());
-      cleanup();
-      await act(async () => { finishCheck({ data: [], error: null }); await held; });
-      expect(rpcCalls()).toHaveLength(0);
-      expect(screen.queryByText('Full Prepay Credit')).not.toBeInTheDocument();
-    });
-  });
-
-  it('Cancel leaves the payment unsaved', async () => {
-    tables({ data: [existing], error: null });
+  it('a duplicate refusal names a different number Payment History shows, and shows no more than the matches sent', async () => {
+    tables();
+    const matches = [{ ...match, shown_number: 'A-1234', shown_differs: true }];
+    refuseUntilToken(duplicateRefusal(JSON.stringify({ kind: 'payment', payment_date: '2026-10-05', match_count: 7, matches, match_token: 'tok-1' })));
     await fillPayment('1234');
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    expect(await screen.findByText(/Payment History shows its number as A-1234\./)).toBeInTheDocument();
+    expect(screen.getByText(/And 6 more\./)).toBeInTheDocument();
+  });
+
+  it('a second refusal after Record Anyway (the match changed) shows the warning again; the next Record Anyway keeps the key and the first day', async () => {
+    tables();
+    mockRpc.mockImplementation((_name: string, args: Record<string, unknown>) => Promise.resolve(
+      args.p_confirm_duplicate_token === 'tok-2' ? saved
+        : duplicateRefusal(JSON.stringify({ kind: 'payment', payment_date: '2026-10-05', match_count: 1, matches: [match], match_token: args.p_confirm_duplicate_token ? 'tok-2' : 'tok-1' }))));
+    await fillPayment('#1234');
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Record Anyway/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
+    await waitFor(() => expect(rpcCalls()).toHaveLength(2));
+    expect(rpcCalls()[1][1].p_confirm_duplicate_token).toBe('tok-1');
+    // The warning is back for the new token, enabled again.
+    await waitFor(() => expect(screen.getByRole('button', { name: /Record Anyway/ })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: /Record Anyway/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
+    await waitFor(() => expect(rpcCalls()).toHaveLength(3));
+    expect(rpcCalls()[2][1].p_confirm_duplicate_token).toBe('tok-2');
+    expect(rpcCalls()[2][1].p_idempotency_key).toBe(rpcCalls()[0][1].p_idempotency_key);
+    expect(rpcCalls()[2][1].p_payment_date).toBe(rpcCalls()[1][1].p_payment_date);
+    await waitFor(() => expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument());
+  });
+
+  it('a retry after Record Anyway lost its reply resends the same key and day, so the database can return the saved receipt', async () => {
+    tables();
+    let sends = 0;
+    mockRpc.mockImplementation((name: string) => {
+      if (name !== 'allocate_payment') return Promise.resolve({ data: [], error: null });
+      sends += 1;
+      if (sends === 1) return Promise.resolve(duplicateRefusal());
+      if (sends === 2) return Promise.resolve({ data: null, error: { message: 'Failed to fetch' } });
+      return Promise.resolve(saved);
+    });
+    await fillPayment('#1234');
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Record Anyway/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
+    await waitFor(() => expect(rpcCalls()).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument());
+
+    fireEvent.click(await screen.findByRole('button', { name: /Apply Payment/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    await waitFor(() => expect(rpcCalls()).toHaveLength(3));
+    expect(rpcCalls()[2][1].p_idempotency_key).toBe(rpcCalls()[0][1].p_idempotency_key);
+    expect(rpcCalls()[2][1].p_payment_date).toBe(rpcCalls()[1][1].p_payment_date);
+    expect(rpcCalls()[2][1].p_payment_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it('one tap on Record Anyway (a double tap on Continue landing on it) records nothing; only a second, separate tap sends it', async () => {
+    tables();
+    refuseUntilToken();
+    await fillPayment('#1234');
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Record Anyway$/ }));
+    expect(await screen.findByRole('button', { name: /^Confirm Record Anyway$/ })).toBeInTheDocument();
+    expect(rpcCalls()).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: /^Confirm Record Anyway$/ }));
+    await waitFor(() => expect(rpcCalls()).toHaveLength(2));
+    expect(rpcCalls()[1][1].p_confirm_duplicate_token).toBe('tok-1');
+  });
+
+  it('a Record Anyway the database refused outright (nothing saved) no longer fixes the day of the next try', async () => {
+    tables();
+    let sends = 0;
+    mockRpc.mockImplementation((name: string) => {
+      if (name !== 'allocate_payment') return Promise.resolve({ data: [], error: null });
+      sends += 1;
+      if (sends === 1) return Promise.resolve(duplicateRefusal());
+      if (sends === 2) return Promise.resolve({ data: null, error: { code: 'P0001', message: "STALE_INVOICE_LIST: this customer's open invoices changed after the payment was allocated; nothing was saved" } });
+      return Promise.resolve(saved);
+    });
+    await fillPayment('#1234');
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Record Anyway/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
+    await waitFor(() => expect(rpcCalls()).toHaveLength(2));
+    expect(rpcCalls()[1][1].p_payment_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    await waitFor(() => expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument());
+
+    fireEvent.click(await screen.findByRole('button', { name: /Apply Payment/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    await waitFor(() => expect(rpcCalls()).toHaveLength(3));
+    expect(rpcCalls()[2][1].p_payment_date).toBeUndefined();
+  });
+
+  it('Record Anyway keeps the day the first attempt was made on when the clock passes midnight in between', async () => {
+    tables();
+    refuseUntilToken();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-10-06T04:30:00Z')); // 11:30 pm on Oct 5 in Chicago
+      await fillPayment('#1234');
+      fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+      await screen.findByText('Possible Duplicate Payment');
+      vi.setSystemTime(new Date('2026-10-06T06:00:00Z')); // after midnight
+      fireEvent.click(screen.getByRole('button', { name: /Record Anyway/ }));
+      fireEvent.click(await screen.findByRole('button', { name: /Confirm Record Anyway/ }));
+      await waitFor(() => expect(rpcCalls()).toHaveLength(2));
+      expect(rpcCalls()[1][1].p_payment_date).toBe('2026-10-05');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('Cancel on the duplicate warning leaves the payment unsaved and the key unused', async () => {
+    tables();
+    refuseUntilToken();
+    await fillPayment('1234');
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
     await screen.findByText('Possible Duplicate Payment');
     fireEvent.click(screen.getByRole('button', { name: /^Cancel/ }));
     await waitFor(() => expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument());
-    expect(screen.queryByText('Full Prepay Credit')).not.toBeInTheDocument();
-    expect(rpcCalls()).toHaveLength(0);
+    expect(rpcCalls()).toHaveLength(1);
   });
 
-  it('no match goes straight to the usual flow', async () => {
-    tables({ data: [{ ...existing, reference_number: '999' }], error: null });
+  it('no earlier receipt goes straight through the usual flow', async () => {
+    tables();
     await fillPayment('1234');
     fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
     await waitFor(() => expect(rpcCalls()).toHaveLength(1));
     expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument();
   });
 
-  it('a failed duplicate check saves nothing', async () => {
-    tables({ data: null, error: { message: 'read failed' } });
+  it('a refusal with a missing or malformed detail shows a plain message and no Record Anyway (P32)', async () => {
+    tables();
+    refuseUntilToken(duplicateRefusal('{"matches": []}'));
     await fillPayment('1234');
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('This attempt was not saved')));
-    expect(screen.queryByText('Full Prepay Credit')).not.toBeInTheDocument();
-    expect(rpcCalls()).toHaveLength(0);
+    fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('already has a receipt with this check number and amount')));
+    expect(screen.queryByText('Possible Duplicate Payment')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Record Anyway/ })).not.toBeInTheDocument();
+    expect(rpcCalls()).toHaveLength(1);
   });
 
   it('a refused edited retry stays on screen and points the user at Payment History', async () => {
-    tables({ data: [], error: null });
+    tables();
     mockRpc.mockImplementation(() => Promise.resolve({ data: null, error: { message: 'IDEMPOTENCY_ARGUMENT_MISMATCH: key k was already used for different allocate_payment arguments' } }));
     await fillPayment('1234');
     fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Check Payment History, or ask an admin to');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Check Payment History, or ask an admin to check it');
     expect(mockToast).not.toHaveBeenCalled();
   });
 
   it('a forged-actor refusal shows the friendly sign-in message, not the raw token', async () => {
-    tables({ data: [], error: null });
+    tables();
     mockRpc.mockImplementation(() => Promise.resolve({ data: null, error: { message: 'ACTOR_MISMATCH: p_performed_by does not match authenticated user' } }));
     await fillPayment('1234');
     fireEvent.click(await screen.findByRole('button', { name: /^Continue/ }));
@@ -878,7 +991,7 @@ describe('Record Payments: payment date and check number', () => {
     const [first, second] = rpcCalls().map(([, args]) => args);
     expect(second.p_idempotency_key).toBe(first.p_idempotency_key);
     expect([first.p_payment_date, second.p_payment_date]).toEqual([undefined, '2026-11-23']);
-    expect(await screen.findByRole('alert')).toHaveTextContent('Check Payment History, or ask an admin to');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Check Payment History, or ask an admin to check it');
     expect(screen.queryByText('Payment Applied Successfully')).not.toBeInTheDocument();
   });
 

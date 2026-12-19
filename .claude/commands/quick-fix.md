@@ -1,4 +1,6 @@
-Check for recent errors in the CRX Manager production app and suggest fixes.
+Use "the app threw an error" to diagnose CRX errors in the affected environment. Diagnosis alone stays read-only.
+
+Identify the environment from the request, URL and deployment evidence. For staging or local errors inspect only the corresponding logs and revision, report missing evidence and stop. If uncertain, clarify the environment before any remote checks. Use the production steps below only for confirmed production incidents within scope.
 
 Steps:
 1. If Sentry MCP tools are available, search for unresolved issues in the last 7 days for the CRX Manager project
@@ -13,9 +15,8 @@ For each error found:
 
 If no MCP tools are available, fall back to checking:
 - `git log --oneline -10` for recent changes that might have introduced bugs
-- `npm run build` for any build errors
-- `npm run test` for any test failures
+- Existing build, test and CI results for that revision. Report missing evidence. Only run a build or tests within a separately authorized task.
 
 Present findings sorted by severity (CRITICAL first).
 
-If the right fix is undoing a recent deploy/migration/edge-function change rather than patching forward, switch to `/rollback` and follow `docs/runbooks/incident-rollback.md`.
+If a rollback looks appropriate, explain the recommendation. Only start the rollback workflow with separate authorization and all applicable approvals.

@@ -275,9 +275,11 @@ describe('money and inventory gauntlet fixes', () => {
     expect(bulkImport).toContain('getPendingBulkPOIntent(pendingIntentsRef.current, intentKey)');
     expect(bulkImport).toContain('savedPO.po_number');
     expect(bulkImport).toContain('refreshNeededRef.current = true');
-    expect(bulkImport).toContain('refreshNeededRef.current = false;\n        onSuccess()');
+    expect(bulkImport).toMatch(/if \(failedCount === 0 && !resumedBatch\) \{\s+refreshNeededRef\.current = false;\s+clearBatch\(\);\s+onSuccess\(\)/);
     expect(bulkImport).toContain('if (refreshNeededRef.current)');
-    expect(bulkImport).toContain('imported: newSuccessCount, skipped: skippedCount');
+    expect(bulkImport).toContain('sessionImportedCountRef.current += newSuccessCount');
+    expect(bulkImport).toContain('sessionSkippedCountRef.current += skippedCount');
+    expect(bulkImport).toContain('imported: sessionImportedCountRef.current, skipped: sessionSkippedCountRef.current');
     expect(bulkImport).not.toContain('successCount++');
     expect(bulkImport).toContain('savePendingBulkPOIntents(localStorage, profile.id');
     expect(bulkImport).toContain('setUploadResults(failedCount === 0');
@@ -330,12 +332,19 @@ describe('money and inventory gauntlet fixes', () => {
     expect(poInitialStatus).not.toContain("v_new_status IN ('partially_received', 'fully_received', 'cancelled')");
 
     const newPurchaseOrder = source('src/pages/NewPurchaseOrder.tsx');
-    const saveHandler = newPurchaseOrder.slice(
-      newPurchaseOrder.indexOf("const handleSave = async"),
-      newPurchaseOrder.indexOf('const filteredProducts'),
-    );
-    expect(saveHandler).toContain("status: 'draft'");
-    expect(saveHandler).not.toContain('status: submitStatus');
+    const saveHandlerStart = newPurchaseOrder.indexOf("const handleSave = async");
+    const saveHandlerEnd = newPurchaseOrder.indexOf('if (productsLoading)', saveHandlerStart);
+    expect(saveHandlerStart).toBeGreaterThanOrEqual(0);
+    expect(saveHandlerEnd).toBeGreaterThan(saveHandlerStart);
+    const saveHandler = newPurchaseOrder.slice(saveHandlerStart, saveHandlerEnd);
+    const draftPayloadStart = saveHandler.indexOf('const poPayload = {');
+    const draftPayloadEnd = saveHandler.indexOf('};', draftPayloadStart);
+    expect(draftPayloadStart).toBeGreaterThanOrEqual(0);
+    expect(draftPayloadEnd).toBeGreaterThan(draftPayloadStart);
+    const draftPayload = saveHandler.slice(draftPayloadStart, draftPayloadEnd);
+    expect(draftPayload).toContain("status: 'draft'");
+    expect(draftPayload).not.toContain('status: submitStatus');
+    expect(saveHandler).toContain('p_po_payload: poPayload');
     expect(saveHandler).toContain("supabase.rpc('submit_purchase_order'");
     expect(saveHandler).toContain('p_po_id: poId');
     expect(saveHandler).toContain("const shouldSaveDraft = submitStatus === 'draft' || !poId || isDirty");
@@ -630,7 +639,7 @@ describe('money and inventory gauntlet fixes', () => {
     expect(browserRetry).toContain('return value.trim();');
     expect(browserRetry).toContain('BULK_PO_DOCUMENT_CONTENT_CONFLICT');
     expect(browserRetry).toContain(
-      'In Supplier POs, search this vendor and invoice number, then edit it instead.',
+      'In Supplier POs, search by invoice reference or vendor, then edit it instead.',
     );
   });
 
@@ -985,7 +994,7 @@ describe('money and inventory gauntlet fixes', () => {
     const prepayUi = source('src/components/prepay/PrepaymentManagerPanel.tsx');
     const workspace = source('src/components/prepay/PrepayWorkspacePanel.tsx');
     expect(prepayUi).toContain('if (splitTotal !== totalCents)');
-    expect(prepayUi).toContain('p_expected_total_cents: totalCents');
+    expect(prepayUi).toContain('p_expected_total_cents: request.totalCents');
     expect(prepayUi).not.toContain('Math.abs(splitTotal - totalCents) > 1');
     expect(workspace).toContain("supabase.rpc('batch_apply_prepayments'");
   });

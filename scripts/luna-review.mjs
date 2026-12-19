@@ -366,6 +366,19 @@ export function exitCodeFor({ outcome }) {
 }
 
 // shortcut: one attempt with no automatic commit-by-commit loop; the caller reruns what it needs.
+// Codex Cloud's connection pair. The advisory reviewers (Luna, Terra, Astra, advisory Sol) fail with a
+// workspace routing error without it on a whole-branch review against origin/staging. Only this exact
+// pair, on Linux Cloud; the markers are routing hints, never authentication. Formal proofs are untouched.
+const CLOUD_ROUTING_PAIR = { HTTPS_PROXY: "http://proxy:8080", SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt" };
+
+export function advisoryReviewerEnvironment(env, cwd, packet) {
+  const base = codexReviewerEnvironment(env, cwd);
+  const cloud = process.platform === "linux" && packet?.baseLabel === STAGING_BASE && env.CODEX_CI === "1" &&
+    String(env.CODEX_ENVIRONMENT_ID ?? "").trim() !== "" &&
+    Object.entries(CLOUD_ROUTING_PAIR).every(([key, value]) => env[key] === value);
+  return cloud ? { ...base, ...CLOUD_ROUTING_PAIR } : base;
+}
+
 export function runLunaReview({
   diff,
   settled = null,
@@ -409,7 +422,7 @@ export function runLunaReview({
       spawnOptions: {
         input: prompt,
         cwd,
-        env: codexReviewerEnvironment(process.env, cwd),
+        env: advisoryReviewerEnvironment(process.env, cwd, packet),
         encoding: "utf8",
         timeout: REVIEW_TIMEOUT_MS,
         maxBuffer: MAX_CAPTURE_BYTES,
@@ -492,7 +505,9 @@ function freezeDiff(git, opts, branch) {
   // The default base is the one Sol reviews against (#1914): a feature branch bound for staging
   // reads only its own changes, not the whole unreleased staging week.
   const base = opts.base ?? defaultBase(git, branch);
-  const baseSha = resolveCommit(git, base);
+  // The staging label always means the remote-tracking ref: a same-named local branch must not stand in
+  // for it, because that label is what lets the Cloud connection pair through.
+  const baseSha = resolveCommit(git, base === STAGING_BASE ? `refs/remotes/${STAGING_BASE}` : base);
   // Freeze the head too, so the printed result names exactly what was read.
   const headSha = resolveCommit(git, branch === "HEAD" ? "HEAD" : `refs/heads/${branch}`);
   return {
@@ -506,7 +521,7 @@ function freezeDiff(git, opts, branch) {
 }
 
 function defaultBase(git, branch) {
-  const staging = git(["rev-parse", "--verify", "--quiet", `${STAGING_BASE}^{commit}`]);
+  const staging = git(["rev-parse", "--verify", "--quiet", `refs/remotes/${STAGING_BASE}^{commit}`]);
   return solTargetRef(branch === "HEAD" ? "" : branch, !staging.error && staging.status === 0 && /^[0-9a-f]{40}$/i.test(staging.stdout.trim()));
 }
 

@@ -538,8 +538,10 @@ export function reviewProofPathMentioned(value) {
   // now narrowed to the state directory itself, so the names carry the weight.
   // Their legitimate writers (write-apply-proofs, owner-approval-prompt,
   // autopilot-arm, refresh-applied-migrations, hold-latch-prompt) all write
-  // internally and never name the file in a tool command.
-  return /(?<![\w.-])(?:claude-review-push\.json|codex-review-[^\s/"']+\.json|applied-source-ledger\.json|migration-review-[^\s/"']+\.json|owner-approval-[^\s/"']+\.json|AUTOPILOT\.on|applied-migrations\.json|hold(?:[-.*?[{][^\s/"']*)?\.json|hold[-.]?(?:[*[{]|\?(?=\S))[^\s/"']*)(?![\w.-])/i.test(text);
+  // internally and never name the file in a tool command. The superseded-batch
+  // proof (2026-12-14) stands in for both apply reviewers on the --batch door,
+  // so it is protected exactly like migration-review-*.json (Sol, round 1).
+  return /(?<![\w.-])(?:claude-review-push\.json|codex-review-[^\s/"']+\.json|applied-source-ledger\.json|migration-review-[^\s/"']+\.json|superseded-batch-proof-[^\s/"']+\.json|owner-approval-[^\s/"']+\.json|AUTOPILOT\.on|applied-migrations\.json|hold(?:[-.*?[{][^\s/"']*)?\.json|hold[-.]?(?:[*[{]|\?(?=\S))[^\s/"']*)(?![\w.-])/i.test(text);
 }
 
 export function reviewStateDirectoryMentioned(value) {
@@ -2032,7 +2034,7 @@ export function claudeProofValid(data, headSha, nowMs, expectedBaseSha) {
 // that would be rejected in the primary checkout is rejected in every one.
 //
 // `listWorktrees` is injected so this is testable without a real repo.
-export function proofSearchDirs(root, listWorktrees) {
+export function proofSearchDirs(root, listWorktrees, onListFailure) {
   const stateDir = (dir) => path.resolve(dir, ".claude", "session-state");
   const dirs = [stateDir(root)];
   let porcelain;
@@ -2042,6 +2044,7 @@ export function proofSearchDirs(root, listWorktrees) {
     // Enumeration unavailable (no git, not a repo, timeout). Fall back to the
     // primary directory alone: losing the widening can only make the gate
     // STRICTER, never laxer, so this fails in the safe direction.
+    onListFailure?.();
     return dirs;
   }
   for (const line of String(porcelain ?? "").split(/\r?\n/)) {
@@ -2055,6 +2058,14 @@ export function proofSearchDirs(root, listWorktrees) {
   // twice is wasted I/O, not a correctness bug, but dedupe it anyway.
   return [...new Set(dirs)];
 }
+
+// Said beside a Sol denial when proofSearchDirs fell back to one folder (#3905, 2026-12-14): the
+// session folder had been emptied, so a valid proof in a sibling worktree read as MISSING.
+export const SIBLING_SEARCH_SKIPPED_NOTE =
+  "Only this session's own folder was searched: `git worktree list` failed there, usually because the folder " +
+  "was emptied or is no longer a git checkout, so proofs in other worktrees were not looked at. Check with " +
+  "`git rev-parse --show-toplevel`; if it fails, move the session into a real checkout (a Bash call that is only " +
+  "`cd <worktree>`) and retry the merge before running a new review.";
 
 // Same bug, deliberately stricter answer, for the LIVE-APPLY gate (2026-07-29).
 //

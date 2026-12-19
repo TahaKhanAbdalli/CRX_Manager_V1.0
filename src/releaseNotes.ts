@@ -6,30 +6,20 @@ export interface ReleaseNotes {
 }
 
 export const releaseNotes: ReleaseNotes = {
-  "version": "0.4.0",
-  "date": "2026-12-14",
+  "version": "0.5.0",
+  "date": "2026-12-19",
   "items": [
-    "Crop program previews show the price per acre, warn when prices change, and explain when switching customers clears acres.",
-    "Statements (PDF and email): a new \"Available prepayment\" line, and the amount due after it, in the header, totals and payment stub.",
-    "AR Aging: a \"Send again\" / \"Retry the same send\" button next to Email statements; reminders paused when the As of Date is not today; plain-word messages when a prepayment balance is out of step.",
-    "Admins verify ambiguous supplier prices before saving a bulk import.",
-    "If New Order loses its connection while creating an order, it now offers \"Finish previous order\" instead of letting you create the same sale twice.",
-    "None from this PR alone (the screens PR shows the prepayment line on statements).",
-    "On a booked quote, Remove section is greyed out, with the product and amount named, when that product was already drawn and no other section covers it.",
-    "Nothing in the app. Only local test tooling changes.",
-    "Example from the local browser test (Burndown, 7 acres each line):",
-    "Section line: `Section total: $145.52 · $20.79 per acre`",
-    "Totals box: `Burndown ($20.79/acre)   $145.52`",
-    "A mixed-acre pass (100 and 80 acres) shows only `Section total: $2,063.14`.",
-    "Line prices, quote totals, saved quotes, holds and stock are unchanged.",
-    "A confirm before a whole section disappears.",
-    "Greyed-out Remove, Save as template or Roll over, each with its reason.",
-    "After a removal, keyboard focus moves to the neighbouring section.",
-    "a quote from a template, or a rollover of a finished booking, now works when a seasonal product is turned off, leaving it out with a note. Rolling over an open booking with a turned-off product that still has quantity left says which product to turn back on first and how much is left at which level.",
-    "Invoices now print in the Chem Man layout, with an activity log, a \"Total due\", a tear-off payment stub and an option to print one page per payer on a split sale.",
-    "On a new quote, picking a template opens the new draft once. A rep who already typed lines or notes is asked first.",
-    "Office staff can complete a job when optional weather or gallons are blank.",
-    "Admins can correct an EPA product's ingredients from its own label (form, strength incl. lb/gal, a.i. or acid equivalent), with the label link and a reason; later EPA lookups show the difference instead of overwriting it.",
-    "after you send a rolled-over booking, CRX offers to close the rest of last season's booking so its stock is released, and reminds you until you do."
+    "While a job is starting, its form is briefly locked so nothing you type can be lost.",
+    "Section menus explain disabled actions, PO import supports keyboard removal, and reports distinguish planned acres and show zero without a minus sign.",
+    "Nothing in the app. Only agents see the clearer guard message.",
+    "My Day locks fields during submission, and a late receipt no longer closes a newer receiving form.",
+    "Cancelling Add User clears the draft before the next person is entered.",
+    "The PDF button shows progress and ignores extra clicks while preparing the file. You can try again after a failed download.",
+    "A warning dialog when the same check (same customer, same number, same amount) is entered a second time in any of the three screens, with Record Anyway for a genuinely different check.",
+    "None from this PR alone, except that a genuine duplicate is refused with a plain message until the screens PR (Record Anyway dialog) lands, which is why both ship in the same release.",
+    "Staff can check a pending EPA lookup or retry a document save without losing their next draft.",
+    "Sales Reports shows exact cents, flags incomplete totals, and prints the date cutoff even when only an end date is selected.",
+    "A late reply can no longer close the next Dispatch wizard. The crew member box keeps the next name typed during a save. Field review identifies which passes match and tells the office when a comparison is incomplete.",
+    "While saving, editing and closing are unavailable. A supplier reference appears under imported order numbers. On returning to the list in the same tab, check all unconfirmed documents against the originals. Show all orders dismisses that view."
   ]
 };

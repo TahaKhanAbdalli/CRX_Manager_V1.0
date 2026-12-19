@@ -24,7 +24,7 @@ Route Mason's plain-English requests; he should not need workflow names.
 | Durable handoff | `codex-to-claude-handoff` |
 | PR review comment | `agent-pr-comment` (dry-run by default) |
 | Agent/tooling health | `agent-health` |
-| Feature screen, local Docker walkthrough and staging handoff | `screen-walkthrough` |
+| Local Docker screen walkthrough or acknowledged Claude handoff for any staging PR | `screen-walkthrough` |
 | Work through the logged known-issue follow-ups with worker subagents, handing clean PRs to the merge captain | `run-loop docs/loops/known-issues-orchestrator.md` |
 | Pre-ship verification and delivery | `preflight` or `ship` |
 | Migration work | `migration-review`, `create-migration`, or `explain-migration` |

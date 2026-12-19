@@ -1,6 +1,6 @@
 ---
 name: explain-migration
-description: Translate a Supabase migration file into plain English for Mason (zero coding experience). Explains what the SQL changes, what tables/policies/functions it touches, what could go wrong, and what the rollback would look like. Use BEFORE approving any `apply_migration` MCP call so Mason understands what's about to happen to the live database.
+description: Explain a CRX database change, business impact, risks and rollback to Mason before any decision. Explanation only. Never apply.
 ---
 
 # Explain Migration
@@ -118,7 +118,7 @@ RECOMMENDED NEXT STEPS
 
 ## Step 6: Wait for Mason's Decision
 
-Do NOT auto-apply. Do NOT auto-commit. Mason reads the explanation, asks follow-up questions, and decides what to do. (Outside this skill, a NON-destructive migration with no permission change applies under the `AGENTS.md` autonomous-landing rule through the full proof gate in `.claude/commands/ship.md` Step 5; a destructive, data-overwriting or permission-changing one needs Mason's `I approve` for that exact file. This skill only explains, so within it you always wait.)
+Do NOT auto-apply or commit. This skill only explains. For a separately authorized delivery follow AGENTS.md and ship.md Steps 5 and 8, including the exact current approval process for destructive changes. Codex hands all live applies and dry runs to Claude.
 
 If Mason asks "should I apply this?", give an honest answer based on the safety check, NOT a default yes.
 

@@ -7,7 +7,7 @@
  * returns that slice, and `{ count: 'exact' }` gets the count of every row.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 type Row = Record<string, unknown>;
@@ -31,6 +31,9 @@ const H = vi.hoisted(() => ({
   // A detail read that throws instead of answering (#3518).
   detailThrow: null as Error | null,
   pdf: vi.fn(),
+  sentry: vi.fn(),
+  // Detail report calls made, to see whether a cancelled read keeps paging.
+  detailCalls: 0,
 }));
 
 const SERVER_ROW_CAP = 1000;
@@ -46,7 +49,11 @@ function serverRead(source: string, all: Row[]): Record<string, unknown> {
   b.order = (column: string) => { sorted.push(column); return b; };
   b.select = (_columns: string, options?: { count?: string }) => { countRequested = Boolean(options?.count); return b; };
   b.range = (from: number, to: number) => { range = [from, to]; return b; };
+  let signal: AbortSignal | null = null;
+  b.abortSignal = (s: AbortSignal) => { signal = s; return b; };
   const settle = () => {
+    // Like supabase-js: a cancelled request answers with an error.
+    if (signal?.aborted) return { data: null, error: { message: 'AbortError' }, count: null };
     if (H.noList === source) return { data: null, error: null, count: null };
     if (H.failPage?.source === source && range && range[0] >= H.failPage.from) {
       return { data: null, error: { message: 'connection reset' }, count: null };
@@ -63,6 +70,7 @@ vi.mock('../lib/db', () => ({
   supabase: {
     from: (table: string) => serverRead(table, H.tables[table] ?? []),
     rpc: (name: string, args: unknown, options?: { count?: string }) => {
+      if (name === 'get_sales_detail_report') H.detailCalls += 1;
       if (name === 'get_sales_detail_report' && H.detailThrow) throw H.detailThrow;
       if (name in H.replies) {
         H.replyArgs.push(args);
@@ -77,6 +85,7 @@ vi.mock('../lib/db', () => ({
   assertRpcResult: <T,>(data: T) => data,
 }));
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => H.auth }));
+vi.mock('../lib/sentry', () => ({ Sentry: { captureException: H.sentry } }));
 vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) }));
 vi.mock('../components/products/ProductSearchPicker', () => ({ default: () => null }));
 vi.mock('../lib/csvExport', () => ({ exportToCSV: vi.fn(), fmtCSV: vi.fn(), fmtDateCSV: vi.fn() }));
@@ -103,10 +112,13 @@ const line = (i: number): Row => ({
 beforeEach(() => {
   cleanup();
   vi.clearAllMocks();
+  H.pdf.mockReset();
   H.failPage = null;
   H.noList = null;
   H.detailThrow = null;
   H.hold = null;
+  H.detailCalls = 0;
+  H.auth.role = 'sales_rep';
   H.orders = {};
   H.tables = {
     // 1,500 active customers: the customer filter used to list only the first 1,000.
@@ -247,11 +259,65 @@ describe('Sales Reports screen fixes', () => {
     expect(card('Total Revenue')).toHaveTextContent('$30');
   });
 
-  it('#3486: adds revenue as whole cents (ten $0.05 lines show $1, not the float $0)', async () => {
+  it('#3826: refuses a Sales Detail total with a fraction of a cent', async () => {
+    H.functions.get_sales_detail_report = [line(1), { ...line(2), total_price: 10.001 }];
+    render(<MemoryRouter><SalesReports /></MemoryRouter>);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded completely');
+    expect(H.toast).toHaveBeenCalledWith('error', 'Failed to load: a line amount is not in whole cents');
+    expect(screen.queryByText('Total Revenue')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'CSV' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'PDF' })).toBeDisabled();
+  });
+
+  const costed = (i: number, over: Row = {}): Row => ({ ...line(i), cost: 6, profit: 4, margin_pct: 40, ...over });
+
+  it.each([
+    ['a fraction-of-a-cent cost', { cost: 6.001, profit: 3.999 }],
+    ['profit that is not revenue minus cost', { profit: 5 }],
+    ['a margin that does not match', { margin_pct: 99 }],
+  ])('refuses an admin Sales Detail line with %s', async (_label, over) => {
+    H.auth.role = 'admin';
+    H.functions.get_sales_detail_report = [costed(1), costed(2, over)];
+    render(<MemoryRouter><SalesReports /></MemoryRouter>);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded completely');
+    expect(H.toast).toHaveBeenCalledWith('error', 'Failed to load: a line has cost figures that do not add up');
+    expect(screen.queryByText('Total Revenue')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['every line has cost figures', [costed(1), costed(2)], true],
+    ['the server masked a line (role changed)', [costed(1), line(2)], false],
+  ])('admin Sales Detail when %s', async (_label, rows, showsProfit) => {
+    H.auth.role = 'admin';
+    H.functions.get_sales_detail_report = rows;
+    render(<MemoryRouter><SalesReports /></MemoryRouter>);
+
+    await waitFor(() => expect(screen.getByTestId('table-rows')).toHaveTextContent('2'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(card('Total Revenue')).toHaveTextContent('$20.00');
+    expect(screen.queryByText('Total Profit') !== null).toBe(showsProfit);
+  });
+
+  it('stops reading Sales Detail pages after leaving the screen', async () => {
+    let release = () => {};
+    H.hold = new Promise<void>((r) => { release = r; });
+    const view = render(<MemoryRouter><SalesReports /></MemoryRouter>);
+    await waitFor(() => expect(H.detailCalls).toBe(1));
+    view.unmount();
+    release();
+    await H.hold;
+    await new Promise((r) => setTimeout(r, 0));
+    // 1,500 lines take two pages; a read that kept going would ask for the second.
+    expect(H.detailCalls).toBe(1);
+  });
+
+  it('#3486: adds ten $0.05 lines and displays the exact cents', async () => {
     H.functions.get_sales_detail_report = Array.from({ length: 10 }, (_, i) => ({ ...line(i), unit_price: 0.05, total_price: 0.05 }));
     render(<MemoryRouter><SalesReports /></MemoryRouter>);
     await waitFor(() => expect(screen.getByTestId('table-rows')).toHaveTextContent('10'));
-    expect(card('Total Revenue')).toHaveTextContent(/^Total Revenue\$1$/);
+    expect(card('Total Revenue')).toHaveTextContent(/^Total Revenue\$0\.50$/);
   });
 
   it('#3487: a detail reply with no list, no error and no count shows the load error, not an empty report', async () => {
@@ -276,6 +342,66 @@ describe('Sales Reports screen fixes', () => {
     expect(exportToCSV).not.toHaveBeenCalled();
     expect(H.toast).toHaveBeenCalledWith('info', 'Nothing to export: this report has no rows.');
     expect(H.toast).not.toHaveBeenCalledWith('success', 'CSV exported');
+  });
+
+  it.each(['detail', 'by_product'])('#3680: passes an end date alone to the %s PDF', async (tab) => {
+    H.replies.get_sales_report_with_total = () => Promise.resolve(reply(10));
+    render(<MemoryRouter initialEntries={['/?tab=' + tab]}><SalesReports /></MemoryRouter>);
+    fireEvent.change(screen.getByLabelText('End Date'), { target: { value: '2026-10-31' } });
+    const pdf = screen.getByRole('button', { name: 'PDF' });
+    await waitFor(() => expect(pdf).toBeEnabled());
+    fireEvent.click(pdf);
+    expect(H.pdf.mock.calls[0][0].dateRange).toEqual({ start: '', end: '2026-10-31' });
+  });
+
+  it('#3681: reports a PDF load failure without claiming a download', async () => {
+    H.pdf.mockRejectedValueOnce(new Error('chunk unavailable'));
+    render(<MemoryRouter><SalesReports /></MemoryRouter>);
+    const pdf = screen.getByRole('button', { name: 'PDF' });
+    await waitFor(() => expect(pdf).toBeEnabled());
+    fireEvent.click(pdf);
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringMatching(/PDF/)));
+    expect(H.toast).not.toHaveBeenCalledWith('success', 'PDF downloaded');
+    expect(H.sentry).toHaveBeenCalledWith(expect.objectContaining({ message: 'chunk unavailable' }));
+  });
+
+  it('#3818: a double-click makes one PDF, and PDF works again after a download and after a failure', async () => {
+    const pending: Array<{ resolve: () => void; reject: (e: Error) => void }> = [];
+    H.pdf.mockImplementation(() => new Promise<void>((resolve, reject) => { pending.push({ resolve, reject }); }));
+    render(<MemoryRouter><SalesReports /></MemoryRouter>);
+    const pdf = screen.getByRole('button', { name: 'PDF' });
+    await waitFor(() => expect(pdf).toBeEnabled());
+
+    // Both clicks land before React re-renders the button disabled, so only the in-flight guard can stop the second.
+    act(() => { pdf.click(); pdf.click(); });
+    expect(H.pdf).toHaveBeenCalledTimes(1);
+    expect(pdf).toBeDisabled();
+
+    pending[0].resolve();
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', 'PDF downloaded'));
+    await waitFor(() => expect(pdf).toBeEnabled());
+    fireEvent.click(pdf);
+    expect(H.pdf).toHaveBeenCalledTimes(2);
+
+    pending[1].reject(new Error('chunk unavailable'));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringMatching(/PDF/)));
+    await waitFor(() => expect(pdf).toBeEnabled());
+    fireEvent.click(pdf);
+    expect(H.pdf).toHaveBeenCalledTimes(3);
+    pending[2].resolve();
+    await waitFor(() => expect(H.toast).toHaveBeenCalledTimes(3));
+  });
+
+  it('#3682: ignores a grouped failure after leaving Sales Reports', async () => {
+    let finish!: (value: unknown) => void;
+    const pending = new Promise(resolve => { finish = resolve; });
+    H.replies.get_sales_report_with_total = () => pending;
+    const view = render(<MemoryRouter initialEntries={['/?tab=by_product']}><SalesReports /></MemoryRouter>);
+    expect(H.replyArgs).toHaveLength(1);
+    view.unmount();
+    finish({ data: null, error: { message: 'late failure' } });
+    await pending;
+    expect(H.toast).not.toHaveBeenCalled();
   });
 
   it('#3520: an end date alone shows the Clear button', async () => {

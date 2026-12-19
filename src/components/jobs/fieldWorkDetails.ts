@@ -2,9 +2,14 @@
 // which tank each pass sprayed and what was in it, and farm / FSA numbers for fields that share a name. The office may
 // read these tables directly (field_loads*_office_select, 20270413210000); nothing here writes.
 import { supabaseUntyped } from '../../lib/db';
+import { fetchAllRowsForIds } from '../../lib/pagedRead';
+import { Sentry } from '../../lib/sentry';
 import type { FieldJobWork } from './fieldWorkReviewModel';
 
-export interface TankInfo { loadId: string; confirmedAt: string; gallons: number; mixedBy: string; contents: string }
+export interface TankInfo {
+  loadId: string; confirmedAt: string; gallons: number; mixedBy: string; contents: string;
+  mix: 'complete' | 'missing' | 'tooLong';
+}
 export interface FieldWorkDetails {
   tanks: Map<string, TankInfo>;
   /** The job has at least one confirmed tank; the database refuses End unsprayed without one. */
@@ -100,21 +105,23 @@ interface InputRow {
 const LOAD_COLUMNS = 'id, confirmed_at, finished_gallons, mixed_by_name, current_revision_id, carried_in_gallons, carried_in_from_load_id';
 /** The same depth limit as the database's carried-mix walk (_field_load_carried_mix). */
 const CARRY_DEPTH = 100;
+const TOO_LONG = Symbol('history beyond filing limit');
 const tankGallons = (load: LoadRow) => Number(load.finished_gallons) + Number(load.carried_in_gallons ?? 0);
-const carries = (load: LoadRow) => Number(load.carried_in_gallons ?? 0) > 0 && !!load.carried_in_from_load_id;
+const carries = (load: LoadRow) => Number(load.carried_in_gallons ?? 0) > 0;
 
 /**
  * What a tank holds from earlier tanks, worked out as _field_load_carried_mix does: each earlier tank's products (in stock
  * units) scaled by the share of that tank carried forward. null when a tank in the chain could not be read; a product with
  * no stock-unit conversion is named with its amount unknown, so the office sees it (close refuses it until fixed).
  */
-function carriedProducts(load: LoadRow, loads: Map<string, LoadRow>, inputs: InputRow[]): string | null {
+function carriedProducts(load: LoadRow, loads: Map<string, LoadRow>, inputs: InputRow[]): string | null | typeof TOO_LONG {
   const unconverted = new Set<string>();
   const totals = new Map<string, { name: string; unit: string; amount: number }>();
   let source = load.carried_in_from_load_id ? loads.get(load.carried_in_from_load_id) : undefined;
-  let scale = source ? Number(load.carried_in_gallons) / tankGallons(source) : 0;
-  for (let depth = 0; source; depth++) {
-    if (!Number.isFinite(scale)) return null;
+  if (!source) return null;
+  let scale = Number(load.carried_in_gallons) / tankGallons(source);
+  for (let depth = 1; ; depth++) {
+    if (!source.current_revision_id || !Number.isFinite(scale)) return null;
     for (const line of inputs) {
       if (line.revision_id !== source.current_revision_id) continue;
       if (line.stock_amount === null) {
@@ -126,13 +133,14 @@ function carriedProducts(load: LoadRow, loads: Map<string, LoadRow>, inputs: Inp
       row.amount += Number(line.stock_amount) * scale;
       totals.set(key, row);
     }
-    if (!carries(source) || depth >= CARRY_DEPTH) break;
-    const next = loads.get(source.carried_in_from_load_id as string);
+    if (!carries(source)) break;
+    if (!source.carried_in_from_load_id) return null;
+    if (depth >= CARRY_DEPTH) return TOO_LONG;
+    const next = loads.get(source.carried_in_from_load_id);
     if (!next) return null;
     scale *= Number(source.carried_in_gallons) / tankGallons(next);
     source = next;
   }
-  if (carries(load) && !loads.get(load.carried_in_from_load_id as string)) return null;
   const listed = [...totals.values()].sort((a, b) => a.name.localeCompare(b.name)).map((t) => `${t.name} ${amount(t.amount)} ${t.unit}`.trim());
   const missing = [...unconverted].sort().map((name) => `${name} (amount unknown: no stock-unit conversion)`);
   return [...listed, ...missing].join(', ');
@@ -172,12 +180,19 @@ function tankInfo(load: LoadRow, loads: Map<string, LoadRow>, inputRows: InputRo
     .map((i) => `${i.product_name} ${amount(i.input_amount)} ${i.input_unit}${i.is_carried_in ? ' (carried in)' : ''}`).join(', ');
   // Mix carried from an earlier tank is part of what this tank sprayed: list its products and gallons.
   let carried = '';
+  let mix: TankInfo['mix'] = load.current_revision_id ? 'complete' : 'missing';
   if (carries(load)) {
     const products = carriedProducts(load, loads, inputRows);
-    carried = `; carried in from an earlier tank: ${amount(Number(load.carried_in_gallons))} gal`
-      + (products === null ? ' (its products could not be read)' : products ? ` holding ${products}` : '');
+    carried = `; carried in from an earlier tank: ${amount(Number(load.carried_in_gallons))} gal`;
+    if (products === TOO_LONG) {
+      if (load.current_revision_id) mix = 'tooLong';
+      carried += ` (more than ${CARRY_DEPTH} earlier tanks, this pass cannot be filed)`;
+    } else if (products === null) {
+      mix = 'missing';
+      carried += ' (its products could not be read)';
+    } else if (products) carried += ` holding ${products}`;
   }
-  return { loadId: load.id, confirmedAt: load.confirmed_at, gallons: tankGallons(load), mixedBy: load.mixed_by_name, contents: `${contents || 'no products listed'}${carried}` };
+  return { loadId: load.id, confirmedAt: load.confirmed_at, gallons: tankGallons(load), mixedBy: load.mixed_by_name, mix, contents: `${contents || 'no products listed'}${carried}` };
 }
 
 /** The job's tanks, each with its full volume and contents (carried-in products included). */
@@ -193,15 +208,16 @@ async function readTanks(ids: string[]): Promise<Map<string, TankInfo>> {
     if (read.error) throw read.error;
     for (const row of (read.data ?? []) as LoadRow[]) loads.set(row.id, row);
     if (loads.size >= TANK_INPUT_READ_CAP) throw new Error('Too many tank lines to show at once.');
-    want = unique([...loads.values()].filter(carries).map((l) => l.carried_in_from_load_id as string).filter((id) => !asked.has(id)));
+    want = unique([...loads.values()].flatMap((l) => carries(l) && l.carried_in_from_load_id && !asked.has(l.carried_in_from_load_id)
+      ? [l.carried_in_from_load_id] : []));
   }
   const revisions = unique([...loads.values()].map((l) => l.current_revision_id ?? '').filter(Boolean));
-  // Only the current revision of each tank, and refuse a read that may have hit the server's row cap: an incomplete
-  // tank list must not look complete when the office decides between look-alike passes.
-  const inputs = revisions.length === 0 ? { data: [], error: null } : await supabaseUntyped.from('field_load_inputs')
-    .select('load_id, revision_id, product_name, input_amount, input_unit, is_carried_in, stock_amount, stock_unit').in('revision_id', revisions);
+  // Earlier tanks can take a single read past the row cap. Compare only complete, counted pages.
+  const inputs = await fetchAllRowsForIds<InputRow, string>(revisions, (chunk, from, to) =>
+    supabaseUntyped.from('field_load_inputs')
+      .select('id, load_id, revision_id, product_name, input_amount, input_unit, is_carried_in, stock_amount, stock_unit', { count: 'exact' })
+      .in('revision_id', chunk).order('id').range(from, to));
   if (inputs.error) throw inputs.error;
-  if ((inputs.data ?? []).length >= TANK_INPUT_READ_CAP) throw new Error('Too many tank lines to show at once.');
   const inputRows = (inputs.data ?? []) as InputRow[];
   for (const id of ids) {
     const load = loads.get(id);
@@ -214,15 +230,20 @@ export async function readFieldWorkDetails(jobId: string, work: FieldJobWork): P
   const links = await supabaseUntyped.from('field_load_jobs').select('load_id').eq('job_id', jobId);
   if (links.error) throw links.error;
   const jobLoads = ((links.data ?? []) as { load_id: string }[]).map((row) => row.load_id);
-  const ids = unique([...jobLoads, ...work.passes.flatMap((pass) => pass.segments.map((segment) => segment.load_id))]);
+  // Only pass cards display mixes. A job with no passes needs just the confirmed link.
+  const ids = unique(work.passes.flatMap((pass) => pass.segments.map((segment) => segment.load_id)));
   // A tag read failure only leaves same-named fields untold (and unactionable); the tanks still show.
   const fieldTags = await readFieldTags([...work.fields.map((f) => f.field_id), ...work.passes.map((p) => p.field.field_id ?? '')])
     .catch(() => new Map<string, string>());
   const recordIds = work.passes.map((p) => p.record_id);
-  const rates = await readPassRates(recordIds);
+  const rates = await readPassRates(recordIds).catch(() => new Map<string, number | null>());
   // These two only add words to the cards: a failed read must not throw away the tanks and rates read above (Sol r1).
   const crew = await readPassCrew(recordIds).catch(() => null);
   const productNames = await readProductNames(work.passes.flatMap((p) => (p.field.rup_values ?? []).map((a) => a.product_id ?? ''))).catch(() => new Map<string, string>());
-  const tanks = await readTanks(ids);
+  // End unsprayed needs the confirmed job link, independent of the tank contents.
+  const tanks = await readTanks(ids).catch((error) => {
+    Sentry.captureException(error, { tags: { source: 'fieldWorkDetails', action: 'readTanks' } });
+    return new Map<string, TankInfo>();
+  });
   return { tanks, jobHasLoad: jobLoads.length > 0, fieldTags, rates, crew, productNames };
 }

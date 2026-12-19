@@ -123,6 +123,112 @@ const block = (reason) => ({ decision: "block", reason });
 // that variation — and absorbed the alias attack with it. Normalizing both sides
 // keeps the tolerance without the hole: an alias differs in its STEM, which survives
 // normalization, so `99999999999999_alias_<old>` still cannot equal `<old>`.
+// ── SUPERSEDED BATCHES (ship.md › Release-day applies) ──────────────────────
+// A migration already on staging that fails its live-apply review cannot be
+// edited, so its fix-forward is a newer migration. The whole run from that
+// migration through its fix is reviewed as ONE sequence and applied in ONE
+// transaction. Its proof lives in its own file name and format so that no older
+// copy of this gate, which scans only `migration-review-*` / `codex-review-mig-*`,
+// can mistake it for standalone approval.
+export const SUPERSEDED_BATCH_FORMAT = "crx-superseded-batch/v1";
+const BATCH_MEMBER_RE = /^(\d{14})_[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+export const supersededBatchProofFile = (first, last) =>
+  `superseded-batch-proof-${String(first).replace(/[^A-Za-z0-9_.-]/g, "_")}--${String(last).replace(/[^A-Za-z0-9_.-]/g, "_")}.json`;
+
+/** [{ name, query }] → [{ name, sha256 }] when every name is canonical and stamps strictly ascend; else null. */
+export function batchManifest(members) {
+  if (!Array.isArray(members)) return null;
+  const out = [];
+  for (const m of members) {
+    const name = normalizeMigName(m?.name);
+    const stamp = (BATCH_MEMBER_RE.exec(name) || [])[1];
+    if (!stamp || typeof m?.query !== "string" || !m.query.trim()) return null;
+    if (out.length && stamp <= out.at(-1).name.slice(0, 14)) return null;
+    out.push({ name, sha256: createHash("sha256").update(m.query).digest("hex") });
+  }
+  return out;
+}
+
+/** sha256 over the ordered manifest and the sorted originals: what a batch review attests to. */
+export function supersededBatchHash({ manifest, originals }) {
+  return createHash("sha256")
+    .update(JSON.stringify({ format: SUPERSEDED_BATCH_FORMAT, manifest: manifest.map(({ name, sha256 }) => [name, sha256]), originals: [...originals].sort() }))
+    .digest("hex");
+}
+
+/**
+ * Whether `proof` (a parsed superseded-batch proof) authorizes original `name`
+ * inside the batch `members` ([{ name, sha256 }]). Returns null when it does, else
+ * the reason it does not.
+ */
+export function supersededBatchProblem({ proof, name, members, now, maxAgeMs }) {
+  if (!proof || proof.format !== SUPERSEDED_BATCH_FORMAT) return "not a superseded-batch proof";
+  const manifest = Array.isArray(proof.manifest) ? proof.manifest : [];
+  const originals = Array.isArray(proof.originals) ? proof.originals.map(String) : [];
+  if (manifest.length < 2 || !originals.length) return "the proof has no manifest or no originals";
+  if (!manifest.every((m) => m && BATCH_MEMBER_RE.test(String(m.name)) && /^[0-9a-f]{64}$/.test(String(m.sha256)))) return "the proof's manifest is malformed";
+  if (proof.manifestHash !== supersededBatchHash({ manifest, originals })) return "the proof's manifestHash does not match its manifest";
+  if (!originals.includes(name)) return `the proof does not list ${name} as a superseded original`;
+  if (!originals.every((o) => manifest.slice(0, -1).some((m) => m.name === o)) || originals.includes(manifest.at(-1).name)) return "the proof's originals are not members before its last (fix-forward) member";
+  const age = now - Date.parse(proof.timestamp);
+  if (!(age >= 0 && age <= maxAgeMs)) return "the proof is older than 24 hours or future-dated";
+  const reviewers = Array.isArray(proof.reviewers) ? proof.reviewers : [];
+  if (proof.findings !== "clean" || !["rls-security-reviewer", "migration-drift-reviewer"].every((r) => reviewers.includes(r))) return "the proof is not a clean review by both reviewers";
+  if (proof.sol?.verdict !== "clean" || proof.sol?.model !== REQUIRED_CODEX_MODEL || proof.sol?.reasoning_effort !== REQUIRED_CODEX_EFFORT) {
+    return `the proof's review is not a clean ${REQUIRED_CODEX_MODEL}/${REQUIRED_CODEX_EFFORT} run`;
+  }
+  const start = members.findIndex((m) => m.name === manifest[0].name);
+  const run = start < 0 ? [] : members.slice(start, start + manifest.length);
+  if (run.length !== manifest.length || run.some((m, k) => m.name !== manifest[k].name || m.sha256 !== manifest[k].sha256)) {
+    return `the batch does not contain the reviewed run ${manifest[0].name} … ${manifest.at(-1).name} contiguously with the reviewed bytes`;
+  }
+  return null;
+}
+
+/**
+ * The ONE transaction a batch apply sends: a lock every ledger insert conflicts
+ * with, an in-transaction refusal if any member is already recorded (a retry after
+ * an unknown outcome) or the ledger reached the first member's stamp since the
+ * checks, then each member's SQL followed by its own ledger row (versions one second
+ * apart, above every existing one). Stamps are read the way ledgerRowsToNames reads them: the
+ * name's 14 digits, else the version. Throws on a dollar-quote collision.
+ */
+export function batchTransactionSql({ members, createdBy, nowMs }) {
+  const tag = `crx_batch_${createHash("sha256").update(members.map((m) => `${m.name}\n${m.sql}`).join("\0")).digest("hex").slice(0, 12)}`;
+  const dq = `$${tag}$`;
+  const guardTag = `$${tag}_guard$`;
+  for (const t of [dq, guardTag]) {
+    if (String(createdBy).includes(t) || members.some((m) => m.sql.includes(t) || m.name.includes(t))) {
+      throw new Error(`dollar-quote tag ${t} collides with the payload`);
+    }
+  }
+  const lit = (s) => `${dq}${s}${dq}`;
+  const firstStamp = members[0].name.slice(0, 14);
+  const versionAt = (ms) => new Date(ms).toISOString().replace(/[-:T]/g, "").slice(0, 14);
+  return `BEGIN;\n` +
+    `LOCK TABLE supabase_migrations.schema_migrations IN SHARE ROW EXCLUSIVE MODE;\n` +
+    `DO ${guardTag} BEGIN\n` +
+    // n = the name as normalizeMigrationName() reduces it (path, .sql and a doubled
+    // "<version>_" prefix removed); its stamp as migrationTimestamp() reads it.
+    `  IF EXISTS (SELECT 1 FROM (SELECT version, regexp_replace(regexp_replace(regexp_replace(coalesce(name, ''),\n` +
+    `               '^.*[/\\\\]', ''), '\\.sql$', '', 'i'), '^[0-9]{14}_([0-9]{14}_)', '\\1') AS n\n` +
+    `             FROM supabase_migrations.schema_migrations) l\n` +
+    `             WHERE l.n = ANY (ARRAY[${members.map((m) => lit(m.name)).join(", ")}]::text[])\n` +
+    `                OR COALESCE(substring(l.n from '^([0-9]{14})'), substring(l.n from '([0-9]{14})'), l.version) >= ${lit(firstStamp)}) THEN\n` +
+    `    RAISE EXCEPTION 'BATCH_LEDGER_CHANGED: a batch member is already applied, or the ledger reached %; nothing was applied', ${lit(firstStamp)};\n` +
+    `  END IF;\n` +
+    `END ${guardTag};\n` +
+    // Each version is the apply time plus i seconds, bumped past the highest
+    // version already in the (locked) ledger, so no row can collide with one.
+    members.map((m, i) =>
+      `${m.sql}\n;\n` +
+      `INSERT INTO supabase_migrations.schema_migrations (version, name, statements, created_by)\n` +
+      `SELECT GREATEST(${lit(versionAt(nowMs + i * 1000))}::numeric,\n` +
+      `         COALESCE((SELECT max(version::numeric) FROM supabase_migrations.schema_migrations WHERE version ~ '^[0-9]{14}$'), 0) + 1)::text,\n` +
+      `       ${lit(m.name)}, ARRAY[${lit(m.sql)}], ${lit(createdBy)};\n`).join("") +
+    `COMMIT;`;
+}
+
 export function normalizeMigName(v) {
   // The backslash separator is built rather than written as an escape, so this line
   // survives any future codegen or heredoc that would otherwise eat one of them.
@@ -380,6 +486,14 @@ export function evaluateMigrationApply({
   // the MCP hook included, has no live read, so a migration with a live
   // prerequisite is refused here, whatever approval it carries.
   livePrerequisiteRecheck = false,
+  // Set only by `scripts/apply-migration-file.mjs --batch`, which sends several
+  // migrations in ONE transaction: { members: [{ name, query }] oldest first, index }
+  // where members[index] is this migration. Earlier members count as applied for the
+  // ordering and pending-set checks only. A superseded-batch proof
+  // (write-apply-proofs.mjs --superseded-batch) is read only here, and only when its
+  // whole reviewed manifest is a contiguous run of `members`. Every other door
+  // leaves it unset and never reads those proofs.
+  batch = null,
 } = {}) {
   const stateDir = path.join(projectDir, ".claude", "session-state");
   const targetProject = String(projectId || "").trim();
@@ -400,6 +514,22 @@ export function evaluateMigrationApply({
   if (prerequisite) return block(prerequisite);
   const currentHash = createHash("sha256").update(migQuery).digest("hex");
   const safeName = migName.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 80) || "unknown";
+
+  // BATCH CONTEXT (see the `batch` parameter): strictly ascending stamps, this
+  // migration at `index` with the bytes being transmitted.
+  let batchMembers = null;
+  let batchPredecessors = [];
+  if (batch !== null && batch !== undefined) {
+    batchMembers = batchManifest(batch.members);
+    const i = batch.index;
+    if (!batchMembers || batchMembers.length < 2 || !Number.isInteger(i) || i < 0 || i >= batchMembers.length
+      || batchMembers[i].name !== normalizeMigName(migName) || batchMembers[i].sha256 !== currentHash) {
+      return block(
+        `MIGRATION BATCH GUARD: the batch around "${safeName}" is malformed (two or more members, each a stamped ` +
+        `name with its SQL, strictly ascending, and this migration at its own position with these bytes). Refusing.`);
+    }
+    batchPredecessors = batchMembers.slice(0, i).map((m) => m.name);
+  }
 
   // Make sure the directory exists so future writes work.
   try { mkdirSync(stateDir, { recursive: true }); } catch { /* ignore */ }
@@ -553,6 +683,10 @@ export function evaluateMigrationApply({
   // Hoisted: the owner-approval check at the end refuses a migration the ledger
   // already holds (an approval covers one install).
   let appliedNames = [];
+  // Earlier members of the same one-transaction batch run before this one, so the
+  // ordering and pending-set checks count them as applied. Nothing else does: the
+  // owner-approval check below still reads the real ledger.
+  const queueApplied = () => appliedNames.concat(batchPredecessors);
   {
     const snapPath = path.join(stateDir, "applied-migrations.json");
     // The recapture target must be the project THIS apply is aimed at. Reading it
@@ -642,7 +776,7 @@ export function evaluateMigrationApply({
     }
 
     try {
-      const ordering = checkMigrationOrdering({ name: migName, sql: migQuery, appliedNames });
+      const ordering = checkMigrationOrdering({ name: migName, sql: migQuery, appliedNames: queueApplied() });
       if (!ordering.ok) return block(ordering.reason);
       // Belt-and-braces: an abstention is "no verdict", and `ok: true` there means
       // "unknown", not "fine".
@@ -838,7 +972,7 @@ export function evaluateMigrationApply({
       const pendingCheck = checkPendingMigrations({
         name: migName,
         sql: migQuery,
-        appliedNames,
+        appliedNames: queueApplied(),
         trackedFiles,
         baselineHighWater,
       });
@@ -974,6 +1108,12 @@ export function evaluateMigrationApply({
     if (needsOwner.length) {
       const refusal = refusals[needsOwner[0].category](needsOwner[0]) + OWNER_ROUTE;
       if (!ownerApprovalDoor) return block(refusal);
+      // shortcut: one approval installs one file, so a batch never carries one; build approval-per-member into the batch if a parked file ever needs pairing.
+      if (batch) {
+        return block(`MIGRATION BATCH GUARD: "${migName}" needs Mason's own approval, which a batch apply cannot carry. ` +
+          `If it sits inside a superseded run, the release is BLOCKED: stop and hand it to Mason and Taha (ship.md › ` +
+          `Release-day applies). Never split the run to get past this.\n\n${refusal}`);
+      }
       // Mason's approval may sit in any checkout (2026-11-23: a merge captain carries his yes); it is
       // bound to the exact file, PR and findings, so a sibling's copy can only authorize this apply.
       ownerApprovalDirs = [...new Set([...proofDirs, ...proofSearchDirs(projectDir, listWorktrees)])];
@@ -1059,6 +1199,37 @@ export function evaluateMigrationApply({
     } catch { /* directory unreadable — try the next one, then fall through to block */ }
   }
 
+  // SUPERSEDED BATCH: an original with no ordinary proof may be authorized by a
+  // batch review of the whole run it belongs to, read only on the batch door.
+  let batchSol = null;
+  const batchReasons = [];
+  if (!validProof && !contentMismatchedProof && batchMembers) {
+    const own = normalizeMigName(migName);
+    for (const dir of proofDirs) {
+      let files = [];
+      try { files = readdirSync(dir).filter((f) => f.startsWith("superseded-batch-proof-") && f.endsWith(".json")); } catch { continue; }
+      for (const f of files) {
+        let proof;
+        try { proof = JSON.parse(readFileSync(path.join(dir, f), "utf8")); } catch { continue; }
+        if (!Array.isArray(proof?.originals) || !proof.originals.includes(own)) continue;
+        if (f !== supersededBatchProofFile(proof.manifest?.[0]?.name, proof.manifest?.at?.(-1)?.name)) continue;
+        const problem = supersededBatchProblem({ proof, name: own, members: batchMembers, now, maxAgeMs: MAX_AGE_MS });
+        if (problem) { batchReasons.push(`${f}: ${problem}`); continue; }
+        validProof = { file: f, dir, data: { migration: own, queryHash: currentHash, reviewers: proof.reviewers, findings: "clean" } };
+        batchSol = { queryHash: currentHash, verdict: "clean", model: proof.sol.model, reasoning_effort: proof.sol.reasoning_effort, timestamp: proof.timestamp };
+        break;
+      }
+      if (validProof) break;
+    }
+    if (!validProof && batchReasons.length) {
+      return block(
+        `MIGRATION SUPERSEDED-BATCH GUARD: "${migName}" has no ordinary apply proof, and no superseded-batch proof ` +
+        `covers it in this batch:\n${batchReasons.map((r) => `  - ${r}\n`).join("")}` +
+        `Re-run the batch review on the exact run being applied (node scripts/write-apply-proofs.mjs --superseded-batch ` +
+        `<first> <last> --original <name> ...) and apply that whole run in one --batch call.`);
+    }
+  }
+
   if (!validProof && contentMismatchedProof) {
     const proofHash = String(contentMismatchedProof.data.queryHash || "");
     return block(
@@ -1122,8 +1293,9 @@ export function evaluateMigrationApply({
     // every criterion the single-directory version demanded — clean verdict,
     // exact queryHash, age inside [0, PROOF_MAX_AGE_MS]; the first parseable file is kept
     // only so the block message below can say which criterion failed.
-    let codexProof = null;
-    for (const dir of proofDirs) {
+    // A superseded-batch proof carries its own Sol half (same run); nothing else may stand in for it.
+    let codexProof = batchSol;
+    for (const dir of batchSol ? [] : proofDirs) {
       let candidate = null;
       try { candidate = JSON.parse(readFileSync(path.join(dir, `codex-review-mig-${safeName}.json`), "utf8")); } catch { continue; }
       if (!candidate) continue;
@@ -1181,7 +1353,11 @@ export function evaluateMigrationApply({
     }
     // Carried on the allow verdict so the apply says CodeRabbit was SKIPPED on
     // Mason's waiver, never that its review is clean (Codex App P2 on #1035).
-    const skipped = landing.coderabbitSkippedBy ? { coderabbitSkippedBy: landing.coderabbitSkippedBy } : {};
+    const skipped = {
+      ...(landing.coderabbitSkippedBy ? { coderabbitSkippedBy: landing.coderabbitSkippedBy } : {}),
+      // A batch requires every member to have passed on the same pull request and head.
+      ...(batchMembers ? { landingPullRequest: landing.pullRequest ?? null, landingHead: landing.head ?? null } : {}),
+    };
     // LAST OF ALL, for a parked migration: Mason's `I approve` reply, bound
     // to this exact SQL and to the PR and head the landing gate just confirmed.
     if (ownerApprovalCandidates) {

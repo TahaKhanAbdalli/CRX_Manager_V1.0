@@ -1,6 +1,6 @@
 ---
 name: backup-claude-memory
-description: "Use when the user asks for the CRX Backup Claude Memory workflow; loads the canonical command from .claude/commands/backup-claude-memory.md."
+description: "Use \"back up my memory\" for a private Claude memory snapshot outside the CRX app repository. Loads the canonical CRX command .claude/commands/backup-claude-memory.md."
 ---
 
 # Backup Claude Memory

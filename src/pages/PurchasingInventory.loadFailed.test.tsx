@@ -54,6 +54,10 @@ function replyFor(name: string, rows: unknown): { data: unknown; error: unknown;
 vi.mock('../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../lib/db')>('../lib/db');
   const client = {
+    auth: {
+      getSession: async () => ({ data: { session: { user: { id: 'user-1' } } } }),
+      onAuthStateChange: () => ({ data: { subscription: { unsubscribe: vi.fn() } } }),
+    },
     from: (table: string) => fixedQuery(replyFor(table, H.tables[table] ?? [])),
     rpc: (name: string, args?: { p_limit?: number; p_offset?: number }) => {
       H.rpcCalls.push(name);

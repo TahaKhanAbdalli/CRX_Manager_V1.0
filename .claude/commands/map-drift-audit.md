@@ -1,6 +1,12 @@
+Use "has the workflow map drifted?" to compare the CRX workflow map with verified source and database evidence. Answer questions in chat.
+
+Identify the target from the request and verified checkout. Only production uses the canonical live prompt below. For staging or local requests stop before that prompt. Compare the scoped source and map against verified evidence from the named environment only. Report omissions in chat and never claim the full live audit. For staging only, follow the target and lock procedure in `.claude/commands/review-workflow.md` in an isolated session rooted in the exact review checkout. Verify the staging ref. Use only the staging helper for authorized reads. Hold only your own lock through the last reviewer and always release it in a finally step, including after failure. If any prerequisite is missing, report incomplete coverage. Never fall back to production.
+
+For a question alone, answer in chat from read-only checks. Do not generate a map, create a report file or launch a writing workflow. State what remains unverified and stop. The procedure below is for a requested full audit. Save a report only when requested.
+
 Run the **map-drift audit** — a read-only reconciliation of the app-workflow-map's claims against the live Supabase database + the actual code. Use it to diagnose whether the app's wiring (pages ↔ RPCs ↔ lifecycles ↔ RLS) has drifted from what the map shows, or after a feature/migration changes RPCs, status enums, or tables.
 
-It is **read-only**: it analyzes and writes ONE report file. It does not edit code, apply migrations, deploy, or commit.
+Use one pinned source snapshot throughout. Keep the original checkout unchanged apart from an expressly requested report. Never edit code, apply migrations, deploy or commit.
 
 ## The single source of truth
 
@@ -8,11 +14,11 @@ The full, canonical instructions live in **`docs/audits/map-drift-audit-prompt.m
 
 In summary, that prompt makes you:
 
-- **Step 0** — freshen the map (`npm run generate-map`) and load its claims (the `NODES`/`EDGES` arrays in `docs/app-workflow-map.html` + the hardcoded `DATA_FLOW_EDGES` in `scripts/generate-workflow-map.mjs`).
+- **Step 0** — freshen the map only in an isolated disposable copy of the scoped source (`npm run generate-map`) and load its claims (the `NODES`/`EDGES` arrays in `docs/app-workflow-map.html` + the hardcoded `DATA_FLOW_EDGES` in `scripts/generate-workflow-map.mjs`).
 - **Passes 0–6** — run the seven reconciliation passes against the live DB (project `rhyzpcqhnizqbxphqdkr`) + `src/`:
   0. harvest the map's own auto-checks · 1. asserted-flow verification · 2. RPC reality (missing / overloaded / `search_path`) · 3. lifecycle vs live CHECK constraints · 4. role / RLS coherence · 5. missing connections · 6. **map defects** (where the generator itself is stale).
 - **Adversarial gate** — try to *refute* every BLOCKER/HIGH against live before it enters the report. A finding with no live-confirmed `file:line` / migration / constraint / RPC citation does not count.
-- **Report** — write ONE dated file: `docs/audits/<YYYY-MM-DD>-map-drift-audit.md` (use a real clock for the date — `TZ='America/Chicago' date +%F` — never fabricate it).
+- **Report** — report in chat. Only if requested write one dated file: `docs/audits/<YYYY-MM-DD>-map-drift-audit.md` (use a real clock for the date — `node -p "new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'})"` — never fabricate it).
 
 ## Hard rules (from the prompt)
 

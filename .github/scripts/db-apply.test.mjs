@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { stagingLiquidDensityMigration, stagingStockSplitMigration } from './db-apply.mjs';
-import { planMigrations, dollarTag, wrapperSql, isNoTransaction, stampProblems, refuseTarget, urlRef, fileProblems, sqlSkeleton, ledgerDrift, schemaDiff, applyUserProblem, realStamp, planRestamps, restampPairs, restampSql, unmatchedRestamps, migrationChanges, renameTargetProblem, oneShotListProblems, oneShotStops, ONE_SHOT_STOPS } from './db-apply.mjs';
+import { planMigrations, dollarTag, wrapperSql, isNoTransaction, stampProblems, refuseTarget, urlRef, fileProblems, sqlSkeleton, ledgerDrift, schemaDiff, applyUserProblem, realStamp, planRestamps, restampPairs, restampSql, unmatchedRestamps, migrationChanges, renameTargetProblem, oneShotListProblems, oneShotStops, ONE_SHOT_STOPS, STAGING_ALREADY_HAS, stagingRecordOnly } from './db-apply.mjs';
 
 const f = (stems) => stems.map((s) => `${s}.sql`);
 
@@ -426,4 +426,42 @@ test('ONE_SHOT_STOPS: every check belongs to a listed one-shot whose file exists
     assert.doesNotMatch(sql, /;/, `${stem}: one expression, no statement break`);
   }
   assert.ok(Object.keys(ONE_SHOT_STOPS).some((s) => s.includes('_ki137_')), 'KI-137 has a check');
+});
+
+test('the one pinned never-applied correction is exempt only into staging, off main, and only for its exact blobs', () => {
+  const f = '20270429120000_release_apply_review_fixes_5.sql';
+  const args = (o = {}) => ({ toStaging: true, removedOrEdited: [f], deleted: [], added: [], baseBlob: () => '819d33e09af156cef419cefd1a9ede40674dbcd6', headBlob: () => '29aa6c40aa0d89469a2f61f1811e4ef3ff94923c', onMain: () => false, ...o });
+  assert.deepEqual(migrationChanges(args()).changed, [], 'the pinned edit into staging is not a change');
+  assert.deepEqual(migrationChanges(args({ toStaging: false })).changed, [f], 'into main: refused');
+  assert.deepEqual(migrationChanges(args({ onMain: () => true })).changed, [f], 'once on main (live): refused');
+  assert.deepEqual(migrationChanges(args({ headBlob: () => 'ffffffffffffffffffffffffffffffffffffffff' })).changed, [f], 'any other content: refused');
+  assert.deepEqual(migrationChanges(args({ baseBlob: () => 'ffffffffffffffffffffffffffffffffffffffff' })).changed, [f], 'from any other base: refused');
+  assert.deepEqual(migrationChanges(args({ deleted: [f] })).changed, [f], 'deleting it: refused');
+  const other = '20270429110000_release_apply_review_fixes_4.sql';
+  assert.deepEqual(migrationChanges(args({ removedOrEdited: [other] })).changed, [other], 'any other migration: refused');
+});
+
+test('the two pinned quoting files are recorded on staging only, only after the v0.5.0 originals, and only byte for byte', () => {
+  const [release, handover] = Object.keys(STAGING_ALREADY_HAS.files);
+  const files = new Map([...Object.entries(STAGING_ALREADY_HAS.files), ['20270427160400_quote_first_send_check', 'x']]);
+  const args = (o = {}) => ({ ref: 'fsnjredpmakbmhwowjjt', ledgerNames: new Set([STAGING_ALREADY_HAS.after]), files, ...o });
+  assert.deepEqual(stagingRecordOnly(args()), [release, handover]);
+  assert.deepEqual(stagingRecordOnly(args({ ref: 'rhyzpcqhnizqbxphqdkr' })), [], 'live runs them');
+  assert.deepEqual(stagingRecordOnly(args({ ref: 'local' })), [], 'a local database runs them');
+  assert.deepEqual(stagingRecordOnly(args({ ledgerNames: new Set([release]) })), [], 'staging restored from live does not skip them');
+  assert.deepEqual(stagingRecordOnly(args({ ledgerNames: new Set([STAGING_ALREADY_HAS.after, release]) })), [handover], 'already recorded');
+  assert.throws(() => stagingRecordOnly(args({ files: new Map([[handover, 'edited']]) })), /not the file pinned/);
+  const steps = planMigrations({ files: [...files.keys()].map((n) => `${n}.sql`), highWater: '20270401000000', ledgerNames: args().ledgerNames, oneShots: new Set(stagingRecordOnly(args())), allowOutOfOrder: true }).steps;
+  assert.deepEqual(steps.map((s) => [s.stem, s.run]), [[release, false], ['20270427160400_quote_first_send_check', true], [handover, false]]);
+});
+
+test('stampProblems: the pinned handover may sit below staging\'s newest, but not edited, not under another name, not into main', () => {
+  const [, handover] = Object.keys(STAGING_ALREADY_HAS.files);
+  const base = ['20270427160100_a.sql', `${STAGING_ALREADY_HAS.after}.sql`];
+  const check = (name, o = {}) => stampProblems({ added: [`${name}.sql`], base, head: [...base, `${name}.sql`], mainFiles: ['20270427160400_b.sql'], intoStaging: true, sha: () => STAGING_ALREADY_HAS.files[handover], ...o });
+  assert.deepEqual(check(handover), []);
+  assert.match(check(handover, { sha: () => 'edited' })[0], /not newer than 20270429130000/);
+  assert.match(check('20270427160600_other')[0], /not newer than 20270429130000/);
+  assert.match(check(handover, { intoStaging: false })[0], /not newer than 20270429130000/);
+  assert.match(check(handover, { mainFiles: ['20270427170000_c.sql'] })[0], /newest migration on main/);
 });

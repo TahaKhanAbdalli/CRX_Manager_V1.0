@@ -155,6 +155,29 @@ describe('FieldView: completion submission', () => {
     expect(H.queueAction).not.toHaveBeenCalled();
   });
 
+  it('locks only the submitting Complete form until its delayed reply arrives', async () => {
+    H.online = true;
+    let reply: (value: unknown) => void = () => {};
+    H.completeJob.mockImplementationOnce(() => new Promise((resolve) => { reply = resolve; }));
+    await renderFieldView();
+    const confirm = await openCompleteConfirm('12');
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Complete' }));
+
+    await waitFor(() => expect(H.completeJob).toHaveBeenCalledTimes(1));
+    const card = within(screen.getByRole('button', { name: /J-100/ }).parentElement!);
+    expect(card.getByRole('spinbutton', { name: 'North 40' })).toBeDisabled();
+    expect(card.getByRole('textbox', { name: 'Notes' })).toBeDisabled();
+    expect(card.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+
+    await act(async () => { reply({ data: null, error: { code: 'P0001', message: 'Approval timed out' }, status: 0 }); });
+
+    await waitFor(() => expect(card.getByRole('spinbutton', { name: 'North 40' })).toBeEnabled());
+    expect(card.getByRole('textbox', { name: 'Notes' })).toBeEnabled();
+    expect(card.getByRole('spinbutton', { name: 'North 40' })).toHaveValue(12);
+    expect(H.toast).toHaveBeenCalledWith('error', 'Approval timed out');
+    expect(H.queueAction).not.toHaveBeenCalled();
+  });
+
   it('refuses whitespace-only applied acres with the blank-acres prompt', async () => {
     await renderFieldView();
     const confirm = await openCompleteConfirm('   ');

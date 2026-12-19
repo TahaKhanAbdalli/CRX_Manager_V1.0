@@ -152,7 +152,8 @@ for (const surface of ["claude", "codex"]) {
   ok(!claudeSettings.includes("hold-latch-guard.mjs") && !codexHooks.includes("hold-latch-guard.mjs"),
     "the hold-latch guard is wired in neither manifest");
 }
-eq(postToolModulesFor({ tool_name: "Edit" }, "claude"), ["./posttooluse-migration.mjs", "./dollar-quote-warn.mjs", "./eslint-autofix.mjs","./session-heartbeat.mjs"], "write/edit path is explicit");
+eq(postToolModulesFor({ tool_name: "Edit" }, "claude"), ["./posttooluse-migration.mjs", "./dollar-quote-warn.mjs", "./eslint-autofix.mjs", "./ui-guidance-reminder.mjs", "./session-heartbeat.mjs"], "write/edit path is explicit");
+eq(postToolModulesFor({ tool_name: "apply_patch" }, "codex"), ["./ui-guidance-reminder.mjs"], "Codex's native patch routes the UI reminder");
 eq(postToolModulesFor({ tool_name: "mcp__supabase__apply_migration" }, "codex"), ["./registry-freshness.mjs", "./applied-snapshot-invalidate.mjs"], "Codex apply path is explicit");
 eq(postToolModulesFor({ tool_name: "Bash", tool_input: { command: "git -C C:/x push origin HEAD" } }, "codex"), ["./post-push-dirty-warning.mjs", "./taha-ready-after-sol.mjs"], "a push routes the DIRTY-PR warning and the Taha label check");
 eq(postToolModulesFor({ tool_name: "Bash", tool_input: { command: "gh pr create --base staging --fill" } }, "codex"), ["./taha-ready-after-sol.mjs"], "opening a PR routes the Taha label check");

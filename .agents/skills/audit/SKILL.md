@@ -1,9 +1,11 @@
 ---
 name: audit
-description: Run a full project health audit — SQL validation, frontend validation, doc drift check, lint, build, and tests. Use when the user wants to check if everything is in good shape before committing or deploying.
+description: Full CRX project health audit across SQL, frontend, docs, lint, build and tests. For readiness of current changes before commit use preflight. Questions alone stay read-only.
 ---
 
 # Full Project Audit
+
+For a review or status question use existing evidence and read-only checks. Report unverified areas and stop before installation, builds, tests or writes. The full suite below is for separately authorized validation including explicit standalone requests to run the suite.
 
 Run the project's standing validation gates in one pass — SQL bugs, frontend safety, contract
 and schema drift, dependency audit, doc drift, lint, build, and tests.
@@ -64,7 +66,7 @@ Report PASS or the specific errors.
 ## Step 6: Unit Tests
 
 ```bash
-npm run test -- --reporter=verbose 2>&1 | tail -20
+npm run test -- --reporter=verbose
 ```
 
 Report total tests, passed, failed.

@@ -379,7 +379,9 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: complete_job ran with a NULL p_performed_by: %', v_res2;
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM LIKE 'SMOKE_FAIL%' THEN RAISE; END IF;
-    IF SQLERRM <> 'p_performed_by does not match authenticated user' THEN
+    -- The batch 3a prover stops at 20261019200000, before the public error gained its prefix.
+    IF SQLERRM NOT IN ('p_performed_by does not match authenticated user',
+                       'ACTOR_MISMATCH: p_performed_by does not match authenticated user') THEN
       RAISE EXCEPTION 'SMOKE_FAIL: wrong NULL-actor complete_job refusal: %', SQLERRM;
     END IF;
   END;

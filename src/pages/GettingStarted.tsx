@@ -22,6 +22,7 @@ import {
   BarChart3,
   AlertTriangle,
   Lightbulb,
+  X,
   Target,
   Sprout,
   ArrowDown,
@@ -228,7 +229,7 @@ function FirstCycleTracker() {
           </div>
           {firstIncomplete === -1 ? (
             <div className="mt-4 flex items-center gap-2 text-sm text-crx-green font-medium">
-              <CheckCircle2 className="w-4 h-4" /> You&apos;ve completed a full quote-to-cash cycle. 🎉
+              <CheckCircle2 className="w-4 h-4" /> You&apos;ve completed a full quote-to-cash cycle.
             </div>
           ) : (
             <div className="mt-4 flex items-center gap-3 rounded-lg bg-amber-50 border border-amber-200 p-3">
@@ -591,30 +592,30 @@ export default function GettingStarted() {
           {!isDriver && (
             <>
               <li className="flex gap-2">
-                <span className="text-red-500 font-bold shrink-0">✕</span>
+                <X className="w-4 h-4 mt-0.5 text-red-500 shrink-0" aria-hidden="true" />
                 <span><strong>Forgetting to post invoices.</strong> Draft invoices don&apos;t affect AR balances. If a customer says they don&apos;t owe anything, check if the invoice is still in &quot;Draft&quot; status.</span>
               </li>
               <li className="flex gap-2">
-                <span className="text-red-500 font-bold shrink-0">✕</span>
+                <X className="w-4 h-4 mt-0.5 text-red-500 shrink-0" aria-hidden="true" />
                 <span><strong>Over-promising inventory.</strong> Always check &quot;Net Free&quot; (not just &quot;Available&quot;) before quoting. Available includes prebooked quantities that are already spoken for.</span>
               </li>
               <li className="flex gap-2">
-                <span className="text-red-500 font-bold shrink-0">✕</span>
+                <X className="w-4 h-4 mt-0.5 text-red-500 shrink-0" aria-hidden="true" />
                 <span><strong>Leaving committed sections as Maybe.</strong> If a customer has committed, set those sections to Firm and send the quote. Otherwise, another quote could promise the same inventory.</span>
               </li>
             </>
           )}
           <li className="flex gap-2">
-            <span className="text-red-500 font-bold shrink-0">✕</span>
+            <X className="w-4 h-4 mt-0.5 text-red-500 shrink-0" aria-hidden="true" />
             <span><strong>Skipping the signature on delivery.</strong> Completing without a name in the &quot;Signed By&quot; field means no proof of delivery. Always get it.</span>
           </li>
           <li className="flex gap-2">
-            <span className="text-red-500 font-bold shrink-0">✕</span>
+            <X className="w-4 h-4 mt-0.5 text-red-500 shrink-0" aria-hidden="true" />
             <span><strong>Not taking delivery photos.</strong> Photos are your proof that the right products were dropped at the right location. Take at least one per stop.</span>
           </li>
           {!isDriver && (
             <li className="flex gap-2">
-              <span className="text-red-500 font-bold shrink-0">✕</span>
+              <X className="w-4 h-4 mt-0.5 text-red-500 shrink-0" aria-hidden="true" />
               <span><strong>Editing product prices in the middle of a season.</strong> Existing quotes and orders keep their original prices — only new quotes pick up the change. This is by design.</span>
             </li>
           )}

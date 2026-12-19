@@ -140,7 +140,19 @@ export function summarizeSizeResults(root, results, parseSource) {
   return sortKeys(size);
 }
 
-// Count native JSX controls only; strings, comments and component names are not controls.
+// DESIGN.md › Looks generated: avoid. Emoji and symbol characters used as icons on screens, and
+// gradients. Counted in the string and JSX text of .tsx screen code only: comments, PDFs (.ts) and
+// the kit are out of scope. Each match counts once.
+// Whole symbol and dingbat blocks (\u2600 \u2605 \u26A0 \u2713 \u2716 \u2757 ...), \u2139, \u2B50 and picture emoji; arrows (\u2192) are text, not icons.
+export const EMOJI_ICON_RE = /[\u2139\u2600-\u27BF\u2B50-\u2B55\u{1F300}-\u{1FAFF}]/gu;
+export const GRADIENT_RE = /\b(?:bg-gradient-to-[a-z]+|bg-linear-to-[a-z]+|bg-radial(?:-[a-z-]+)?|bg-conic(?:-[a-z-]+)?|bg-clip-text)\b|\b(?:linear|radial|conic)-gradient\(/g;
+// git grep -P prefilter for files the two patterns above can match; keep it in step with them.
+export const LOOKS_GENERATED_GREP = '(*UTF)[\\x{2139}\\x{2600}-\\x{27BF}\\x{2B50}-\\x{2B55}\\x{1F300}-\\x{1FAFF}]|gradient|bg-(?:linear|radial|conic|clip-text)';
+// Kinds this file added after the baseline existed; a base branch's baseline may not have them yet.
+export const LOOKS_GENERATED_KINDS = ['emojiIcons', 'gradients'];
+
+// Count native JSX controls, plus emoji/symbol icons and gradients in .tsx string and JSX text.
+// Comments and component names are never counted.
 export function summarizeNativeControls(root, files, parseSource) {
   const controls = {};
   for (const filePath of files) {
@@ -148,7 +160,16 @@ export function summarizeNativeControls(root, files, parseSource) {
     if (!file.startsWith('src/') || file.startsWith('src/components/ui/') ||
         /\.(?:test|spec)\.[jt]sx?$|(?:^|\/)(?:tests|__tests__)\//.test(file)) continue;
     const counts = { selects: 0, dateTimeInputs: 0 };
+    const looks = { emojiIcons: 0, gradients: 0 };
+    const screenFile = file.endsWith('.tsx');
+    const countText = (text) => {
+      if (!screenFile || typeof text !== 'string') return;
+      looks.emojiIcons += (text.match(EMOJI_ICON_RE) || []).length;
+      looks.gradients += (text.match(GRADIENT_RE) || []).length;
+    };
     const walk = (node) => {
+      if (node.type === 'JSXText' || (node.type === 'Literal' && typeof node.value === 'string')) countText(node.value);
+      if (node.type === 'TemplateElement') countText(node.value?.cooked ?? node.value?.raw);
       if (node.type === 'JSXOpeningElement' && node.name.type === 'JSXIdentifier') {
         if (node.name.name === 'select') counts.selects++;
         // The kit's <Input> passes type through, so <Input type="date"> is still the browser's picker.
@@ -161,14 +182,15 @@ export function summarizeNativeControls(root, files, parseSource) {
         }
       }
       for (const [field, value] of Object.entries(node)) {
-        if (['parent', 'loc', 'range'].includes(field)) continue;
+        if (['parent', 'loc', 'range', 'tokens', 'comments'].includes(field)) continue;
         for (const child of Array.isArray(value) ? value : [value]) {
           if (child && typeof child.type === 'string') walk(child);
         }
       }
     };
     walk(parseSource(filePath));
-    if (counts.selects || counts.dateTimeInputs) controls[file] = counts;
+    for (const [kind, count] of Object.entries(looks)) if (count) counts[kind] = count;
+    if (Object.values(counts).some(Boolean)) controls[file] = counts;
   }
   return sortKeys(controls);
 }
@@ -222,7 +244,9 @@ export function findRegressions(baseline, current) {
   for (const [file, counts] of Object.entries(current.nativeControls || {})) {
     for (const [kind, count] of Object.entries(counts)) {
       const allowed = baseline.nativeControls?.[file]?.[kind] || 0;
-      if (count > allowed) regressions.push(`${file}: native ${kind} — ${count} found, baseline allows ${allowed}; see docs/workflows/UI_PATTERNS.md#ui-rulebook-check-before-every-ui-pr`);
+      if (count > allowed) regressions.push(LOOKS_GENERATED_KINDS.includes(kind)
+        ? `${file}: ${kind === 'emojiIcons' ? 'emoji or symbol icons' : 'gradients'} — ${count} found, baseline allows ${allowed}; ${kind === 'emojiIcons' ? 'use a Lucide icon next to a text label' : 'use a flat brand colour'}, see DESIGN.md › Looks generated: avoid`
+        : `${file}: native ${kind} — ${count} found, baseline allows ${allowed}; see docs/workflows/UI_PATTERNS.md#ui-rulebook-check-before-every-ui-pr`);
     }
   }
   return regressions;
@@ -246,7 +270,7 @@ export function findImprovements(baseline, current) {
   for (const [file, counts] of Object.entries(baseline.nativeControls || {})) {
     for (const [kind, allowed] of Object.entries(counts)) {
       const count = current.nativeControls?.[file]?.[kind] || 0;
-      if (count < allowed) improvements.push(`${file}: native ${kind} ${allowed} -> ${count}`);
+      if (count < allowed) improvements.push(`${file}: ${LOOKS_GENERATED_KINDS.includes(kind) ? '' : 'native '}${kind} ${allowed} -> ${count}`);
     }
   }
   return improvements;

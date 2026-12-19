@@ -67,9 +67,12 @@ vi.mock('../lib/db', () => ({
       }
       const paged = {
         order: () => paged,
-        range: (from: number, to: number) => pending.then((r) => (r.data
-          ? { data: r.data.slice(from, to + 1), error: null, count: r.data.length }
-          : r)),
+        range: (from: number, to: number) => {
+          const page = pending.then((r) => (r.data
+            ? { data: r.data.slice(from, to + 1), error: null, count: r.data.length }
+            : r));
+          return { abortSignal: () => page };
+        },
       };
       return paged;
     },
@@ -116,6 +119,33 @@ beforeEach(() => {
 afterEach(() => { cleanup(); });
 
 describe('SalesReports cost columns', () => {
+  it('#3675: refuses an admin grouped report with masked amounts', async () => {
+    H.auth.role = 'admin';
+    H.summaryRow = summaryRow(false);
+    render(<MemoryRouter initialEntries={['/?tab=by_product']}><SalesReports /></MemoryRouter>);
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded completely');
+    expect(screen.queryByText('Total Revenue')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'CSV' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'PDF' })).toBeDisabled();
+  });
+
+  it('#3679: hides masked profit on an open admin page after a server-side demotion', async () => {
+    H.auth.role = 'admin';
+    H.detailRow = row(12, 8, 40);
+    render(<MemoryRouter><SalesReports /></MemoryRouter>);
+    expect(await screen.findByText('40%')).toBeInTheDocument();
+
+    H.detailRow = { ...row(null, null, null), product_name: 'After demotion' };
+    fireEvent.change(screen.getByLabelText('End Date'), { target: { value: '2026-10-31' } });
+    expect(await screen.findByText('After demotion')).toBeInTheDocument();
+    expect(screen.queryByText('Total Profit')).not.toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: /^Cost/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'CSV' }));
+    fireEvent.click(screen.getByRole('button', { name: 'PDF' }));
+    expect(sensitiveHeaders(vi.mocked(exportToCSV).mock.calls[0][1].map(c => c.header))).toEqual([]);
+    expect(sensitiveHeaders(vi.mocked(downloadReportPdf).mock.calls[0][0].columns.map(c => c.header))).toEqual([]);
+  });
+
   it.each([
     { role: 'sales_rep' as const, showsCost: false, table: [], csv: [], pdf: [] },
     { role: 'admin' as const, showsCost: true, table: ['Cost', 'Profit', 'Margin'], csv: ['Cost', 'Profit', 'Margin %'], pdf: ['Profit', 'Margin'] },

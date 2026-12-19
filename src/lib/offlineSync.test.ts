@@ -562,9 +562,20 @@ describe('syncPendingActions', () => {
     expect(result).toEqual({ ...EMPTY_RESULT, deferred: 1 });
   });
 
-  it('treats the canonical ACTOR_MISMATCH token as a deferred session mismatch', async () => {
-    mockGetPendingActions.mockResolvedValue([makeAction({ retryCount: 1 })]);
-    mockRpc.mockResolvedValue({ error: { message: 'ACTOR_MISMATCH' } });
+  it.each([
+    'ACTOR_MISMATCH',
+    'ACTOR_MISMATCH: p_performed_by does not match authenticated user',
+  ])('defers a job completion on a session mismatch for %s', async (message) => {
+    const key = 'complete_job:user-1:test-key';
+    mockGetPendingActions.mockResolvedValue([makeAction({
+      operation: 'complete_job',
+      entityTable: 'jobs',
+      entityId: 'job-1',
+      idempotencyKey: key,
+      params: { p_job_id: 'job-1', p_applied_info: {}, p_performed_by: 'user-1', p_idempotency_key: key },
+      retryCount: 1,
+    })]);
+    mockRpc.mockResolvedValue({ error: { message } });
 
     const result = await syncPendingActions('user-1');
 

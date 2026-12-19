@@ -17,7 +17,9 @@
 //   * CodeRabbit's latest verdict is APPROVED on that exact head, nothing is
 //     CHANGES_REQUESTED, and the newest run of every check is green (CLEAN);
 //   * a fresh gpt-6.2-sol/high merge proof is bound to that head and to GitHub's
-//     real base — the same proof the merge gates require.
+//     real base — the same proof the merge gates require. The release PR
+//     (release/next) needs none of its own since 2026-12-17 (Mason: "Feel free
+//     to take Sol out of the release gate"); a hotfix still does.
 // Anything unreadable fails CLOSED. The same predicates as the merge gates are
 // imported, never re-derived.
 
@@ -489,7 +491,7 @@ function evaluate({ dir, migName, queryHash, now, git, gh, listWorktrees, sessio
       fresh = false;
     }
     if (!fresh) {
-      return refuse(`${number}'s head ${head.slice(0, 12)} does not contain staging's tip ${stagingTip.slice(0, 12) || "(unreadable)"}: staging moved after the release guard ran. Wait for the bot to refresh release/next (no staging merges during the release), then re-run the checks and Sol.`);
+      return refuse(`${number}'s head ${head.slice(0, 12)} does not contain staging's tip ${stagingTip.slice(0, 12) || "(unreadable)"}: staging moved after the release guard ran. Wait for the bot to refresh release/next (no staging merges during the release), then re-run the checks.`);
     }
   }
   // Every proof is read first, so a carried skip can find Mason's own acceptance in any folder (2026-11-22).
@@ -503,12 +505,13 @@ function evaluate({ dir, migName, queryHash, now, git, gh, listWorktrees, sessio
       }
     } catch { /* an unreadable directory holds no proof — keep looking */ }
   }
-  // A proof counts only for the review it records: a main review, under the release-only rules only for the
-  // release PR. A proof that records no review kind is refused (Sol r8 on #2226; Sol r1 HIGH 3 and LOW).
-  const reviewFits = (data) => data?.review_ref === "origin/main"
-    && (data?.release_rules === false || (data?.release_rules === true && headRef === "release/next"));
+  // A proof counts only for the review it records: a main review, never one made under the release-only rules.
+  // A proof that records no review kind is refused (Sol r8 on #2226; Sol r1 HIGH 3 and LOW).
+  const reviewFits = (data) => data?.review_ref === "origin/main" && data?.release_rules === false;
   // A carried repeat skip is for staging PRs only, never a live apply, whatever the outer mode (Sol, 2026-11-23).
-  const proven = proofs.some((data) => reviewFits(data)
+  // The release needs no second Sol on its head (Mason, 2026-12-17): its PRs had theirs before staging, the guard and
+  // staging-tip checks above prove it holds nothing else, and each migration still needs its own apply proofs.
+  const proven = headRef === "release/next" || proofs.some((data) => reviewFits(data)
     && proofValid(data, head, now, baseSha, APPLY_SOL_PROOF_MAX_AGE_MS)
     && !usesCarriedSkip(data)
     && ownerAcceptedForPr(data, { number: pr.number, url: pr.url, exactHead: String(data.head_sha).toLowerCase() === String(head).toLowerCase(), proofs, nowMs: now }));

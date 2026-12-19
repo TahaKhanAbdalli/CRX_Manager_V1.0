@@ -36,8 +36,13 @@
 //   variable absent, not merely empty) from Credential Manager target
 //   `Supabase CLI:supabase`, read in memory and never printed.
 //
+//   Superseded run (ship.md › Release-day applies): several pending migrations,
+//   oldest first, in ONE transaction, each through the full gate:
+//     node scripts/apply-migration-file.mjs --batch <oldest>.sql <next>.sql ... [--confirm]
+//
 //   Flags:
 //     --confirm            actually transmit. Without it this is a dry run.
+//     --batch              apply every listed file in one transaction (2+ files).
 //     (no --name flag: the ledger name is derived from the filename — see LEDGER NAME)
 //     --created-by <who>   ledger created_by (default: the CRX ledger convention)
 //
@@ -59,18 +64,20 @@
 //   after every other proof, and this script marks it used before transmitting,
 //   so each approval installs one migration once.
 
-import { readFileSync, existsSync, rmSync, realpathSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync, rmSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import {
+  batchTransactionSql,
   evaluateMigrationApply,
   resolveMigrationSource,
   MIGRATION_SOURCE_SUBDIR,
   CRX_PRODUCTION_REF,
 } from "../.claude/hooks/migration-apply-lib.mjs";
 import { assertWrappable } from "../.claude/hooks/migration-wrappability-lib.mjs";
-import { checkLiveMigrationOrdering } from "../.claude/hooks/migration-ordering-lib.mjs";
+import { checkLiveMigrationOrdering, ledgerRowsToNames } from "../.claude/hooks/migration-ordering-lib.mjs";
+import { checkPendingMigrations } from "../.claude/hooks/migration-pending-lib.mjs";
 import { checkLivePrerequisite, prerequisiteFor, prerequisiteGuardSql } from "../.claude/hooks/migration-prerequisite-lib.mjs";
 import { assertApprovalStillValid, ownerOnceGuardSql, recordUsedApproval } from "../.claude/hooks/owner-approval-lib.mjs";
 import { CREDENTIAL_TARGET, readCredentialToken } from "./lib/supabase-credential.mjs";
@@ -150,12 +157,23 @@ rejectedFlag("--name",
   "by substring while the ordering gate reads the supplied stamp, so stale SQL can be presented as the newest " +
   "migration. Rename the FILE if the ledger name must change.");
 
-const positional = argv.filter((a, i) => !a.startsWith("--") && !argv[i - 1]?.startsWith("--"));
-const filePath = positional[0];
-if (!filePath) {
+// --batch takes no value; every other flag but --confirm does.
+const VALUELESS = new Set(["--confirm", "--batch"]);
+const positional = argv.filter((a, i) => !a.startsWith("--") && !(argv[i - 1]?.startsWith("--") && !VALUELESS.has(argv[i - 1])));
+const batchMode = argv.includes("--batch");
+if (!positional[0]) {
   die(1,
     "apply-migration-file: no migration file given.\n" +
-    "  node scripts/apply-migration-file.mjs supabase/migrations/<file>.sql [--confirm]");
+    "  node scripts/apply-migration-file.mjs supabase/migrations/<file>.sql [--confirm]\n" +
+    "  node scripts/apply-migration-file.mjs --batch <oldest>.sql <next>.sql ... [--confirm]");
+}
+// BATCH (superseded pairs, ship.md › Release-day applies): several pending
+// migrations, oldest first, in ONE transaction, so a migration whose live review
+// passed only together with its fix-forward never sits on live without the fix.
+if (batchMode ? positional.length < 2 : positional.length !== 1) {
+  die(1, batchMode
+    ? "apply-migration-file: --batch needs two or more migration files, oldest first."
+    : "apply-migration-file: give exactly one migration file (several go in one transaction only with --batch).");
 }
 
 const confirm = argv.includes("--confirm");
@@ -185,6 +203,10 @@ const createdBy = flagValue(argv, "--created-by") || DEFAULT_CREATED_BY;
 const projectId = CRX_PRODUCTION_REF;
 
 const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+
+// Everything from here to the wrappability check is per file; a batch runs it for
+// each member before anything else.
+function prepareMember(filePath) {
 const absFile = path.resolve(process.cwd(), filePath);
 if (!existsSync(absFile)) die(1, `apply-migration-file: no such file — ${absFile}`);
 
@@ -349,6 +371,16 @@ try {
 }
 console.log("Wrappability: no transaction control, nothing non-transactional — safe to wrap.");
 console.log("");
+return { absFile, sql, migName, queryHash };
+}
+
+const members = positional.map(prepareMember);
+{
+  const stamps = members.map((m) => m.migName.slice(0, 14));
+  if (stamps.some((s, i) => i > 0 && s <= stamps[i - 1])) {
+    die(1, `apply-migration-file: --batch members must be in strictly ascending stamp order, oldest first (got ${members.map((m) => m.migName).join(", ")}).`);
+  }
+}
 
 // ── FRESH VIEW OF MAIN ─────────────────────────────────────────────────────
 // The review proofs may now be up to 24 hours old (Mason, 2026-10-29), so the
@@ -397,9 +429,164 @@ if (token) {
   console.log("No token: the gate judges the snapshot on disk. Set SUPABASE_ACCESS_TOKEN, or run on Mason's PC, to refresh that from the live ledger first.");
 }
 
+// ── BATCH: every member through the full gate, then ONE transaction ─────────
+if (batchMode) {
+  await applyBatch();
+  process.exit(0);
+}
+
+async function applyBatch() {
+  const n = members.length;
+  const batchMembers = members.map((m) => ({ name: m.migName, query: m.sql }));
+
+  // The pending-set check stops an OLDER migration being left out; this stops a
+  // NEWER one: the batch must end at the newest migration this checkout holds that
+  // the ledger lacks, so a release cannot go live missing its later migrations.
+  {
+    // Reuse the pending-set check's ONE-TO-ONE attribution (a ledger row vouches for
+    // one file, so an applied twin cannot hide a later file sharing its slug; Codex
+    // P2, PR #3976): a probe newer than everything, with the last member's stamp as
+    // the floor, so only files after the batch count. Anything short of a clean
+    // verdict refuses.
+    let appliedNames;
+    try {
+      const snap = JSON.parse(readFileSync(path.join(projectDir, ".claude", "session-state", "applied-migrations.json"), "utf8"));
+      appliedNames = ledgerRowsToNames(Array.isArray(snap) ? snap : snap?.applied);
+    } catch (err) {
+      die(2, `BATCH REFUSED: could not read the applied-migration snapshot to check for later pending migrations (${err?.message || err}).`);
+    }
+    const last = members.at(-1).migName;
+    // The members' own (provenance-checked) folder, not wherever the command ran from.
+    const tail = checkPendingMigrations({
+      name: "99999999999999_batch_tail_probe",
+      sql: "",
+      appliedNames,
+      trackedFiles: readdirSync(path.dirname(members.at(-1).absFile)).filter((f) => /^\d{14}_.*\.sql$/i.test(f)),
+      baselineHighWater: last.slice(0, 14),
+    });
+    if (tail.abstained) {
+      die(2, `BATCH REFUSED: could not tell which migrations after ${last} are still pending (${tail.abstainReason}).`);
+    }
+    const later = tail.pending ?? [];
+    if (later.length) {
+      die(2, `BATCH REFUSED: this checkout holds pending migration(s) newer than the batch's last member ${last}:\n` +
+        later.map((l) => `  ${l}\n`).join("") +
+        `A release goes live as ONE batch holding every pending release migration (ship.md › Release-day applies). Add them, oldest first.`);
+    }
+  }
+  // Runs once up front and again just before transmitting (Sol HIGH, PR #3976): the
+  // live reads between them take time, and Taha's window or the release head can
+  // change meanwhile. Returns the one `#PR@head` every member passed on.
+  const gateAll = () => {
+  const verdicts = [];
+  for (const [i, m] of members.entries()) {
+    const where = `batch member ${i + 1} of ${n} (${m.migName})`;
+    // A live prerequisite is re-counted inside its own transaction lock by the
+    // one-file door only; a batch cannot carry it.
+    if (prerequisiteFor(m.migName, m.sql)) {
+      die(2, `BATCH REFUSED at ${where}: it has a live prerequisite (#2193), which only the one-file apply checks. ` +
+        `If it sits inside a superseded run the release is BLOCKED: stop and hand it to Mason and Taha.`);
+    }
+    let v;
+    try {
+      v = evaluateMigrationApply({
+        name: m.migName,
+        query: m.sql,
+        projectId,
+        projectDir,
+        cwd: process.cwd(),
+        requireExactProofName: true,
+        ownerApprovalDoor: true,
+        ownerSessionId: process.env.CLAUDE_CODE_SESSION_ID,
+        liveOrderingRecheck: true,
+        livePrerequisiteRecheck: true,
+        batch: { members: batchMembers, index: i },
+      });
+    } catch (err) {
+      die(2, `APPLY GATE ERROR at ${where}: the gate evaluation itself failed (${err?.message || err}). Refusing to transmit.`);
+    }
+    if (v?.decision !== "allow") die(2, `APPLY GATE REFUSED at ${where}\n\n${withRestampHint(v?.reason || "(no reason returned — treating as refusal)")}`);
+    if (v.ownerApproval) die(2, `APPLY GATE: ${where} carried an owner approval, which a batch never uses. Refusing.`);
+    if (v.coderabbitSkippedBy) console.log(`CODERABBIT SKIPPED for ${m.migName}: PR #${v.coderabbitSkippedBy.pullRequest} (Mason's waiver, valid until ${v.coderabbitSkippedBy.expiresAt}).`);
+    verdicts.push(v);
+  }
+  // One release: every member must have passed on the same pull request and head.
+  const landings = new Set(verdicts.map((v) => `#${v.landingPullRequest}@${v.landingHead}`));
+  if (landings.size !== 1 || verdicts.some((v) => !v.landingPullRequest || !v.landingHead)) {
+    die(2, `BATCH REFUSED: the members did not all pass on one pull request and head (${[...landings].join(", ")}). Stop and re-check the release head.`);
+  }
+  return [...landings][0];
+  };
+  const landing = gateAll();
+  console.log(`APPLY GATE PASSED for all ${n} batch members on PR ${landing}.`);
+
+  if (!confirm) {
+    console.log("");
+    console.log(`DRY RUN — nothing was transmitted. Re-run with --confirm to apply all ${n} in ONE transaction.`);
+    return;
+  }
+  if (!token) die(1, "apply-migration-file: no token, so there is no way to reach the management API. Do not write it to a file.");
+
+  // Every member must get a real ordering verdict from the live ledger (an
+  // abstention is not a pass). The in-transaction check below is the authority.
+  for (const m of members) {
+    const live = await checkLiveMigrationOrdering({ fetchImpl: fetch, projectId, token, name: m.migName, sql: m.sql });
+    if (!live.ok) die(2, withRestampHint(live.reason));
+    if (!live.newestApplied) die(2, `LIVE ORDERING RE-CHECK reached no verdict for ${m.migName}. Refusing to transmit.`);
+  }
+  console.log(`Live ordering re-check passed for all ${n} members.`);
+
+  // Final authorization, the last step before the SQL is built and sent.
+  const finalLanding = gateAll();
+  if (finalLanding !== landing) {
+    die(2, `BATCH REFUSED: the release moved from ${landing} to ${finalLanding} during the live checks. Nothing was transmitted; re-run from the new head.`);
+  }
+  console.log(`Final apply gate re-check passed on PR ${finalLanding}.`);
+
+  let wrapped;
+  try {
+    wrapped = batchTransactionSql({ members: members.map((m) => ({ name: m.migName, sql: m.sql })), createdBy, nowMs: Date.now() });
+  } catch (err) {
+    die(2, `apply-migration-file: ${err?.message || err}. Refusing to transmit.`);
+  }
+
+  const snapshotPath = path.join(projectDir, ".claude", "session-state", "applied-migrations.json");
+  try {
+    if (existsSync(snapshotPath)) rmSync(snapshotPath);
+  } catch (err) {
+    die(2, `apply-migration-file: could not invalidate the applied-migration snapshot (${err?.message || err}). Refusing to transmit.`);
+  }
+  console.log("");
+  console.log(`Transmitting ${Buffer.byteLength(wrapped, "utf8")} bytes (${n} migrations + ledger rows, ONE transaction)…`);
+  const unknown = (why) =>
+    `BATCH OUTCOME UNKNOWN — ${why}.\nDo NOT assume nothing was applied. Read the live ledger ` +
+    `(select version, name from supabase_migrations.schema_migrations order by version) and look for ` +
+    `${members.map((m) => m.migName).join(", ")}: all present = applied, none present = rolled back. ` +
+    `A retry is refused inside the transaction if any member landed.`;
+  let res;
+  try {
+    res = await fetch(`https://api.supabase.com/v1/projects/${projectId}/database/query`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ query: wrapped }),
+    });
+  } catch (err) {
+    die(3, unknown(`the request failed before an answer came back (${err?.message || err})`));
+  }
+  const bodyText = await res.text().catch(() => "");
+  if (!res.ok) die(3, `APPLY FAILED — HTTP ${res.status}\n${bodyText}\n\n${unknown("the server answered with an error")}`);
+  console.log(`APPLY OK — HTTP ${res.status} (${n} migrations in one transaction)`);
+  console.log(bodyText.slice(0, 2000));
+  console.log("");
+  console.log("Refreshing the applied-migration snapshot…");
+  const failed = await refreshSnapshotFromLive(token);
+  if (failed) die(4, `APPLY COMMITTED, SNAPSHOT NOT REBUILT — ${failed}. All ${n} migrations ARE applied; regenerate the snapshot before the next apply.`);
+}
+
 // ── THE GATE ───────────────────────────────────────────────────────────────
 // Identical rule book to the PreToolUse hook. A throw here is a refusal, never
 // a pass: the gate being in an unknown state is exactly when not to transmit.
+const { sql, migName, queryHash } = members[0];
 let verdict;
 try {
   verdict = evaluateMigrationApply({

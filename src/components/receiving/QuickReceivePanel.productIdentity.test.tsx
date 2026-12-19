@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
@@ -140,6 +140,29 @@ describe('QuickReceivePanel Product identity', () => {
       }
       return { data: null, error: new Error(`Unexpected RPC ${name}`) };
     });
+  });
+
+  it('does not replace an edit screen with a receipt finishing its PDF', async () => {
+    let finishPdf!: () => void;
+    vi.mocked(downloadReceivingPdf).mockImplementationOnce(() => new Promise<void>((resolve) => { finishPdf = resolve; }));
+    render(<MemoryRouter><QuickReceivePanel /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Product' }));
+    fireEvent.click(await screen.findByRole('button', { name: /select product/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /SKU-B.*Family B/i }));
+    fireEvent.change(screen.getByRole('spinbutton', { name: /quantity received/i }), { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: /review & match/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /confirm & receive/i }));
+    await waitFor(() => expect(downloadReceivingPdf).toHaveBeenCalledTimes(1));
+
+    const back = screen.getByRole('button', { name: /back to edit/i });
+    expect(back).toBeDisabled();
+    fireEvent.click(back);
+    expect(back).toBeDisabled();
+    await act(async () => { finishPdf(); });
+
+    expect(await screen.findByText(/successfully received 1 item allocation/i)).toBeInTheDocument();
+    expect(mocks.toast.mock.calls.filter(([type]) => type === 'success')).toHaveLength(1);
+    expect(mocks.rpc.mock.calls.filter(([name]) => name === 'receive_po_items')).toHaveLength(1);
   });
 
   it.each(['split', 'reversed', 'server', 'override', 'filled', 'stale', 'missing', 'leave'])('sends Short only on partial allocations for %s', async (scenario) => {

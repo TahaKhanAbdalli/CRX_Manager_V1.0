@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-02T00:00:00Z",
+  "generatedAt": "2026-12-14T00:00:00Z",
   "title": "Design System: CRX Manager",
   "extensions": {
     "colorMeta": {
@@ -52,8 +52,8 @@
       "name": "Primary Button",
       "kind": "button",
       "refersTo": "button-primary",
-      "description": "Main action on a screen; trailing chevron by default.",
-      "html": "<button class=\"ds-btn ds-btn-primary\"><span>Create quote</span><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m9 18 6-6-6-6\"/></svg></button>",
+      "description": "One per screen: the next step for the record. Shows the › arrow only when it moves to another page or the next step (`showChevron`); Save, Delete, Confirm and New never show it.",
+      "html": "<button class=\"ds-btn ds-btn-primary\"><span>Start delivery</span><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m9 18 6-6-6-6\"/></svg></button>",
       "css": ".ds-btn { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.5rem 1rem; font: 500 0.875rem/1.25rem Inter, system-ui, sans-serif; border-radius: 0.5rem; border: none; cursor: pointer; transition: all 150ms ease-in-out; } .ds-btn-primary { background: #1a7a50; color: #fff; box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05); } .ds-btn-primary:hover, .ds-btn-primary:active { background: #166340; } .ds-btn-primary:focus-visible { outline: none; box-shadow: 0 0 0 3px rgb(26 122 80 / 0.3); }"
     },
     {
@@ -122,33 +122,43 @@
   ],
   "narrative": {
     "northStar": "The Farm Office Ledger",
-    "overview": "CRX Manager is an operations tool, not a showcase. Office staff work in it all day on desktop; drivers and applicators use it on phones in trucks and fields. Every screen favours scanability and consistency over expression: a warm cream page, white cards with hairline borders, one deep brand green that marks action and the current place, and a condensed heading face that keeps titles compact.\n\nThe brand is fixed. In November 2026 the owner approved deepening the green for readability (from #28A26A to the current crx-green) while keeping everything else. New screens extend this system; they never restyle it. Any visual change beyond what a task needs requires the owner's approval.",
+    "overview": "CRX Manager is an operations tool, not a showcase. Office staff work in it all day on desktop; drivers and applicators use it on phones in trucks and fields. Every screen favours scanability and consistency over expression: a warm cream page, white cards with hairline borders, one deep brand green that marks action and the current place, and a condensed heading face that keeps titles compact.\n\nThe brand is fixed. In November 2026 the owner approved deepening the green for readability (from #28A26A to the current crx-green) while keeping everything else. New screens extend this system; they never restyle it. Any visual change beyond what a task needs requires the owner's approval.\n\nThe app-wide look is Style D, compact and bold (chosen November 2026): large bold page titles, `SectionCard` bands with a green icon tile, label-left rows, a dark `PhoneHeader` and one pinned green action on phones. New screens start from the `new-page` skill's Style D starters; older screens move over when rebuilt. Taha's UI rulebook at the top of `docs/workflows/UI_PATTERNS.md` is the check before every screen PR, and `DESIGN.md` is the full reference.",
     "keyCharacteristics": [
       "Light theme only: cream page, white surfaces, near-black text.",
       "One brand green, used for primary actions, active navigation and the heading accent word.",
       "Status is shown with soft, pill-shaped badges in stock Tailwind hues, never in the brand green.",
       "Dark charcoal sidebar on desktop; a bottom navigation bar on phones.",
-      "Lucide line icons only."
+      "Lucide line icons only.",
+      "Style D screens: big bold titles, cream-dark section bands with a green icon tile, label-left rows.",
+      "Reads as a working ag-chem tool, never a template: no gradients, no emoji icons, no rows of identical icon cards."
     ],
     "rules": [
       { "name": "The One Green Rule", "body": "The brand green is the crx-green token family and nothing else. Never use raw Tailwind `green-*` or `emerald-*` classes to mean \"brand\" or \"primary\". Emerald is reserved for the success status colour.", "section": "colors" },
       { "name": "The Named Token Rule", "body": "Colours come from named tokens. Raw hex values appear only in `src/index.css` and `src/lib/pdfTheme.ts` (plus the pre-render loading screen in `index.html`). PDFs use `CRX_GREEN` from `pdfTheme.ts`, which mirrors crx-green.", "section": "colors" },
       { "name": "The Status Is Not Brand Rule", "body": "A green badge means \"done/paid/success\", never \"this is CRX\". Keep status colours on the Badge map so a status looks the same on every screen.", "section": "colors" },
-      { "name": "The Split Heading Rule", "body": "Titles may pair a Charcoal semibold word with a light crx-green accent word (\"Customer **Detail**\"), through `PageHeader`, `SplitHeading`, `CardHeader` or `Modal`'s `accent` prop, all of which use the `.split-heading-accent` class. Use the prop; don't hand-style the accent.", "section": "typography" }
+      { "name": "The Split Heading Rule", "body": "Titles may pair a Charcoal semibold word with a light crx-green accent word (\"Customer **Detail**\"), through `PageHeader`, `SplitHeading`, `CardHeader` or `Modal`'s `accent` prop, all of which use the `.split-heading-accent` class. Use the prop; don't hand-style the accent.", "section": "typography" },
+      { "name": "The Kit Controls Rule", "body": "Choices use `Dropdown` (or `SearchableSelect` / `Combobox`); dates use `DatePicker`. Never a native `<select>` or a date, datetime-local or time input. `npm run check:code-health` blocks new ones.", "section": "components" },
+      { "name": "The Looks Generated Rule", "body": "Follow `DESIGN.md` › Looks generated: avoid. Gradients and emoji or symbol characters used as icons are banned: use flat brand colours and a Lucide icon next to a text label. `npm run check:code-health` blocks new ones in screen code; the few left are grandfathered and may only go down.", "section": "components" },
+      { "name": "The Reuse First Rule", "body": "Before building UI, check `DESIGN.md` › More shared pieces: `UnsavedChangesModal`, `RecordVersionConflictDialog`, `BulkDeleteConfirmModal`, `GuardrailBanner`, `BulkActionBar`, `CommandPalette`, `PhoneSection` and others already exist in `src/components/ui/`.", "section": "components" }
     ],
     "dos": [
       "**Do** use the crx-green tokens for every brand or primary-action colour, and `CRX_GREEN` in PDFs.",
       "**Do** use the shared components (`Button`, `Card`, `Badge`, `Tabs`, `Input`, `PageHeader`, `Modal`, `ConfirmModal`, toasts, `EmptyState`) before writing new markup.",
       "**Do** style with Tailwind classes and named tokens, and use Lucide icons only.",
       "**Do** wrap phone-edited screens in `.phone-touch` and give every phone control a 44px target.",
-      "**Do** keep the light theme: cream page, white surfaces, Charcoal text."
+      "**Do** keep the light theme: cream page, white surfaces, Charcoal text.",
+      "**Do** start new pages from the `new-page` skill's Style D starters (list, settings, phone).",
+      "**Do** give every data screen loading (skeleton), empty, failed (Couldn't load, Try again) and permission-denied states.",
+      "**Do** check the six widths in Taha's UI rulebook: desktop 1440, iPad 820 and 1180, phones 360, 390 and 430."
     ],
     "donts": [
       "**Don't** use raw `green-*` or `emerald-*` classes for brand meaning, and don't copy them from older screens (see the drift list below).",
       "**Don't** type hex colour codes in components or pages; add or reuse a token in `src/index.css` instead.",
       "**Don't** hand-roll tab buttons; use `Tabs` (views in a page) or `WorkspaceTabs` (links between pages).",
       "**Don't** use `window.confirm`, `window.alert`, another icon set, or another styling system.",
-      "**Don't** add a dark theme, new brand colours, or restyle existing screens without the owner's approval."
+      "**Don't** add a dark theme, new brand colours, or restyle existing screens without the owner's approval.",
+      "**Don't** use gradients, emoji or symbol icons, rows of same-size icon cards, big-number tiles nobody acts on, decorative blur or coloured glows (`DESIGN.md` › Looks generated: avoid).",
+      "**Don't** use a native `<select>` or date/time input; use `Dropdown` and `DatePicker`."
     ]
   }
 }

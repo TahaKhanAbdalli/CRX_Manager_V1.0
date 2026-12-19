@@ -109,35 +109,101 @@ describe('generateApplicatorSheetPdf map pages', () => {
     expect(renderedText).toContain('Job Field Map — Overview');
     expect(renderedText).toContain('Job Field Map — Stop 1');
     expect(renderedText).toContain('Job Field Map');
-    expect(renderedText.some((value) => value.includes('North 40 · Smith Farm · 40 acres · Lat: 39.150000, Lng: -89.050000'))).toBe(true);
-    expect(renderedText).toContain('South 80 · 80 acres');
+    expect(renderedText).toContain('Planned acres · Job JOB-2026-001 · Smith Farm');
+    expect(renderedText.some((value) => value.includes('40 planned acres · North 40 · Smith Farm · Lat: 39.150000, Lng: -89.050000'))).toBe(true);
+    expect(renderedText).toContain('80 planned acres · South 80');
     expect(renderedText.some((value) => value.includes('South 80 · Smith Farm'))).toBe(false);
   });
 
-  it('expands the map header before placing the image and caps wrapped details at three lines', async () => {
-    mockDoc.splitTextToSize.mockImplementation((text: string) => text.includes('Long Header Field')
-      ? ['Long Header Field', 'Smith Farm · 40 acres', 'Lat: 39.150000, Lng: -89.050000', 'unused fourth line']
+  it('expands the map header before placing the image and caps overview details at three lines', async () => {
+    mockDoc.splitTextToSize.mockImplementation((text: string) => {
+      if (text.startsWith('Planned acres')) return ['Planned acres · Job JOB-2026-001', 'Smith Farm', 'Jones Farm', 'unused fourth line'];
+      if (text.includes('Long Header Field')) return ['40 planned acres · Long Header Field', 'Smith Farm', 'Lat: 39.150000, Lng: -89.050000'];
+      return [text];
+    });
+    try {
+      await generateApplicatorSheetPdf(makeSheetData({
+        maps: {
+          overview: 'data:image/png;base64,b3ZlcnZpZXc=',
+          perField: [{
+            fieldId: 'field-1',
+            fieldName: 'Long Header Field',
+            customerName: 'Smith Farm',
+            acres: 40,
+            centroidLat: 39.15,
+            centroidLng: -89.05,
+            dataUrl: 'data:image/png;base64,ZmllbGQtMQ==',
+          }],
+        },
+      }), 'original', null);
+
+      expect(mockDoc.rect.mock.calls.filter((call) => call[3] === 78.5)).toHaveLength(2);
+      expect(mockDoc.rect.mock.calls).toContainEqual([0, 0, 612, 78.5, 'F']);
+      expect(mockDoc.addImage.mock.calls.map((call) => call[3])).toEqual([98.5, 98.5]);
+      const detailArrays = mockDoc.text.mock.calls.map((call) => call[0]).filter(Array.isArray);
+      expect(detailArrays).toContainEqual(['Planned acres · Job JOB-2026-001', 'Smith Farm', 'Jones Farm…']);
+      expect(detailArrays).toContainEqual(['40 planned acres · Long Header Field', 'Smith Farm', 'Lat: 39.150000, Lng: -89.050000']);
+    } finally {
+      mockDoc.splitTextToSize.mockImplementation((text: string) => [text]);
+    }
+  });
+
+  it('keeps planned acres, full coordinates and each name when very long names overflow', async () => {
+    const fieldName = `North Quarter ${'F'.repeat(300)}`;
+    const customerName = `Smith Holdings ${'C'.repeat(300)}`;
+    mockDoc.splitTextToSize.mockImplementation((text: string) => text.includes('FFFF')
+      ? ['line 1', 'line 2', 'line 3', 'line 4']
       : [text]);
+    mockDoc.getTextWidth.mockImplementation((text: string) => (text.includes('FFF') || text.includes('CCC') ? text.length * 5 : 50));
+    try {
+      await generateApplicatorSheetPdf(makeSheetData({
+        maps: {
+          overview: null,
+          perField: [
+            {
+              fieldId: 'field-1',
+              sprayNumber: 1,
+              fieldName,
+              customerName,
+              acres: 40,
+              centroidLat: 39.15,
+              centroidLng: -89.05,
+              dataUrl: 'data:image/png;base64,ZmllbGQtMQ==',
+            },
+            {
+              fieldId: 'field-2',
+              sprayNumber: 2,
+              fieldName,
+              customerName: null,
+              acres: 80,
+              centroidLat: 39.15,
+              centroidLng: -89.05,
+              dataUrl: 'data:image/png;base64,ZmllbGQtMg==',
+            },
+          ],
+        },
+      }), 'original', null);
 
-    await generateApplicatorSheetPdf(makeSheetData({
-      maps: {
-        overview: null,
-        perField: [{
-          fieldId: 'field-1',
-          fieldName: 'Long Header Field',
-          customerName: 'Smith Farm',
-          acres: 40,
-          centroidLat: 39.15,
-          centroidLng: -89.05,
-          dataUrl: 'data:image/png;base64,ZmllbGQtMQ==',
-        }],
-      },
-    }), 'original', null);
-
-    expect(mockDoc.rect.mock.calls).toContainEqual([0, 0, 612, 78.5, 'F']);
-    expect(mockDoc.addImage.mock.calls[0][3]).toBe(98.5);
-    expect(mockDoc.text.mock.calls.some((call) => Array.isArray(call[0])
-      && call[0][2] === 'Lat: 39.150000, Lng: -89.050000…')).toBe(true);
+      const detailCalls = mockDoc.text.mock.calls.map((call) => call[0])
+        .filter((value: unknown): value is string[] => Array.isArray(value) && String(value[0]).includes('planned acres'));
+      expect(detailCalls).toHaveLength(2);
+      const [withCustomer, withoutCustomer] = detailCalls;
+      expect(withCustomer).toHaveLength(3);
+      expect(withCustomer[0]).toBe('40 planned acres · Lat: 39.150000, Lng: -89.050000');
+      expect(withCustomer[1].startsWith('North Quarter FFF')).toBe(true);
+      expect(withCustomer[2].startsWith('Smith Holdings CCC')).toBe(true);
+      for (const line of withCustomer.slice(1)) {
+        expect(line.endsWith('…')).toBe(true);
+        expect(line.length * 5).toBeLessThanOrEqual(532);
+      }
+      expect(withoutCustomer).toEqual(['80 planned acres · Lat: 39.150000, Lng: -89.050000', expect.stringMatching(/^North Quarter F+…$/)]);
+      expect(mockDoc.rect.mock.calls).toContainEqual([0, 0, 612, 78.5, 'F']);
+      expect(mockDoc.rect.mock.calls).toContainEqual([0, 0, 612, 68, 'F']);
+      expect(mockDoc.addImage.mock.calls.map((call) => call[3])).toEqual([98.5, 88]);
+    } finally {
+      mockDoc.splitTextToSize.mockImplementation((text: string) => [text]);
+      mockDoc.getTextWidth.mockImplementation((_text: string) => 50);
+    }
   });
 
   it('falls back to the Settings company details when Custom leaves them blank', async () => {
