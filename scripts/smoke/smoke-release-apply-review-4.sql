@@ -220,7 +220,9 @@ BEGIN
         v_result := public.start_job(c.job, c.actor, v_key);
         RAISE EXCEPTION 'SMOKE_FAIL: % started (H3): %', c.label, v_result;
       EXCEPTION WHEN raise_exception THEN
-        IF SQLERRM NOT LIKE 'BATCH_JOB_START_FORBIDDEN:%' THEN RAISE; END IF;
+        -- 20270429140000 (v0.5.0 apply review 8 H4, 11 H2): Office and applicators, who cannot read jobs, get the common refusal.
+        IF SQLERRM NOT LIKE 'BATCH_JOB_START_FORBIDDEN:%'
+           AND NOT ((c.label LIKE 'office%' OR c.label LIKE 'appl%') AND SQLERRM = 'Not authorized to start this job') THEN RAISE; END IF;
       END;
       RESET ROLE;
       IF NOT EXISTS (SELECT 1 FROM public.jobs WHERE id = c.job AND status = 'scheduled')

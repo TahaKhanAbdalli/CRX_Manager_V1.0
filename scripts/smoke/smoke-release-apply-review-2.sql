@@ -56,7 +56,8 @@ BEGIN
     GET STACKED DIAGNOSTICS v_detail = PG_EXCEPTION_DETAIL;
     v_token := v_detail::jsonb->>'match_token';
   END;
-  IF v_token !~ '^[0-9a-f]{64}$' THEN RAISE EXCEPTION 'SMOKE_FAIL: no keyed token returned'; END IF;
+  -- 20270429140000 (v0.5.0 apply review 8, H2) prefixes a 32-hex random nonce to the 64-hex HMAC.
+  IF v_token !~ '^([0-9a-f]{32})?[0-9a-f]{64}$' THEN RAISE EXCEPTION 'SMOKE_FAIL: no keyed token returned'; END IF;
 
   -- Rotate the key: the earlier token no longer confirms anything.
   RESET ROLE;
