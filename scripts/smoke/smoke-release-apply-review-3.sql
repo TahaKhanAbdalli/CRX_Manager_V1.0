@@ -98,7 +98,8 @@ BEGIN
      OR v_detail->'entered' IS DISTINCT FROM '[{"field": "check_number", "number": "H3-1"}]'::jsonb THEN
     RAISE EXCEPTION 'SMOKE_FAIL: a sales rep''s warning names another receipt: %', v_detail;
   END IF;
-  IF v_detail->>'match_token' !~ '^[0-9a-f]{64}$' THEN RAISE EXCEPTION 'SMOKE_FAIL: no Record Anyway token for a sales rep'; END IF;
+  -- 20270429140000 (v0.5.0 apply review 8, H2) prefixes a 32-hex random nonce to the 64-hex HMAC.
+  IF v_detail->>'match_token' !~ '^([0-9a-f]{32})?[0-9a-f]{64}$' THEN RAISE EXCEPTION 'SMOKE_FAIL: no Record Anyway token for a sales rep'; END IF;
   -- Record Anyway still works for the rep.
   v_result := public.allocate_payment(v_c, 25000, 'check', NULL, 'H3-1', NULL, 'smoke', '[]'::jsonb, v_rep, v_key,
                                       p_confirm_duplicate_token => v_detail->>'match_token');
@@ -137,7 +138,7 @@ BEGIN
     v_detail := v_text::jsonb;
   END;
   IF v_detail->'entered' IS DISTINCT FROM '[{"field": "reference", "number": "7111"}]'::jsonb
-     OR v_detail->'matches' IS DISTINCT FROM '[]'::jsonb OR v_detail->>'match_token' !~ '^[0-9a-f]{64}$' THEN
+     OR v_detail->'matches' IS DISTINCT FROM '[]'::jsonb OR v_detail->>'match_token' !~ '^([0-9a-f]{32})?[0-9a-f]{64}$' THEN
     RAISE EXCEPTION 'SMOKE_FAIL: a sales rep''s warning names the wrong entry: %', v_detail;
   END IF;
 
